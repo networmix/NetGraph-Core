@@ -1767,12 +1767,6 @@ TEST(Evaluators, SensitivityReadsTheCacheOnlyUnderShortestPaths) {
   EXPECT_EQ(empty.stats().misses, 1);
 }
 
-// The evaluators' default worker counts (README "Environment variables", evaluator_checks.hpp):
-// NGRAPH_CORE_BATCH_THREADS for evaluate_pairs and NGRAPH_CORE_SENSITIVITY_THREADS for
-// evaluate_edge_failures, each an integer in [1, 4096] read independently of the other; 1 when unset or
-// invalid. " 4" reads as 4 (leading blanks are part of the integer syntax, as for strtol and
-// Python's int()); trailing characters, a sign alone and values outside the range
-// give 1.
 // ---------------------------------------------------------------- the offer of every model
 
 // PAR(a, b): two parallel links 0 -> 1 of capacities a and b, cost 1.
@@ -1908,6 +1902,8 @@ TEST(Evaluators, WorkerCountParsesEnvironmentValues) {
                 std::string(name) + " must be an integer in [1, 4096] (got '" + value + "')");
     }
   }
+  EXPECT_EQ(error_of([&] { (void)detail::parse_worker_count(name, "2\x1f ~\x7f\xa0\xff"); }),
+            "NGRAPH_CORE_BATCH_THREADS must be an integer in [1, 4096] (got '2\\x1f ~\\x7f\\xa0\\xff')");
 }
 
 // The route choice of ShortestPaths: the single-path order read on the service view

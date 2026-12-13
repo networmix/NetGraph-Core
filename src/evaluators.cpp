@@ -471,7 +471,20 @@ std::int32_t parse_worker_count(const char* name, const char* value) {
   char* end = nullptr;
   const long n = std::strtol(value, &end, 10);
   if (end == value || *end != '\0' || n < 1 || n > 4096) {
-    throw std::invalid_argument(std::string(name) + " must be an integer in [1, 4096] (got '" + value + "')");
+    std::string message = std::string(name) + " must be an integer in [1, 4096] (got '";
+    constexpr char hex[] = "0123456789abcdef";
+    for (const char* p = value; *p != '\0'; ++p) {
+      const auto byte = static_cast<unsigned char>(*p);
+      if (byte >= 0x20 && byte <= 0x7e) {
+        message += *p;
+      } else {
+        message += "\\x";
+        message += hex[byte >> 4];
+        message += hex[byte & 0x0f];
+      }
+    }
+    message += "')";
+    throw std::invalid_argument(message);
   }
   return static_cast<std::int32_t>(n);
 }

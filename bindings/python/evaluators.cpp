@@ -12,7 +12,6 @@
 #include <limits>
 #include <memory>
 #include <optional>
-#include <string>
 #include <utility>
 #include <vector>
 
@@ -58,16 +57,7 @@ std::int32_t workers_of(const py::object& workers, bool edge_failures, bool cach
   }
   if (cache_given) return 1;
   const char* name = edge_failures ? "NGRAPH_CORE_SENSITIVITY_THREADS" : "NGRAPH_CORE_BATCH_THREADS";
-#ifdef _WIN32
-  // CPython's Windows CRT removes empty values from the process environment.
-  // os.environ retains the empty string and distinguishes it from an unset variable.
-  const py::object value = py::module_::import("os").attr("environ").attr("get")(name);
-  if (value.is_none()) return detail::parse_worker_count(name, nullptr);
-  const auto text = value.attr("encode")("utf-8", "backslashreplace").cast<std::string>();
-  return detail::parse_worker_count(name, text.c_str());
-#else
   return detail::parse_worker_count(name, std::getenv(name));
-#endif
 }
 
 } // namespace

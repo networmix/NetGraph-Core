@@ -748,7 +748,7 @@ def test_capacity_batch_and_workers(monkeypatch):
         assert [x.call_delivered for x in got] == want
     # workers=None reads NGRAPH_CORE_BATCH_THREADS. The count changes only how many threads run,
     # never a result, so this checks only that the default path with the variable set gives the
-    # same results (its parsing: the C++ test Evaluators.DefaultWorkersParseTheEnvironment).
+    # same results.
     monkeypatch.setenv("NGRAPH_CORE_BATCH_THREADS", "4")
     got = ngc.evaluate_pairs(
         g, pairs, ngc.EvaluationOptions(GLOBAL, eligibility=common), per

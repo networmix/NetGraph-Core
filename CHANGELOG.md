@@ -20,7 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Units**: **BREAKING** `to_units` rounds down. Choose a finer resolution if a positive input is smaller than one unit. Such inputs now raise `ValueError` in Python and `std::invalid_argument` in C++.
 - **Cost ceilings**: **BREAKING** Pass an integer or `fractions.Fraction` to Python `CostStretch`. Replace `CostStretch(1.2)` with `CostStretch(Fraction(6, 5))`. Floats raise `TypeError`.
-- **Worker counts**: **BREAKING** Set `NGRAPH_CORE_BATCH_THREADS` and `NGRAPH_CORE_SENSITIVITY_THREADS` to integers in `[1, 4096]` or unset them. Invalid values raise `ValueError` naming the variable when read. On Windows, the evaluators read values set through Python's `os.environ`. C++ evaluators take an explicit worker count.
+- **Worker counts**: **BREAKING** Set `NGRAPH_CORE_BATCH_THREADS` and `NGRAPH_CORE_SENSITIVITY_THREADS` to integers in `[1, 4096]` or unset them. Invalid values raise `ValueError` naming the variable when read. On Windows, assigning an empty string removes the variable, so the evaluator uses one worker. C++ evaluators take an explicit worker count.
 - **C++ configuration**: **BREAKING** Use `FlowPolicyConfig(routing)` and `EvaluationOptions(config)` with optional trailing arguments. These types no longer support aggregate or designated initialization. Construct `Routing` with a model and select alternatives by type because the variant order changed.
 
 ### Removed

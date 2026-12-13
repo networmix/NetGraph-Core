@@ -1,5 +1,6 @@
 import copy
 import importlib.machinery
+import os
 import sys
 from fractions import Fraction
 from pathlib import Path
@@ -82,30 +83,60 @@ def test_only_exact_factors_and_inclusive_cost_boundary():
 
 
 @pytest.mark.parametrize(
-    "variable, call",
+    "variable, other_variable, call",
     [
         (
             "NGRAPH_CORE_BATCH_THREADS",
+            "NGRAPH_CORE_SENSITIVITY_THREADS",
             lambda g, o, **kw: ngc.evaluate_pairs(g, [(0, 1)], o, **kw)[0],
         ),
         (
             "NGRAPH_CORE_SENSITIVITY_THREADS",
+            "NGRAPH_CORE_BATCH_THREADS",
             lambda g, o, **kw: ngc.evaluate_edge_failures(g, 0, 1, o, **kw).baseline,
         ),
     ],
 )
-def test_worker_environment_is_validated_when_used(monkeypatch, variable, call):
+@pytest.mark.parametrize(
+    "value, rejected_value",
+    [
+        pytest.param(None, None, id="unset"),
+        # On Windows, assigning an empty string removes the variable.
+        pytest.param("", None if sys.platform == "win32" else "", id="empty"),
+        ("2", None),
+        ("oops", "oops"),
+        ("0", "0"),
+        ("4097", "4097"),
+        ("2 ", "2 "),
+        *(
+            [pytest.param(b"2\xa0", r"2\xa0", id="non-ASCII-byte")]
+            if os.supports_bytes_environ
+            else []
+        ),
+    ],
+)
+def test_worker_environment_is_validated_when_used(
+    monkeypatch, variable, other_variable, call, value, rejected_value
+):
     g = graph()
     options = ngc.EvaluationOptions(ngc.FlowPolicyConfig(routing=ngc.ShortestPaths()))
-    monkeypatch.delenv(variable, raising=False)
-    assert call(g, options).delivered == 6
-    for bad in ("oops", "", "0", "4097", "2 "):
-        monkeypatch.setenv(variable, bad)
-        with pytest.raises(ValueError, match=variable):
+    monkeypatch.setenv(other_variable, "oops")
+    if value is None:
+        monkeypatch.delenv(variable, raising=False)
+    elif isinstance(value, bytes):
+        monkeypatch.setitem(os.environb, variable.encode("ascii"), value)
+    else:
+        monkeypatch.setenv(variable, value)
+    if rejected_value is None:
+        assert call(g, options).delivered == 6
+    else:
+        with pytest.raises(ValueError) as error:
             call(g, options)
+        assert error.type is ValueError
+        assert str(error.value) == (
+            f"{variable} must be an integer in [1, 4096] (got '{rejected_value}')"
+        )
         assert call(g, options, workers=1).delivered == 6
-    monkeypatch.setenv(variable, "2")
-    assert call(g, options).delivered == 6
 
 
 def test_unknown_admission_is_reported_as_it_is():

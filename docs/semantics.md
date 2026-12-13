@@ -3125,6 +3125,7 @@ In Python, `evaluate_pairs` and `evaluate_edge_failures` use these defaults.
 3. Without a supplied cache, each `ShortestPaths` worker has its own cache. If `workers` is also omitted, the evaluator reads
    its environment variable. An unset variable means 1. A value outside the accepted
    range or an invalid integer raises `ValueError` naming the variable.
+   On Windows, assigning an empty string removes the variable, so the evaluator uses one worker.
 
 | Variable | Evaluator | Range |
 | --- | --- | --- |
