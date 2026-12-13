@@ -1,17 +1,9 @@
-"""Prototype 2 fixtures in integer units (APPROACH revision 24, sections 8, 9 and 16).
+"""Policy fixtures in integer units.
 
-The fixtures of the grid prototype regenerated in units (the old names mapped in
-``FIXTURE_MAP``), plus the review witnesses of review 13 to review 17; the deletion of T0 removed every
-``CapacityAware`` fixture and part with that routing mode (README "T1 replaces
-CapacityAware"). Graphs are
-stated in input coordinates; bundles and expected per-edge arrays are input
-positions translated through the inverse of ``input_index()``. Expected values are
-derived in the fixture text or bodies (round robin, highest averages, hand-traced
-transactions), never read back from the engine. "Manual" owners are ``Global``
-policies whose support is one bundle (a controller restricted to it; step 3 converted the
-former single-bundle ``Pinned`` MaxFlow owners by this rule: the same minimum-cost flow on the
-same DAG). CostOnly Weighted configurations with the selection priority Residual take the
-residual-snapshot weight basis (step 3: weights no longer come from the priority).
+Graphs use input coordinates. The inverse of ``input_index()`` maps input
+positions to edge IDs. Expected values follow from round robin, highest
+averages or hand-traced transactions. A manual owner is a ``Global`` policy
+whose support is one bundle.
 
 Graph shapes (input positions):
 * ``diamond(s0, t0, s1, t1)``: 0 -[0]-> 1 -[1]-> 3 and 0 -[2]-> 2 -[3]-> 3; route 0
@@ -35,7 +27,7 @@ from units import INF
 MF, W, EB = P.MF, P.W_, P.EB
 LOSSLESS, LOSSY = P.LOSSLESS, P.LOSSY
 
-# Old fixture name -> regenerated fixture (the 44 grid fixtures).
+# Labels used in the snapshot field "regenerates", mapped to fixture names.
 FIXTURE_MAP = {
     "admission_zero_src_dst_no_route": "admission_zero_and_no_route",
     "cancellation_dag": "cancellation_dag",
@@ -95,14 +87,13 @@ def parallel(caps, costs=None):
 
 def co(kernel, adm=LOSSLESS, sel=None):
     sel = sel or search.Selection()
-    # By rule (step 3): Weighted with the Residual priority read its weights from the residual
-    # at preparation, which is the residual-snapshot weight basis.
+    # Weighted fixtures with Residual priority use the residual at preparation.
     weights = "ResidualSnapshot" if kernel == W and sel.priority == "Residual" else None
     return P.FlowPolicyConfig(P.CostOnly(), kernel, adm, sel, weights)
 
 
 def glob():
-    # Step 2: Global takes neither a placement nor a selection.
+    # Global takes neither a placement nor a selection.
     return P.FlowPolicyConfig(P.Global(), None, LOSSLESS, None)
 
 
@@ -201,8 +192,7 @@ def four_calls_eb(s: PSnap):
     ["19", "16.6"],
     "Lossy EB (per-call offers, round robin from the lowest EdgeId every call): "
     "equal 1, 1, 1, 1; unequal 1, 0, 0, 0 (every one-unit offer goes to the full "
-    "1-route and is dropped there; the grid prototype's halves do not exist in "
-    "units).",
+    "1-route and is dropped there).",
 )
 def four_calls_lossy(s: PSnap):
     _four_calls(s, EB, LOSSY, {"equal": [1] * 4, "unequal": [1, 0, 0, 0]})
@@ -431,8 +421,8 @@ def weighted_additivity(s: PSnap):
     "admission_zero_and_no_route",
     "admission",
     ["13", "9.4", "8"],
-    "Overlapping endpoint sets are rejected at construction (rule 13). Zero capacity "
-    "is not a missing route (the contract's 3.5): CostOnly over zero-capacity "
+    "Overlapping endpoint sets are rejected at construction. Zero capacity "
+    "is not a missing route: CostOnly over zero-capacity "
     "links has the source in its roster and creates its zero-delivery record on "
     "the static support (exhausted: MaxFlow carries 0 there).",
 )
@@ -465,10 +455,10 @@ def admission(s: PSnap):
     "flag_zero_delivery_creation",
     "flags",
     ["9.4", "8"],
-    "Revision-20 witness: a first place(1) on a static route whose unit another "
+    "A first place(1) on a static route whose unit another "
     "owner holds creates a zero-delivery record: routes_changed true, termination "
     "exhausted, the record stays (CostOnly); a second zero-delivery call keeps the same "
-    "ids and sets no flag (revision 21).",
+    "ids and sets no flag.",
 )
 def flag_zero_delivery(s: PSnap):
     c = Ctx(s, "one_unit", parallel([1]))
@@ -491,7 +481,7 @@ def flag_zero_delivery(s: PSnap):
         ids = pol.flow_ids()
         r = s.place(f"{mode} place(1) again", pol, 1, fg=fg)
         s.expect(
-            f"{mode} records stay pinned (revision 21)",
+            f"{mode} records stay pinned",
             (r.placed, r.routes_changed, pol.flow_ids()),
             (0, False, ids),
         )
@@ -509,11 +499,10 @@ def two_direct(caps, costs=(1, 1)):
     "sources_lossy_per_source",
     "sources",
     ["24", "26", "19", "9.3"],
-    "Lossy with pooled sources (replaces the zero-cost forward-versus-reverse witness; "
-    "step 2, contract r8 5.1 and 9.1): sources 0 and 1 reach 3 through X (0->X 4, 1->X "
-    "4, X->3 3) and source 1 also through Y (1->Y 4, Y->3 4, cost 2 each). Request 8 "
-    "offers [4, 4]; source 1's routes are its own shortest walks (1->X->3 only, cost 2 < "
-    "4); router X holds 8 and sends it all on X->3, attributed [4, 4]; the link carries "
+    "Lossy with pooled sources: sources 0 and 1 reach 5 through X (0->X 4, 1->X "
+    "4, X->5 3) and source 1 also through Y (1->Y 4, Y->5 4, cost 2 each). Request 8 "
+    "offers [4, 4]; source 1's routes are its own shortest walks (1->X->5 only, cost 2 < "
+    "4); router X holds 8 and sends it all on X->5, attributed [4, 4]; the link carries "
     "3 = H(3, [4, 4]) = [2, 1]: source 0 delivers 2 and drops 2, source 1 delivers 1 "
     "and drops 3. Delivered 3, complete.",
 )
@@ -544,7 +533,7 @@ def sources_lossy(s: PSnap):
     ["24", "26", "12", "9.3"],
     "Sources A (A->T 1, cost 1) and B (B->M 10, M->T 2, cost 1 each). Lossy "
     "request 20 (offers [10, 10]): A delivers 1 and drops 9 on A->T; B delivers 2 "
-    "and drops 8 on M->T; placed 3, complete. Lossless (step 2): MaxFlow is a controller "
+    "and drops 8 on M->T; placed 3, complete. Lossless: MaxFlow is a controller "
     "with the optimized origin, 1 + 2 = 3; Weighted and EB have the equal origin, the "
     "largest total whose round-robin shares fit: 2 ([1, 1]; 3 would give A 2). All "
     "exhausted. Route costs per record: 1 and 2.",
@@ -591,10 +580,9 @@ def sources_attribution(s: PSnap):
     "sources_eb_per_source",
     "sources",
     ["26", "9.3"],
-    "EqualBalanced with the equal origin (step 2, contract r8 3.4 and 5.1): A (A->T 4, "
+    "EqualBalanced with the equal origin: A (A->T 4, "
     "cost 1) and B (B->T 10, cost 2). Lossless admits the largest total whose round-robin "
-    "shares fit: 8 ([4, 4]; 9 would give A 5). +inf also 8. (Independent per-source "
-    "placement, the rule before step 2, gave 4 + 10 = 14.)",
+    "shares fit: 8 ([4, 4]; 9 would give A 5). +inf also 8.",
 )
 def sources_eb(s: PSnap):
     c = Ctx(s, "two_direct", two_direct((4, 10), (1, 2)))
@@ -692,7 +680,7 @@ def sources_validation(s: PSnap):
     "sources",
     ["24", "27", "9.3"],
     "Shortest routes versus the whole graph: 0->2 (cost 2), 1->2 (cost 1), 2->3 "
-    "(cost 1) and 0->3 (cost 5), unit capacities. CostOnly MaxFlow (step 2) is one "
+    "(cost 1) and 0->3 (cost 5), unit capacities. CostOnly MaxFlow is one "
     "controller on the union of the sources' shortest walks, 0->2->3 (cost 3) and "
     "1->2->3: the shared edge 2->3 limits +inf to 1 (0->3 is on no source's shortest "
     "walk). Global's unique optimum (cost 7 against 8) routes source 0 over 0->3 and "
@@ -722,7 +710,7 @@ def sources_vs_global(s: PSnap):
     "sources_split_cumulative",
     "sources",
     ["24", "16.7", "9.3"],
-    "Cumulative requests (16.7; step 2): sources A, B, C with direct links of 10. "
+    "Cumulative requests: sources A, B, C with direct links of 10. "
     "CostOnly MaxFlow is a controller with the optimized origin that re-solves the "
     "cumulative value from zero: place(1); place(1) supplies [1, 0, 0] then [2, 0, 0] "
     "(the root's arc to the lowest NodeId first, its path takes both units), identical "
@@ -759,7 +747,7 @@ def sources_split(s: PSnap):
     "sources_1_9_request_4",
     "sources",
     ["24", "9.3", "9.4"],
-    "Review-13 source budget witness under step 2's origins: sources with capacities "
+    "Source budgets: sources with capacities "
     "[1, 9], request 4. MaxFlow (the optimized origin) supplies [1, 3]: placed 4, "
     "complete. Weighted and EB (the equal origin) admit the largest total whose "
     "round-robin shares fit: 2 ([1, 1]; 3 would give the 1-link source 2), remaining 2, "
@@ -791,11 +779,10 @@ def sources_1_9(s: PSnap):
     "sources_partition_1_1_vs_2_0",
     "sources",
     ["24", "16.4", "9.2"],
-    "Source-set allocation of CostOnly MaxFlow (review-14 R3; step 2): 0->2 and 1->2 "
+    "Source-set allocation of CostOnly MaxFlow: 0->2 and 1->2 "
     "(2 each) share 2->3 (2). The controller re-solves the cumulative value from zero "
     "with one virtual source, so place(2); place(2) and place(4) both give deliveries "
-    "[2, 0] (the root's arc to source 0 comes first): partition-independent (before step "
-    "2 the independent per-source placement gave [1, 1] and [2, 0]).",
+    "[2, 0] (the root's arc to source 0 comes first) regardless of how the offer is split across calls.",
 )
 def sources_partition(s: PSnap):
     c = Ctx(s, "shared_2", (4, [(0, 2, 2, 1), (1, 2, 2, 1), (2, 3, 2, 1)]))
@@ -816,7 +803,7 @@ def sources_partition(s: PSnap):
     "termination_complete_and_no_route",
     "termination",
     ["9.4", "14"],
-    "The terminations of the 14.2 table without a reduction: a Lossy finite offer "
+    "A finite Lossy offer "
     "consumed with drops is complete; v = 0 is complete; an empty static roster (no "
     "walk from the source; a zero-capacity walk would count) is no_route.",
 )
@@ -852,7 +839,7 @@ def termination(s: PSnap):
     "global_chain_plus_bypasses",
     "global",
     ["27", "25", "16.4"],
-    "Global is a replacement kernel (review-13 D5): chain 0-1-2-3 (cost 1) with "
+    "Global is a replacement kernel: chain 0-1-2-3 (cost 1) with "
     "bypasses 0->2 and 1->3 (cost 3). place(1) takes the chain (cost 3); the next "
     "place(1) re-solves the cumulative value 2 on W + own: both bypasses, the middle "
     "edge released, placed 1 (total 2, not 1), cost_distribution [(3, 1), (5, 1)], "
@@ -934,7 +921,7 @@ def global_underfill(s: PSnap):
     "global_zero_growth_support_change",
     "global",
     ["9.4", "27", "20"],
-    "Review-16 R1: edges 0->1 (cost 1, cap 1), 0->1 (cost 3, cap 2), 1->2 (cap 2). "
+    "Edges 0->1 (cost 1, cap 1), 0->1 (cost 3, cap 2), 1->2 (cap 2). "
     "Owner X holds the cheap link and one unit of 1->2; Global place(1) takes the "
     "costly link (cost 4). X leaves; owner Y takes the costly link and the rest of "
     "1->2. Global place(1): the view admits no growth (placed 0, exhausted) but the "
@@ -967,7 +954,7 @@ def global_support(s: PSnap):
     "global_epochs",
     "global",
     ["8", "27", "9.1"],
-    "Epochs for Global (review-16, revision 20): sources 0 (cost 3) and 1 (cost 1), "
+    "Epochs for Global: sources 0 (cost 3) and 1 (cost 1), "
     "each directly connected to the destination with capacity 2. place(0) creates "
     "nothing; place(1) opens the cohort with records for both sources (ids [0, 1]) "
     "and supply [0, 1] (no round robin: the controller picks the cheaper source); "
@@ -1017,7 +1004,7 @@ def global_epochs(s: PSnap):
     "epochs_place_remove_place",
     "lifetime",
     ["8", "9.3", "24"],
-    "Section 8's epoch law for CostOnly MaxFlow over two sources: place(1) supplies "
+    "Epochs for CostOnly MaxFlow over two sources: place(1) supplies "
     "[1, 0] and creates both records (ids [0, 1], source 1 at zero delivery); remove(); "
     "place(1) supplies [1, 0] again (requested reset) with ids [2, 3]; "
     "place(+inf); remove(); place(1) is accepted; remove() on an empty cohort "
@@ -1059,8 +1046,7 @@ def epochs(s: PSnap):
     "collapse_projection_every_priority",
     "selection",
     ["16", "9.1", "10"],
-    "Selection is a projection at creation on the full static support (review-15 "
-    "C4, review-16): equal-cost parallel links of capacities [3, 2], creation "
+    "Selection is a projection at creation on the full static support: equal-cost parallel links of capacities [3, 2], creation "
     "residual [0, 2] (another owner holds link 0). A CostOnly EB policy with "
     "multi_edge false keeps link 1 under PreferHigherPriority with Residual or "
     "Headroom and link 0 otherwise, for both multipath settings (12 cases).",

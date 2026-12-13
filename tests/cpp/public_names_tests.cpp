@@ -1,6 +1,5 @@
-// The C++ public names: each renamed declaration is named once here, through the public headers
-// alone, so a rename that is undone or a name that is removed fails to compile; the enumerators of
-// every public enumeration; and the earlier header names, which no longer exist.
+// Compile these declarations and enumerators using the public headers alone.
+// A missing name or a change to a checked field or signature fails the build.
 
 #include <gtest/gtest.h>
 
@@ -28,10 +27,10 @@ using namespace netgraph::core;
 
 namespace {
 
-// The earlier headers are gone.
+// Check that only the supported header names resolve.
 #if __has_include("netgraph/core/dag_cache.hpp") || __has_include("netgraph/core/pred_dag.hpp") || \
     __has_include("netgraph/core/program.hpp")
-#error "an earlier public header still exists"
+#error "unexpected public header name"
 #endif
 
 // Types.

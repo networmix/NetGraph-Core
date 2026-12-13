@@ -121,8 +121,8 @@ void register_placement_result(py::module_& m) {
   py::class_<TunnelPlan>(m, "TunnelPlan",
                          "The tunnel models' setup summary (read-only): tunnels_per_head (T2 up to: the chosen count),\n"
                          "design_demand (the design demand D in units), design_by_head ((head, RR(D, H, i)) for every\n"
-                         "roster head in ascending NodeId) and total_reserved_bandwidth (T1's strict holds, counted once\n"
-                         "per up tunnel: the sum of their requests; 0 for T2). T2 only (None for T1): heads_with_capacity,\n"
+                         "roster head in ascending NodeId, empty for an unlimited design) and total_reserved_bandwidth\n"
+                         "(T1 holds counted once per up tunnel, 0 for T2). T2 only (None for T1): heads_with_capacity,\n"
                          "insufficient_resolution (live heads exist but no whole unit per tunnel fits, U == 0: the\n"
                          "program has no tunnels), max_fractional_bandwidth_per_tunnel (the exact fluid optimum s*, a\n"
                          "Fraction), max_bandwidth_per_tunnel (U), planned_bandwidth_per_tunnel (u),\n"
@@ -138,9 +138,9 @@ void register_placement_result(py::module_& m) {
           "the design volume D in units; float('inf') when unlimited")
       .def_property_readonly(
           "design_by_head", [](const TunnelPlan& p) { return pairs_tuple(p.design_by_head); },
-          "((head, share), ...): every roster head's share RR(D, H, i), ascending NodeId")
+          "((head, share), ...): RR(D, H, i) in ascending NodeId order, empty for an unlimited design")
       .def_property_readonly("total_reserved_bandwidth", int_reader(&TunnelPlan::total_reserved_bandwidth),
-                    "the strict holds of the up tunnels, each tunnel's request counted once")
+                    "the sum of reserved bandwidth, counted once per up tunnel")
       .def_property_readonly(
           "heads_with_capacity",
           [](const TunnelPlan& p) -> py::object {
@@ -293,9 +293,9 @@ void register_placement_result(py::module_& m) {
                     "a zero offer included: the whole offer); place(0) keeps the stored curve (None before the epoch's\n"
                     "first solve or forward; after a forward, None for a nonempty roster and [] for an empty one);\n"
                     "a forward with a nonempty roster solves nothing and reports None; with an empty roster every\n"
-                    "call but place(0) reports []; in ascending cost, delivering `units` more raised the minimum total flow cost by `cost`\n"
-                    "per unit (more delivery can reroute earlier flow, so these are not the costs of the final\n"
-                    "paths). None for the other models and prescribed (EQUAL or WEIGHTED) sources")
+                    "call but place(0) reports []. Pairs follow augmentation order. Each cost is the change in ordinary\n"
+                    "total cost per additional unit, including rerouting of earlier flow. With last_resort it may\n"
+                    "decrease or be negative. None for other models, a support or prescribed sources.")
       .def_property_readonly(
 
           "edge_flows",
@@ -336,7 +336,7 @@ void register_placement_result(py::module_& m) {
                     "if requested (OutputOptions(min_cut=True)), unrestricted CentralizedTE with the optimized source allocation, when the solve\n"
                     "reached the maximum flow: the minimum cut closest to the sources, every allowed edge leaving\n"
                     "the nodes the roster sources reach in the residual network (free capacity plus the policy's\n"
-                    "own allocation), an edge with nothing free (capacity 0, or held by others) included,\n"
+                    "own allocation), an edge with nothing free (capacity 0, or fully used by others) included,\n"
                     "ascending EdgeId; [] for an empty roster, place(0) excepted. None otherwise (another model,\n"
                     "prescribed EQUAL or WEIGHTED sources, a support, a solve stopped below the maximum, place(0),\n"
                     "a forward with a nonempty roster)")

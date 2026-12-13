@@ -7,7 +7,8 @@ This document provides guidelines for setting up your development environment an
 NetGraph-Core is a hybrid C++/Python project. You will need:
 
 - Python 3.11+
-- C++20 compatible compiler (GCC 10+, Clang 12+, MSVC 2019+)
+- Bash and Make for the commands below
+- A C++20 compiler and standard library with support for ranges and `std::span`
 - CMake 3.23+
 - Ninja (the C++ test runner uses it; `make dev` installs CMake and Ninja into the venv)
 
@@ -27,21 +28,18 @@ make dev
 source venv/bin/activate
 ```
 
-This will:
-
-- Create a virtual environment in `./venv`
-- Install all development dependencies
-- Install pre-commit hooks
+`make dev` creates `./venv` if needed, installs the development dependencies
+and installs pre-commit hooks. In a linked worktree, use `bash .superset/workspace.sh setup`
+to install the package and dependencies without replacing shared Git hooks.
 
 ## Workflow
 
 ### Running Tests
 
-Run all checks: rebuild the editable extension, then lint (ruff, pyright), the check that the
-policy fixture data still equals its frozen reference (`tests/reference/policy/README.md`), the
-C++ tests with and without the private test hooks, and the Python tests. It only verifies and
-never edits a file; `make check-ci` is the same without the rebuild (CI installs the package
-itself):
+`make check` rebuilds the editable extension and runs `make check-ci`. This checks
+Ruff formatting and lint, Pyright, the [policy fixtures](https://github.com/networmix/NetGraph-Core/blob/main/tests/reference/policy/README.md)
+and the pytest guard. It runs the C++ tests with and without the private test hooks,
+then the Python tests. These checks leave source files unchanged.
 
 ```bash
 make check
@@ -76,7 +74,7 @@ needs the built extension to resolve the package's imports.
 ### Type Stub
 
 `python/netgraph_core/__init__.pyi` is generated from the compiled module. After changing a
-binding's signature or docstring, run `bash dev/stubs/run.sh generate` and commit the stub;
+binding's signature or docstring or the package docstring, run `bash dev/stubs/run.sh generate` and commit the stub;
 `make stubs-check` (also in CI) fails when the stub drifts or the typed client checks fail.
 
 ### Behaviour Documentation

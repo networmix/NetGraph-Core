@@ -1,4 +1,4 @@
-"""The one graph type in layout B' (APPROACH revision 24, sections 3 and 4).
+"""The one graph type in layout B'.
 
 Construction arrays are in input coordinates. The public ``EdgeId`` is the rank of
 the edge in the stable order ``(src, cost, dst, input)``; ``input_index()[e]`` is
@@ -46,7 +46,7 @@ class Graph:
             if not isinstance(w, int) or isinstance(w, bool):
                 raise ContractError("costs must be integers")
             if w < 1:
-                raise ContractError(f"cost {w} rejected: costs are positive (rule 28)")
+                raise ContractError(f"cost {w} rejected: costs are positive")
         if sum(cost) >= LIMIT:
             raise ContractError("sum of costs must be below 2^62")
         order = sorted(range(e), key=lambda i: (src[i], cost[i], dst[i], i))
@@ -181,7 +181,7 @@ def check_node_set(g: Graph, nodes, name: str) -> tuple[int, ...]:
 
 def check_disjoint(sources, destinations) -> None:
     if set(sources) & set(destinations):
-        raise ContractError("a vertex in both endpoint sets is rejected (rule 13)")
+        raise ContractError("a vertex in both endpoint sets is rejected")
 
 
 def check_dag_edges(g: Graph, edges) -> tuple[int, ...]:

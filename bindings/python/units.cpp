@@ -106,7 +106,7 @@ bool read_by_numpy_alone(PyObject* o, int depth = 0) {
 }
 
 // The refusal of an input that holds something other than numbers, always a TypeError, worded as
-// NumPy reads it (the texts these inputs always had): a non-numeric dtype names it; a numeric
+// NumPy reads it: a non-numeric dtype names it; a numeric
 // reading of more than one dimension is the shape text; any other numeric reading the scalar text.
 // An input NumPy would read through the caller's code (an object's own __array__, a subclass) is
 // not given to NumPy: it holds an object, NumPy's `got dtype object`.

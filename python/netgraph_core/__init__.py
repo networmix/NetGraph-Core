@@ -12,8 +12,10 @@ to this file (``py.typed`` marks the package as typed).
 - Forwarding programs: ``ForwardingProgram`` (with its ``Tunnel`` entries,
   ``ForwardingProgram.from_routes`` over ``RouteDefinition`` values and
   ``ForwardingProgram.from_dag``), ``TunnelStatus``.
+- Controlled priorities: ``place_priority`` shares capacity among ``Claim`` objects, with
+  optional shared ``LspSet`` tunnels. ``PriorityPlacement`` holds the rows and remaining budgets.
 - Installed forwarding through failures: ``replay_forwarding`` over
-  ``ForwardingReplay`` rows, returning ``ForwardingDelivery`` rows.
+  ``ForwardingReplay`` rows or a captured ``PriorityPlacement``, returning ``ForwardingDelivery`` rows.
 - The policy engine: ``FlowPolicy``, ``FlowPolicyConfig``, the routings ``ShortestPaths``,
   ``DistributedTE`` (T1, with ``TunnelCount``), ``CentralizedTE`` (with ``tunnel_count``: T2), ``Pinned``, and
   ``PlacementResult`` (with its ``SourceFlow`` and ``TunnelFlow`` rows and its ``TunnelPlan``),

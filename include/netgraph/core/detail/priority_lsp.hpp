@@ -6,8 +6,8 @@
 
 namespace netgraph::core::detail {
 
-// U is the ordered planning shadow. V starts fresh for each set. Both
-// mutable vectors are private to the placement, not publication budgets.
+// Each set starts with a fresh copy of reservable. The planning shadow and the
+// nominal service used to compare marked layouts carry over between sets.
 [[nodiscard]] std::vector<TunnelSetupResult> plan_priority_t1(
     const PolicyEngine& policy, U128 design, std::span<const Amount> reservable,
     std::vector<Amount>& shadow, std::vector<Amount>& nominal_service);

@@ -51,9 +51,10 @@ the maximum possible flow.
 
 ## Next steps
 
-- [Choose units, build a graph and model failures](https://github.com/networmix/NetGraph-Core/blob/main/docs/semantics.md)
-- [Share capacity between demands](https://github.com/networmix/NetGraph-Core/blob/main/docs/semantics.md#7-policies) or [evaluate independent pairs](https://github.com/networmix/NetGraph-Core/blob/main/docs/semantics.md#10-evaluators)
-- [Python signatures](https://github.com/networmix/NetGraph-Core/blob/main/python/netgraph_core/__init__.pyi) · [C++ headers](https://github.com/networmix/NetGraph-Core/tree/main/include/netgraph/core) · [Release notes](https://github.com/networmix/NetGraph-Core/blob/main/CHANGELOG.md)
-- [Contributing](https://github.com/networmix/NetGraph-Core/blob/main/CONTRIBUTING.md) · [MIT license](https://github.com/networmix/NetGraph-Core/blob/main/LICENSE)
+- [Choose units, build a graph and model failures](https://github.com/networmix/NetGraph-Core/blob/v0.14.0/docs/semantics.md)
+- [Share capacity between demands](https://github.com/networmix/NetGraph-Core/blob/v0.14.0/docs/semantics.md#7-policies) or [evaluate independent pairs](https://github.com/networmix/NetGraph-Core/blob/v0.14.0/docs/semantics.md#10-evaluators)
+- [Python signatures](https://github.com/networmix/NetGraph-Core/blob/v0.14.0/python/netgraph_core/__init__.pyi) · [C++ headers](https://github.com/networmix/NetGraph-Core/tree/v0.14.0/include/netgraph/core) · [Release notes](https://github.com/networmix/NetGraph-Core/blob/v0.14.0/CHANGELOG.md)
+- [Contributing](https://github.com/networmix/NetGraph-Core/blob/v0.14.0/CONTRIBUTING.md) · [MIT license](https://github.com/networmix/NetGraph-Core/blob/v0.14.0/LICENSE)
 
-For YAML scenarios and reports, use [NetGraph](https://github.com/networmix/NetGraph).
+Use the [NetGraph CLI](https://github.com/networmix/NetGraph/blob/v0.28.0/docs/reference/cli.md)
+to run NetLab-Model files and save the answers.

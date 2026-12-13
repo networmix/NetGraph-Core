@@ -1,7 +1,7 @@
 /*
   The one integer minimum-cost flow core.
 
-  Find the maximum flow allowed by the cap at minimum cost. The residual network records how
+  Maximize flow up to the cap, then minimize marked traversals and ordinary cost, in that order. The residual network records how
   much flow a forward arc can add and how much its reverse arc can cancel. A potential pi is
   a vertex cost offset; the reduced cost of u -> v is cost(e) + pi(u) - pi(v). These offsets
   make searchable arc costs non-negative without changing which path between two endpoints
@@ -23,7 +23,7 @@
   real source and destination sets. A real endpoint's virtual arc comes first; s* visits
   sources and t* visits destinations by ascending NodeId. Virtual arcs cost 0 and carry
   2^63 - 2 units, above every attainable value, unless the solve gives the sources' arcs their own
-  capacities (the equal source allocation: source i's arc carries at most its round-robin share). Starting
+  capacities (round-robin shares for Equal, highest-averages shares for Weighted). Starting
   from zero flow makes zero potentials valid: usable real arcs have positive costs and virtual
   arcs cost 0.
 
@@ -48,8 +48,10 @@
   never a distance, a potential or an augmenting path. The solve runs to the cap or to
   disconnection; there is no clamp of the cap.
 
-  Arithmetic. A solve from zero stays in int64: each true residual distance is the cost of a
+  Arithmetic. An unmarked solve from zero uses int64 costs: each true residual distance is the cost of a
   simple path (no repeated vertex), below the cost sum bound 2^62; potentials are such distances.
+  Marked solves use I128 prices, potentials and distances. A forward traversal of a
+  marked arc adds 2^64 to its ordinary cost. Its reverse subtracts the same price.
   A path's bottleneck is its smallest residual capacity. It includes a real arc because sources
   and destinations are disjoint, so every amount is below 2^62. The deletion mode's working
   potentials, distance keys, tentative distances and sums of tier maxima are signed 128-bit
@@ -99,8 +101,8 @@ std::size_t bucket_of(I128 key, I128 last) noexcept {
 // Monotone priority queue for Dijkstra on non-negative integer keys (a radix heap): a key goes
 // to the bucket of the highest bit in which it differs from the last popped key, and a pop
 // redistributes the first non-empty bucket below its minimum. Entries are (key, vertex); equal
-// keys pop in a fixed order, so every run is a function of its input. Keys are int64 (a solve
-// from zero) or I128 (the deletion mode).
+// keys pop in a fixed order, so every run is a function of its input. Keys are int64 for ordinary
+// solves or I128 for marked solves and deletion repairs.
 template <class Key>
 class RadixHeap {
 public:

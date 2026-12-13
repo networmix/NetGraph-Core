@@ -38,7 +38,7 @@ struct DagCacheAccess {
   static void add_miss(ShortestPathCache& cache) noexcept { cache.misses_.fetch_add(1, std::memory_order_relaxed); }
 };
 
-// Collect one public call's frozen-cache hits here; publish them only after all fallible work,
+// Collect one public call's frozen-cache hits here; publish them only after all fallible work
 // succeeds. Publishing Python calls allocate their result shells before taking the lease.
 // Failure discards the hits, except that ShortestPathCacheMiss
 // records one miss regardless of its workers' lookups. A building cache keeps its statistics

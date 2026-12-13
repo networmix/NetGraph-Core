@@ -114,7 +114,7 @@ struct PreparedRoute {
   // position) to a member index (EdgeId order). Empty when all groups are already in split order.
   std::vector<std::int32_t> split_order {};
   // Destinations ascend. Nodes have a topological order: every member's tail precedes its head
-  // (a single root comes first). Position p's out-members are members[outgoing_begin[p] ..
+  // (a single root comes first). Position p's out-members are forwarding_edges[outgoing_begin[p] ..
   // outgoing_end[p]); they are consecutive in ascending EdgeId because EdgeIds sort by source first.
   // Each member also stores its head's position. Empty split graph means empty structure. The
   // roots (ascending: the sources that inject) and per root its position, or -1 when it has no
@@ -281,7 +281,7 @@ bool allocate(const PreparedRoute& plan, Amount total, std::span<Amount> out, st
 // first root without a member. Each member's allocation never decreases as
 // T grows, so a fitting and a failing T bound the answer. A floating-point estimate chooses
 // the first probe only; then double the step size to narrow the bounds and bisect them.
-// All fit checks, bounds, the returned value and allocation are exact. `iterations` counts
+// All fit checks, bounds, the returned value and allocation are exact. `probes` counts
 // at most 62 search probes (enough to bisect the units domain below 2^62); throw std::logic_error
 // if that bound is exceeded. Evaluating the upper bound first, or a Lossless step's target,
 // is an allocation evaluation and is not counted as a search probe.
@@ -317,7 +317,7 @@ struct Injection {
 // source (a root without a member keeps its injection and loses it), delivered, and its (member,
 // carried, dropped)
 // entries in ascending member order. At a router the members' amounts are attributed to the roots
-// by highest averages over the roots' remaining inflows, member by member in member order; on a
+// by highest averages over the roots' remaining inflows, in next-hop split order. On a
 // member that drops, its carried amount is attributed by highest averages over the roots'
 // arrivals on it, the rest being each root's drop there.
 struct Attribution {

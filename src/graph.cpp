@@ -424,8 +424,9 @@ Graph::Graph(std::int32_t num_nodes,
   edge_cost_gcd_ = edge_cost_gcd;
   const auto n = static_cast<std::size_t>(num_nodes);
 
-  // Every retained array first (36 E + 8 (N + 1) bytes); until it is filled, each serves as
-  // scratch. The cost ranks go into the copy's array (by input position); the hash table, the
+  // Allocate the layout arrays (36 E + 8 (N + 1) bytes, excluding the optional headroom flags).
+  // Use them as scratch until filled. The cost ranks go into incoming_edge_sources_
+  // by input position. The hash table, the
   // distinct costs and the rank step borrow the others, so the hash path allocates nothing of its
   // own while the table has at most E slots (no freed block stays behind in the allocator's cache).
   edge_capacity_units_.resize(m);

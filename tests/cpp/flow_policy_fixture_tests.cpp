@@ -1,10 +1,9 @@
-// The 31 fixtures of the independent reference replayed through FlowPolicy.
+// Replay the independent policy fixtures through FlowPolicy.
 //
-// tests/data/policy_fixtures.json was exported from the independent reference (its
-// frozen copy, the exporter, the regeneration check and the meaning of the data's historical
-// "source" string: tests/reference/policy/README.md): every ledger, policy and call of every
-// fixture in order, with the reference's values after each operation. The replay checks
-// every one of them on the engine: each call's result (this call's values, termination and flags,
+// tests/data/policy_fixtures.json lists every ledger, policy and call in order, with
+// expected values after each operation. See tests/reference/policy/README.md in the
+// checkout for the model and the regeneration check. The replay checks
+// each call's result (this call's values, termination and flags,
 // the demand's state, the rows per source, the total cost, the cost curve, the requested outputs),
 // its trace (the reference's keys),
 // the ledger after it (allocations, residuals, every record field, next FlowId, owners) and the
@@ -16,8 +15,7 @@
 // the replay compares everything but the trace, and the corruption test corrupts what that
 // replay compares: every section but the trace.
 //
-// The data keeps the reference's own names; the replay maps them to the library's here and nowhere
-// else: the routing kinds "CostOnly" and "Global" build ShortestPaths and CentralizedTE (with
+// The data keeps the reference's own names; this replay translates them to Core names: the routing kinds "CostOnly" and "Global" build ShortestPaths and CentralizedTE (with
 // source allocation OPTIMIZED, Global's default there), a configuration's "placement" is
 // ShortestPaths' allocation ("MaxFlow" and "EqualBalanced" are RouteAllocation::Optimized and
 // Equal) and its "weights" ShortestPaths' weight_basis; the configuration's "selection" is

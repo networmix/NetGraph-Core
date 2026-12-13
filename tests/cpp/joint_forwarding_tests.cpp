@@ -1,5 +1,5 @@
 // The loss rule over several demands at once (detail::lossy of ForwardingDemand values: the demand
-// level above sources and entries, A+ and the cycle rule across demands, per-demand black holes),
+// level above sources and entries, dependency order and the cycle rule across demands, per-demand black holes),
 // natively: random tunnel demands against an independent reference evaluator (cycles, black holes,
 // serial pairs and round counts included); one pooled demand against the pooled kernel it replaces
 // in a list; random pooled and tunnel demands without a cyclic group against an independent
@@ -101,7 +101,7 @@ Amounts hierarchical(Amount total, const Amounts& arrivals, const std::vector<st
 }
 
 // A reference evaluator of the loss rule for simple-path components, written apart from the
-// library (its own SCCs, splits and rounds): A+ where arrivals are determined, serial normalization, bounded synchronous
+// library (its own SCCs, splits and rounds): direct evaluation of known arrivals, serial normalization, bounded synchronous
 // rounds from zero in every cyclic group, the period-two and round-limit errors.
 RefResult reference(const std::vector<Component>& comps, const Amounts& cap) {
   const std::size_t n = comps.size();
@@ -622,7 +622,7 @@ std::shared_ptr<const ForwardingProgram> pooled_program(const std::shared_ptr<co
 
 // Explicit test-only attribution of the pooled kernel on the original free view and arbitrary
 // head injections. The joint evaluator is still compared field by field with this kernel oracle;
-// aggregate-only ProgramFlow no longer keeps its per-head edge vectors between production calls.
+// aggregate-only ProgramFlow omits per-head edge vectors.
 ProgramFlow attributed_kernel_flow(const detail::ForwardingView& view, const detail::AvailableCapacityFn& free,
                                   const Amounts& heads) {
   auto result = detail::lossy(view, free, heads);
@@ -741,7 +741,7 @@ TEST(JointForwarding, OnePooledDemandEqualsTheKernel) {
 // members' frozen weights and attributes each member's amount to the heads by highest averages over
 // their remaining inflows, member by member) and every link's carried amounts by the loss rule over its
 // non-dark arrivals (labels demand, head, entry); a dark arrival carries 0. It stops when a sweep
-// changes nothing. When the dependencies are acyclic it reaches A+'s answer (depth by depth). It
+// changes nothing. When the dependencies are acyclic it reaches the dependency-order result (depth by depth). It
 // reads the plans' structure only; the splits and the rule are its own.
 struct SweepPooled {
   int demand {0};

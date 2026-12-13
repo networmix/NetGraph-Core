@@ -5,11 +5,12 @@
   its N tunnels, so tunnels of one head differ by at most one unit. The attempts run in round
   order (round j = 0..N-1, the heads ascending within a round), which is also the entry order
   j * H + i of the program; every attempt runs even after failures, on the reservation view U
-  minus the requests of the tunnels already up in this setup. An attempt is one CSPF
+  minus the requests of the tunnels already up in this setup. An attempt starts with CSPF
   (route_search): the allowed edges with U >= max(b, min_unreserved_bandwidth) (no filter at a
   threshold of 0), Collapse of parallel members on the filtered candidates, the canonical single
   path on static costs (cost, then the bottleneck score of a Higher* tie rule, fewer hops, the
-  smaller EdgeId sequence), the scores reading U. Then the cost ceiling. An up tunnel holds
+  smaller EdgeId sequence), the scores reading U. Check the cost ceiling. If the path qualifies but uses marked
+  edges, search again within that ceiling, minimizing marked traversals before cost. An up tunnel holds
   exactly b on every edge of its path; a down one holds nothing. There is no partial reservation,
   retry, growth or count reduction.
 

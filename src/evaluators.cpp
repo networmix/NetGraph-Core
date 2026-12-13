@@ -3,9 +3,9 @@
   evaluate(offer, design)). evaluate_pairs() runs it per pair and evaluate_edge_failures() per candidate
   deletion on `workers` threads; results follow
   input order and the lowest failing index supplies the exception. Unrestricted CentralizedTE with the
-  optimized source allocation deletes only the edges its baseline loads. At a maximum baseline it
+  optimized source allocation deletes only the edges its baseline loads. At an unmarked maximum it
   derives scalar losses from residual component certificates or the first deletion repair,
-  resetting each worker's private state independently, and solves afresh at a binding
+  resetting each worker's private state independently, and solves afresh with marks or a binding
   offer. ShortestPaths skips an edge that no
   roster source's reachable part of the static shortest-path support contains: removing it
   changes no route or amount. Other deletions (the equal source allocation of CentralizedTE among them: a deletion
@@ -352,11 +352,11 @@ SensitivityResult evaluate_edge_failures_in_call(const Graph& graph, std::span<c
                                       std::int32_t workers, FrozenCacheHitTally& tally, const TunnelRoster* roster) {
   check_cache_mode(options.cache, workers);
   // Unrestricted CentralizedTE with the optimized source allocation skips the links its baseline leaves without
-  // flow (deleting one keeps the baseline feasible, so the delivery stays). When the baseline is a maximum flow (no
+  // flow (deleting one keeps the baseline feasible, so the delivery stays). When the unmarked baseline is a maximum flow (no
   // offer, or a finite offer above what it delivers) each loss uses a certificate or the first
-  // repair from an independent baseline reset; no partial allocation is published. When the offer
-  // binds (the baseline delivers it, perhaps below the maximum) each deletion is solved afresh at the offer. The
-  // equal source allocation, a support and T2 solve every allowed deletion afresh.
+  // repair from an independent baseline reset; no partial allocation is published. With marks or a binding
+  // offer, solve each candidate deletion afresh. With prescribed sources, a support or T2,
+  // solve every allowed deletion afresh.
   const auto* global_routing = std::get_if<CentralizedTE>(&options.config.routing);
   const bool global = global_routing != nullptr && !global_routing->support && !global_routing->tunnel_count.has_value() &&
                       global_routing->source_allocation == SourceAllocation::Optimized;

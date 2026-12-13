@@ -68,8 +68,7 @@ case "$mode" in
     release) build_dir=build/cpp-tests; build_type=Release ;;
     off) build_dir=build/cpp-tests-off; build_type=Release; hooks=OFF ;;
     sanitize) build_dir=build/cpp-sanitize; build_type=Debug; sanitize=ON ;;
-    # ThreadSanitizer (data races of the worker threads and the shared ShortestPathCache); the longest
-    # instrumented test takes about 30 s, inside the common timeout.
+    # ThreadSanitizer checks for data races in worker threads and the shared ShortestPathCache.
     tsan) build_dir=build/cpp-tsan; build_type=Debug; tsan=ON ;;
     coverage) build_dir=build/cpp-tests-cov; build_type=Debug; coverage=ON ;;
     *) echo 'Usage: bash dev/cpp-tests.sh release|off|sanitize|tsan|coverage' >&2; exit 2 ;;

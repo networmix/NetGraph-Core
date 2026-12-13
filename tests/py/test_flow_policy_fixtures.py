@@ -1,11 +1,8 @@
-"""The 31 fixtures of the independent reference replayed through the bindings (the ledger and
-the policies).
+"""Replay the independent policy fixtures through the Python bindings.
 
-``tests/data/policy_fixtures.json`` was exported from the independent reference
-(its frozen copy, the exporter, the regeneration check and the meaning of the data's historical
-``source`` string: ``tests/reference/policy/README.md``): every ledger, policy and call of
-every fixture in order, with the reference's values after each operation. The
-replay asserts every one of them on the build: each call's result (placed, remaining,
+``tests/data/policy_fixtures.json`` lists every ledger, policy and call in order, with
+expected values after each operation. See ``tests/reference/policy/README.md`` in the
+checkout for the model and the regeneration check. The replay checks each call's result (placed, remaining,
 termination, flags, drops, the cost curve and the requested outputs), its trace (the
 reference's keys: CostOnly's prepared routes, offers and admitted totals; the controllers'
 view, cap, flow-core payload and shares), the ledger after it (allocations, residuals, every
@@ -16,8 +13,7 @@ the policy's state as it was. Normalised on both sides: the flow core's operatio
 ledger uids. The replay reads the trace through the private hooks, so it is skipped without
 them.
 
-The data keeps the reference's own names; the replay maps them to the library's here and
-nowhere else: the routing kinds ``CostOnly`` and ``Global`` build ``ShortestPaths`` and
+The data keeps the reference's own names; this replay translates them to Core names: the routing kinds ``CostOnly`` and ``Global`` build ``ShortestPaths`` and
 ``CentralizedTE`` (source allocation OPTIMIZED, the reference's only one); the configuration's
 ``placement`` and ``weights`` are ShortestPaths' ``allocation`` and ``weight_basis``, its
 ``selection`` ShortestPaths' route choice

@@ -1,4 +1,4 @@
-"""House-monotone integer apportionment (APPROACH revision 24, section 2.1).
+"""House-monotone integer apportionment.
 
 * ``round_robin(I, k)``: EqualBalanced and Lossy EqualBalanced. ``floor(I / k)``
   each, one more unit to the first ``I mod k`` members (members are listed in
@@ -8,10 +8,9 @@
   quota ``floor(I * w_m / W)`` (exactly the quotients ``w_m / j >= W / I``), then the
   remaining ``I - sum`` units (fewer than ``k``) go one at a time by a heap of the
   exact next quotients ``w_m / (a_m + 1)``, ties by ascending EdgeId. Quotients are
-  compared by cross-multiplication; every product is checked to stay below 2^127
-  (the 128-bit claim of the contract).
+  compared by cross-multiplication; every product is checked to stay below 2^127.
 * ``highest_averages_slow``: the sequential definition, for tests only.
-* ``hamilton``: largest remainders, the rejected rule (review-13 D1), controls only.
+* ``hamilton``: largest remainders, used only as a control.
 """
 
 from __future__ import annotations

@@ -1,4 +1,4 @@
-"""Independent checks of the flow core (APPROACH revision 24, section 2.2).
+"""Independent checks of the flow core.
 
 Nothing here imports ``flowcore``: the exhaustive minimum-cost function (tier a),
 an independent complete solver (tier b: successive shortest paths by Bellman-Ford on
@@ -180,7 +180,7 @@ def check_solve(g, view, sources, dests, cap, sol, *, edges=None, tier="b"):
         out[d].append((t_star, 0, -1))
         if inflow[d] > 0:
             out[t_star].append((d, 0, -1))
-    seen = set(S)  # seeded at the real sources (revision 20)
+    seen = set(S)  # seeded at the real sources
     q = deque(S)
     while q:
         u = q.popleft()

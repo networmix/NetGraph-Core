@@ -1,4 +1,4 @@
-"""Snapshot recording for prototype 1 fixtures.
+"""Snapshot recording for integer flow fixtures.
 
 Every fixture records its graphs (input coordinates, the B' order and
 ``input_index``), every operation with its arguments, its result, its trace (views,

@@ -1,8 +1,8 @@
 # Measuring a routing change
 
-Use the [A/B/A tool](../../../dev/perf/README.md#quick-start) to compare native
+Use the [A/B/A tool](https://github.com/networmix/NetGraph-Core/blob/main/dev/perf/README.md#quick-start) to compare native
 operations. For a claim about NetGraph or NetLab, also time the whole command
-from process start to exit. Loading the scenario or exporting results can
+from process start to exit. Loading the model or exporting results can
 dominate the time a user sees.
 
 ## Choose a workload
@@ -10,21 +10,22 @@ dominate the time a user sees.
 Start with the call the change affects. Exercise both its common case and the
 inputs that force a different path through the code.
 
-Use the following inputs from the [NetGraph `v0.27.0` source tree](https://github.com/networmix/NetGraph/tree/v0.27.0).
-Keep the scenario and worker settings identical on both sides.
+For a small end-to-end check, run the models in the
+[NetGraph test suite](https://github.com/networmix/NetGraph/tree/v0.28.0/tests).
+Keep the model, questions and worker settings identical on both sides.
 
-- **DC-BB** — Decompress `docs/design/perf-0.24-vs-0.26/inputs/dcbb96-0.26.0.yml.gz`.
-  The 96-pod fabric and backbone carry two lossless ECMP demands. The workflow
-  evaluates 2,460 distinct placement cases with eight workers by default.
-- **NSFNET** — Use `scenarios/nsfnet.yaml` for all-pairs maximum flow.
-- **`backbone_clos`** — Use `scenarios/backbone_clos.yml` for six controller-placed demands.
+- `frontend/fixtures/documentation/questions.yaml` covers maximum flow, scaling and placement.
+- `frontend/fixtures/documentation/failures.yaml` evaluates placement under link failures.
+- `cli/mesh_readings.yaml` covers shared tunnels, reservations and failure replay.
+
+For a performance comparison, also use a model at the target scale.
 
 | Change | Workload | What to vary |
 | --- | --- | --- |
 | Search and cache | `spf.*`, `ksp.*`, `cache.*` | Target distance, ties, parallel edges, bucket width, cold and frozen caches |
-| Placement and publication | Data-centre fabric with a backbone (DC-BB), `batch.*`, `ledger.*`, `kernel.*` | One and many sources, shared edges, reservations, ordered lists and simultaneous forwarding |
-| Failure cases | DC-BB, `program.*`, `sens.*` | Failures outside the routes, loss of one tied path, loss of every shortest path, cases per baseline |
-| Controller | NSFNET all-pairs flow, `backbone_clos`, `maxflow.*` | Binding and nonbinding offers, cuts, rerouting and worker count |
+| Placement and publication | A data-centre fabric with a backbone, `batch.*`, `ledger.*`, `kernel.*` | One and many sources, shared edges, reservations, ordered lists and simultaneous forwarding |
+| Failure cases | Placement under link failures, `program.*`, `sens.*` | Failures outside the routes, loss of one tied path, loss of every shortest path, cases per baseline |
+| Controller | All-pairs maximum flow, multiple controller demands, `maxflow.*` | Binding and nonbinding offers, cuts, rerouting and worker count |
 | Tunnels | `t1.*`, `t2.*` | Setup and forwarding, exact and upper-bound counts, headroom and marked links where supported |
 
 Include callers that share the changed code. For a consumer comparison use one
@@ -56,16 +57,12 @@ the application chooses it automatically.
    above 3% as inconclusive. Here `A1` and `A2` are the two reference times.
    Investigate separate clusters and repeat small effects with a same-source
    build in a different link order to check for code placement effects.
-   Link order alone can move some timings by about 10%. For `kernel.lossy.clos`,
-   `kernel.eb.clos` and `kernel.weighted.clos` the shift can be 3–5%. Compare
-   these rows against a same-source layout control before attributing a change
-   to the code.
 3. At a 3% tolerance, an upper bound below 0.97 shows a gain beyond noise.
    A lower bound above 1.03 shows a slowdown. An upper bound at most 1.03
    clears the slowdown check. An interval crossing 1.03 leaves that check open.
 4. Compare peak resident memory against `max(1.10 × reference, reference + 8 MiB)`.
-   Measure retained memory separately when objects survive calls or scenarios.
-   For native rows follow the full [tool protocol](../../../dev/perf/README.md#protocol),
+   Measure retained memory separately when objects survive calls or models.
+   For native rows follow the full [tool protocol](https://github.com/networmix/NetGraph-Core/blob/main/dev/perf/README.md#protocol),
    including its digest, block length and allocator checks.
 
 ## Estimate the possible gain

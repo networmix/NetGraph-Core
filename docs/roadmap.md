@@ -75,16 +75,12 @@ Not scheduled. One entry per item: what it is, and why it is not scheduled or wh
   from an ordered `apply_actions` list to publication to save two passes. Each policy occurs
   at most once, so the totals already include each replacement exactly once. Preserve
   first-touch error order, check feasibility and swap only after the last operation that
-  can fail. Require a whole-command gain on the data-centre and backbone (DC-BB) workload
+  can fail. Require a whole-command gain on a data-centre fabric with a backbone
   at one worker and no slowdown at eight or on shared publication paths. Include
-  one-owner lists, failures, retries and T1 holds. The measured reduction in whole-command
-  DC-BB time was 3.8% at one worker with unchanged results. At eight workers the effect
-  was within noise.
+  one-owner lists, failures, retries and T1 holds.
 - **Baseline route-program reuse (opt-in)** — [Capture a baseline and prune its routes](design/routing-performance/baseline-reuse.md)
   when failures leave surviving source distances unchanged. Decide who owns the capture,
   how long it lives and how NetGraph schedules the baseline before adopting the API.
-  DC-BB time fell 18% at one worker with a per-step capture and 4.6% at eight with
-  a per-run capture. No single lifetime has demonstrated both gains.
 - **Pop-order sentence in `search.hpp`** — If a faster queue changes the order among
   equally distant nodes, update the guarantee in `include/netgraph/core/search.hpp`.
   State that order among equal distances is unspecified. Keep every tied route and
@@ -103,7 +99,7 @@ Not scheduled. One entry per item: what it is, and why it is not scheduled or wh
 - **Sink stop in controller solves** — For ordinary solves from zero, stop residual
   Dijkstra at the sink and raise unsettled potentials by the sink distance. Verify
   nonnegative reduced costs, tied augmentations, curves and cuts. Compare complete
-  `backbone_clos` runs at one worker and the normal parallel setting.
+  runs on a Clos network with a backbone at one worker and the normal parallel setting.
   Edge sensitivity reuses the final potentials. On the last unsuccessful search,
   skip the update or raise unreached vertices' potentials by the largest reached distance.
   Updating only reached vertices can leave negative reduced costs on arcs entering them.

@@ -161,9 +161,8 @@ void register_routing(py::module_& m) {
   py::class_<TunnelCount>(m, "TunnelCount",
                       "The tunnel count of T1 (DistributedTE) and T2, per head: per_head in [1, 10000] (checked when a\n"
                       "policy or an evaluator uses it). up_to=True (T2 only; T1 rejects it): one common count k in\n"
-                      "1..per_head for every head: the smallest common count whose program carries the live heads'\n"
-                      "design shares; if none does, the largest live-share score, then the smallest count. With a\n"
-                      "CentralizedTE last_resort, counts with the best score first rank by fewest marked planned units.\n"
+                      "1..per_head for every head. Maximize the ordinary live-share score, capped at the live heads'\n"
+                      "design shares. Break ties by fewest marked planned units with last_resort, then smallest count.\n"
                       "This does not promise whole-demand lossless delivery.")
       .def(py::init([](const py::object& count, StrictBool up_to) {
              return TunnelCount {integer_value(count, std::numeric_limits<std::int64_t>::min(),
@@ -175,9 +174,8 @@ void register_routing(py::module_& m) {
            "TypeError and an integer outside 64 bits ValueError here; [1, 10000] is checked where it is\n"
            "used) and a bool")
       .def_property_readonly("per_head", int_reader(&TunnelCount::per_head), "the tunnels per head (the largest count for up_to)")
-      .def_readonly("up_to", &TunnelCount::up_to, "True: the smallest count up to per_head whose program carries the live heads' design shares (else the\n"
-                    "best live-share score, then the smallest). With a CentralizedTE last_resort, counts with the best\n"
-                    "score first rank by fewest marked planned units. T2 only.")
+      .def_readonly("up_to", &TunnelCount::up_to, "True (T2 only): maximize the ordinary live-share score over counts from 1 to per_head.\n"
+                    "Break ties by fewest marked planned units with last_resort, then smallest count.")
       .def("__eq__", [](const TunnelCount& a, const py::object& b) { return py::isinstance<TunnelCount>(b) && a == b.cast<TunnelCount>(); })
       .def("__hash__", [](const TunnelCount& a) {
         return hash_int(objects_tuple({str_object("TunnelCount"), int_object(a.per_head), py::bool_(a.up_to)}));
@@ -255,11 +253,13 @@ void register_routing(py::module_& m) {
       "tunnel_count.per_head tunnels; in round order (round j, heads ascending: entry_id j*H + i) each tunnel\n"
       "keeps the allowed links whose unreserved capacity (the ledger's, minus the holds of every other\n"
       "owner and of this setup's earlier tunnels) is at least max(request, min_unreserved_bandwidth) (a\n"
-      "request of 0 with a minimum of 0 has no filter) and takes the shortest path in the tie_break's\n"
-      "single-path order; it comes up holding exactly its request on every link (UP), or stays down\n"
+      "request of 0 with a minimum of 0 has no filter). Among paths within the ceiling, prefer fewer\n"
+      "last_resort edges, then lower cost, then use tie_break. A tunnel comes up holding exactly\n"
+      "its request on every link (UP), or stays down\n"
       "holding nothing: INSUFFICIENT_BANDWIDTH (no path passes the filter) or COST_CEILING_EXCEEDED (the cheapest exceeds\n"
       "cost_ceiling: AbsoluteCost is inclusive; CostStretch(f) is f times the smallest static shortest cost over\n"
-      "all roster heads). Traffic enters equally at the heads and splits equally over each head's up\n"
+      "all roster heads). Keep the unmarked setup if it admits more under LOSSLESS or delivers more\n"
+      "under LOSSY. Traffic enters equally at the heads and splits equally over each head's up\n"
       "tunnels; a head with no tunnel up loses its share. Holds never police traffic.")
       .def(py::init([](const TunnelCount& tunnels, const py::object& cost_ceiling, const py::object& min_unreserved,
                        RouteTieBreak tie_break, StrictBool parallel_edges, const py::object& last_resort) {
@@ -318,9 +318,10 @@ void register_routing(py::module_& m) {
   py::class_<CentralizedTE>(m, "CentralizedTE",
                      "Routing: an ideal central controller that sees the whole network, or only a support DAG. It takes\n"
                      "no route choice, and its source_allocation is required.\n"
-                     "Without tunnel_count: a positive place re-solves the minimum-cost flow of what the policy\n"
+                     "Without tunnel_count: a positive place maximizes delivery up to what the policy\n"
                      "already delivers plus this call's request (delivered() + offer; what an earlier call could not\n"
-                     "place is not requested again); evaluate and replace solve their whole offer afresh, and forward\n"
+                     "place is not requested again). Minimize marked edge use before ordinary cost.\n"
+                     "evaluate and replace solve their whole offer afresh, and forward\n"
                      "sends its offer over the installed paths without a solve. A solve runs over the eligible graph,\n"
                      "or exactly over `support` (a\n"
                      "PredecessorDAG of the policy's graph, trimmed to the walks from the sources to the allowed\n"
@@ -337,15 +338,13 @@ void register_routing(py::module_& m) {
                      "allowed by the policy's mask): a controller (like a PCE) lays out, for every live head (one\n"
                      "reaching a destination over links with free capacity >= 1; the other heads are dead and lose\n"
                      "their share), N single-path tunnels with one common whole-unit planned bandwidth: first as\n"
-                     "large as possible (U), then for a finite design no larger than needed (u), then the cheapest\n"
-                     "routes, then with prefer_headroom=True the routes that leave the most spare capacity, then one\n"
-                     "fixed unit-by-unit tie. TunnelCount(L, up_to=True): the smallest common count k <= L whose\n"
-                     "program carries the live heads' design shares (else the largest live-share score, then the\n"
-                     "smallest count). With last_resort, counts with the best score first rank by fewest marked\n"
-                     "planned units. If the policy without marks admits more (LOSSLESS) or delivers more (LOSSY),\n"
-                     "its ordinary layout and count are used. There is no promise of whole-demand lossless\n"
-                     "delivery. Traffic splits equally over the heads and over each head's tunnels; planned\n"
-                     "bandwidth is never held.")
+                     "large as possible (U), then capped for a finite design (u). At that size minimize marked\n"
+                     "edge traversals, then ordinary cost, then the headroom penalty if prefer_headroom=True.\n"
+                     "TunnelCount(L, up_to=True) selects a common count up to L by the best ordinary live-share\n"
+                     "score, then fewest marked planned units, then smallest count. If the policy without marks\n"
+                     "admits more (LOSSLESS) or delivers more (LOSSY), its ordinary layout and count are used.\n"
+                     "This does not guarantee whole-demand lossless delivery. Traffic splits equally over the\n"
+                     "heads and over each head's tunnels. Planned bandwidth is never held.")
       .def(py::init([](SourceAllocation source_allocation, const py::object& source_weights, const py::object& support, const py::object& tunnels,
                        StrictBool prefer_headroom, const py::object& last_resort) {
              CentralizedTE gl(source_allocation);

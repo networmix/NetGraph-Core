@@ -222,8 +222,8 @@ if(NETGRAPH_CORE_BUILD_TESTS)
   include(GoogleTest)
   gtest_discover_tests(netgraph_core_tests)
   # The fault sweeps fail every allocation of a call in turn, each with a clean retry, and some
-  # create and join worker threads: under ASan on a CI runner one sweep took nearly ten minutes.
-  # Every attempt is kept; each fault test gets thirty minutes.
+  # create and join worker threads. Allow thirty minutes per fault test under instrumentation
+  # and in regular builds.
   gtest_discover_tests(netgraph_core_fault_tests PROPERTIES TIMEOUT 1800)
 endif()
 
@@ -335,8 +335,7 @@ if(NETGRAPH_CORE_TSAN)
     # The data-race check of the evaluators' worker threads and the shared ShortestPathCache. A CMake
     # list, as SAN_FLAGS above. A report makes the process exit non-zero (TSan's exit code 66,
     # or an abort under the halt_on_error=1 of dev/cpp-tests.sh), so ctest fails on any race. -O1
-    # as the TSan documentation advises (the Debug build type adds -g); the instrumented
-    # suites at -O0 would be several times slower for no extra coverage.
+    # keeps optimization enabled in the instrumented Debug build, which also adds -g.
     set(TSAN_FLAGS -fsanitize=thread -fno-omit-frame-pointer -O1)
     # The test executables link the instrumented static library: same compile and link flags, so
     # they carry the TSan runtime and their own accesses are instrumented too.

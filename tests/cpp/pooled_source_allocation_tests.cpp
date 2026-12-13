@@ -148,7 +148,7 @@ std::string construct_error(const std::vector<InEdge>& edges, std::vector<NodeId
 
 // Each defect's text, at a policy and at evaluate_demand(). ShortestPaths() is ECMP (its allocation has a
 // default), and the source allocation lives in the model that reads it (DistributedTE and Pinned
-// have none, so their old texts are gone).
+// have no source_allocation argument).
 TEST(ConfigOrigin, MatrixTexts) {
   const std::vector<std::pair<FlowPolicyConfig, std::string>> rows = {
       {FlowPolicyConfig {ShortestPaths {}}, ""},
