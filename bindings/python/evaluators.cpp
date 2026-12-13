@@ -7,6 +7,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <exception>
 #include <limits>
 #include <memory>
@@ -48,7 +49,7 @@ struct PyEvaluationOptions {
 };
 
 // workers: an explicit integer is passed through (validated by the evaluator); None takes the
-// environment default (detail::default_workers), and 1 whenever a cache is supplied (a building
+// environment default, and 1 whenever a cache is supplied (a building
 // cache has one writer; a frozen one is shared only when the caller asks for workers).
 std::int32_t workers_of(const py::object& workers, bool edge_failures, bool cache_given) {
   if (!workers.is_none()) {
@@ -56,7 +57,17 @@ std::int32_t workers_of(const py::object& workers, bool edge_failures, bool cach
                                                    std::numeric_limits<std::int32_t>::max(), "workers"));
   }
   if (cache_given) return 1;
-  return detail::default_workers(edge_failures);
+  const char* name = edge_failures ? "NGRAPH_CORE_SENSITIVITY_THREADS" : "NGRAPH_CORE_BATCH_THREADS";
+#ifdef _WIN32
+  // CPython's Windows CRT removes empty values from the process environment.
+  // os.environ retains the empty string and distinguishes it from an unset variable.
+  const py::object value = py::module_::import("os").attr("environ").attr("get")(name);
+  if (value.is_none()) return detail::parse_worker_count(name, nullptr);
+  const auto text = value.attr("encode")("utf-8", "backslashreplace").cast<std::string>();
+  return detail::parse_worker_count(name, text.c_str());
+#else
+  return detail::parse_worker_count(name, std::getenv(name));
+#endif
 }
 
 } // namespace

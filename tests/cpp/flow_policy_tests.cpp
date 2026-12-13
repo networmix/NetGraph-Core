@@ -11,7 +11,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <cstdlib>
 #include <functional>
 #include <limits>
 #include <map>
@@ -1768,23 +1767,6 @@ TEST(Evaluators, SensitivityReadsTheCacheOnlyUnderShortestPaths) {
   EXPECT_EQ(empty.stats().misses, 1);
 }
 
-namespace {
-
-// Sets (value) or removes (nullptr) an environment variable of this process.
-void set_env(const char* name, const char* value) {
-#ifdef _WIN32
-  (void)_putenv_s(name, value == nullptr ? "" : value);  // an empty value removes it on Windows
-#else
-  if (value == nullptr) {
-    (void)unsetenv(name);
-  } else {
-    (void)setenv(name, value, 1);
-  }
-#endif
-}
-
-} // namespace
-
 // The evaluators' default worker counts (README "Environment variables", evaluator_checks.hpp):
 // NGRAPH_CORE_BATCH_THREADS for evaluate_pairs and NGRAPH_CORE_SENSITIVITY_THREADS for
 // evaluate_edge_failures, each an integer in [1, 4096] read independently of the other; 1 when unset or
@@ -1911,37 +1893,19 @@ TEST(Evaluators, FailuresAtEveryOffer) {
   EXPECT_EQ(checked, 5 * 4 * 2);
 }
 
-TEST(Evaluators, DefaultWorkersParseTheEnvironment) {
-  const char* names[] = {"NGRAPH_CORE_BATCH_THREADS", "NGRAPH_CORE_SENSITIVITY_THREADS"};
-  std::optional<std::string> saved[2];
-  for (int i = 0; i < 2; ++i) {
-    if (const char* x = std::getenv(names[i])) saved[i] = x;
-  }
-  struct Restore {
-    const char* const* names;
-    std::optional<std::string>* saved;
-    ~Restore() {
-      for (int i = 0; i < 2; ++i) set_env(names[i], saved[i] ? saved[i]->c_str() : nullptr);
-    }
-  } restore {names, saved};
+TEST(Evaluators, WorkerCountParsesEnvironmentValues) {
+  const char* name = "NGRAPH_CORE_BATCH_THREADS";
   const std::vector<std::pair<const char*, std::int32_t>> cases = {
       {nullptr, 1}, {"1", 1}, {"4", 4}, {"4096", 4096}, {"4097", 0}, {"0", 0}, {"-4", 0},
-      {"abc", 0}, {"4x", 0}, {"4 ", 0}, {" 4", 4}, {"+", 0}, {"99999999999999999999", 0},
+      {"", 0}, {"abc", 0}, {"4x", 0}, {"4 ", 0}, {" 4", 4}, {"+", 0}, {"99999999999999999999", 0},
   };
-  for (const bool edge_failures : {false, true}) {
-    const int self = edge_failures ? 1 : 0;
-    for (const auto& [value, want] : cases) {
-      const std::string where =
-          std::string(names[self]) + "=" + (value == nullptr ? "(unset)" : "'" + std::string(value) + "'");
-      set_env(names[self], value);
-      set_env(names[1 - self], "7");  // the other variable never applies
-      if (want != 0) {
-        EXPECT_EQ(detail::default_workers(edge_failures), want) << where;
-      } else {
-        EXPECT_EQ(error_of([&] { (void)detail::default_workers(edge_failures); }),
-                  std::string(names[self]) + " must be an integer in [1, 4096] (got '" + value + "')") << where;
-      }
-      EXPECT_EQ(detail::default_workers(!edge_failures), 7) << where;
+  for (const auto& [value, want] : cases) {
+    SCOPED_TRACE(value == nullptr ? "(unset)" : "'" + std::string(value) + "'");
+    if (want != 0) {
+      EXPECT_EQ(detail::parse_worker_count(name, value), want);
+    } else {
+      EXPECT_EQ(error_of([&] { (void)detail::parse_worker_count(name, value); }),
+                std::string(name) + " must be an integer in [1, 4096] (got '" + value + "')");
     }
   }
 }

@@ -1,6 +1,7 @@
 /* Deliver frozen forwarding through failures, with per-device reaction. */
 #pragma once
 
+#include <initializer_list>
 #include <memory>
 #include <span>
 #include <utility>
@@ -49,5 +50,14 @@ struct ForwardingDelivery {
     const Graph& graph, const PriorityPlacement& placement, const Eligibility* down = nullptr,
     std::span<const NodeId> local_repair = {}, std::span<const NodeId> switchover = {},
     std::span<const Amount> capacities = {});
+
+// A brace-enclosed list (including {}) is a batch of replay rows.
+[[nodiscard]] inline std::vector<ForwardingDelivery> replay_forwarding(
+    const Graph& graph, std::initializer_list<ForwardingReplay> replays, const Eligibility* down = nullptr,
+    std::span<const NodeId> local_repair = {}, std::span<const NodeId> switchover = {},
+    std::span<const Amount> capacities = {}) {
+  return replay_forwarding(graph, std::span<const ForwardingReplay>(replays.begin(), replays.size()),
+                           down, local_repair, switchover, capacities);
+}
 
 } // namespace netgraph::core

@@ -104,6 +104,8 @@ def test_worker_environment_is_validated_when_used(monkeypatch, variable, call):
         with pytest.raises(ValueError, match=variable):
             call(g, options)
         assert call(g, options, workers=1).delivered == 6
+    monkeypatch.setenv(variable, "2")
+    assert call(g, options).delivered == 6
 
 
 def test_unknown_admission_is_reported_as_it_is():

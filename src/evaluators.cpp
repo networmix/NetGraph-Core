@@ -466,14 +466,12 @@ SensitivityResult evaluate_edge_failures_in_call(const Graph& graph, std::span<c
   return out;
 }
 
-std::int32_t default_workers(bool edge_failures) {
-  const char* name = edge_failures ? "NGRAPH_CORE_SENSITIVITY_THREADS" : "NGRAPH_CORE_BATCH_THREADS";
-  const char* v = std::getenv(name);
-  if (v == nullptr) return 1;
+std::int32_t parse_worker_count(const char* name, const char* value) {
+  if (value == nullptr) return 1;
   char* end = nullptr;
-  const long n = std::strtol(v, &end, 10);
-  if (end == v || *end != '\0' || n < 1 || n > 4096) {
-    throw std::invalid_argument(std::string(name) + " must be an integer in [1, 4096] (got '" + v + "')");
+  const long n = std::strtol(value, &end, 10);
+  if (end == value || *end != '\0' || n < 1 || n > 4096) {
+    throw std::invalid_argument(std::string(name) + " must be an integer in [1, 4096] (got '" + value + "')");
   }
   return static_cast<std::int32_t>(n);
 }

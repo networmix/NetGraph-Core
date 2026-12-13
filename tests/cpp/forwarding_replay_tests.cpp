@@ -8,6 +8,7 @@
 
 #include "netgraph/core/detail/route_builders.hpp"
 #include "netgraph/core/forwarding_replay.hpp"
+#include "netgraph/core/priority_placement.hpp"
 
 using namespace netgraph::core;
 
@@ -228,7 +229,7 @@ TEST(ForwardingReplay, SharesWithinOneBatchAndKeepsNoSurvivorSplit) {
     EXPECT_EQ(r.edge_drops, (Pairs {{0, 3}}));
   }
   for (const auto& r : replay_forwarding(g, std::array {row, row}, &down)) EXPECT_EQ(r.delivered, 4);
-  EXPECT_EQ(one(g, row, &down, std::array {0}).delivered, 8);
+  EXPECT_EQ(replay_forwarding(g, {row}, &down, std::array {0}).at(0).delivered, 8);
   EXPECT_EQ(one(g, row, &down, std::array {0}, {}, std::array<Amount, 2> {2, 10}).delivered, 2);
   EXPECT_EQ(one(g, {p, {{0, 5}}}, &all, std::array {0}).edge_drops, (Pairs {{0, 3}, {1, 2}}));
   EXPECT_EQ(sources(one(g, {p, {}}, &all)), (std::vector<Source> {{0, 0, 0, 0, 0}}));
