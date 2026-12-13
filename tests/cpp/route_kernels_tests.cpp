@@ -1,6 +1,7 @@
 // Apportionment and the placement kernels in units: the closed-form
 // highest averages against the sequential definition, house monotonicity and the Hamilton hole
-// control, the round-robin callback form, the lower-quota division on both sides of 2^64; the
+// control, round robin against unit turns and cumulative shares, the callback form,
+// the lower-quota division on both sides of 2^64; the
 // kernel check (the first defect in order, the combination rule alone); plans (membership by
 // kernel and tie score, split-graph pruning, the walk definition for every kernel), alloc(T) at
 // every split, exact T_max against an independent per-node reference, the Lossless steps of
@@ -35,6 +36,13 @@ namespace {
 std::vector<Amount> rr(Amount total, std::size_t k) {
   std::vector<Amount> out(k);
   round_robin(total, out);
+  return out;
+}
+
+std::vector<Amount> rr_increments(UInt128 previous, Amount offer, std::size_t k) {
+  const Counter128 total {static_cast<std::uint64_t>(previous >> 64), static_cast<std::uint64_t>(previous)};
+  std::vector<Amount> out(k, -1);
+  round_robin_increments(total, offer, out);
   return out;
 }
 
@@ -375,31 +383,92 @@ TEST(Apportion, RoundRobinCallbackFormEqualsSpanFormAndStopsEarly) {
   EXPECT_EQ(round_robin(7, 3, [](std::size_t, Amount) { return false; }), 0u);
 }
 
-// The round-robin increments of a cumulative total X growing by v: RR(X + v) - RR(X) per
-// recipient. 2^64 = 3q + 1, so RR(2^64) = (q + 1, q, q) and RR(2^64 + 4) = (q + 2, q + 2, q + 1):
-// (1, 2, 1). A small X checks against the definition of round robin (total // k, one more for the
-// first total % k) on both totals; one recipient takes v; v = 0 gives zeros; no recipient,
-// nothing.
-TEST(Apportion, RoundRobinIncrementsOfACumulativeTotal) {
-  std::vector<Amount> out(3, -7);
-  round_robin_increments(Counter128 {1, 0}, 4, out);
-  EXPECT_EQ(out, (std::vector<Amount> {1, 2, 1}));
-  round_robin_increments(Counter128 {1, 0}, 0, out);
-  EXPECT_EQ(out, (std::vector<Amount> {0, 0, 0}));
-  for (Amount x = 0; x < 12; ++x) {
-    for (Amount v = 0; v < 8; ++v) {
-      std::vector<Amount> inc(4);
-      round_robin_increments(Counter128 {0, static_cast<std::uint64_t>(x)}, v, inc);
-      auto share = [](Amount total, Amount i) { return total / 4 + (i < total % 4 ? 1 : 0); };
-      for (Amount i = 0; i < 4; ++i) {
-        EXPECT_EQ(inc[static_cast<std::size_t>(i)], share(x + v, i) - share(x, i)) << x << " + " << v;
+// Deal the two offers one unit at a time, keeping the next recipient across calls.
+TEST(Apportion, RoundRobinMatchesUnitTurns) {
+  std::mt19937 rng(1729);
+  for (int trial = 0; trial < 2000; ++trial) {
+    const std::size_t k = 1 + rng() % 64;
+    const Amount first = rng() % 1024;
+    const Amount next = rng() % 1024;
+    SCOPED_TRACE(testing::Message() << first << " + " << next << " over " << k);
+    std::vector<Amount> dealt(k);
+    std::size_t turn = 0;
+    auto deal = [&](Amount units) {
+      for (Amount u = 0; u < units; ++u) {
+        ++dealt[turn];
+        if (++turn == k) turn = 0;
       }
+    };
+    deal(first);
+    const auto before = rr(first, k);
+    ASSERT_EQ(before, dealt);
+    deal(next);
+    const auto after = rr(first + next, k);
+    ASSERT_EQ(after, dealt);
+    ASSERT_EQ(std::accumulate(after.begin(), after.end(), Amount {0}), first + next);
+    const auto inc = rr_increments(first, next, k);
+    for (std::size_t i = 0; i < k; ++i) {
+      ASSERT_GE(after[i], before[i]);
+      ASSERT_EQ(inc[i], after[i] - before[i]) << i;
     }
   }
-  std::vector<Amount> one(1);
-  round_robin_increments(Counter128 {5, 9}, 11, one);
-  EXPECT_EQ(one, (std::vector<Amount> {11}));
+}
+
+TEST(Apportion, RoundRobinIncrementsOfACumulativeTotal) {
+  EXPECT_EQ(rr_increments(5, 1, 3), (std::vector<Amount> {0, 0, 1}));
+  EXPECT_EQ(rr_increments(5, 0, 3), (std::vector<Amount> {0, 0, 0}));
+  EXPECT_EQ(rr_increments(2, 2, 3), (std::vector<Amount> {1, 0, 1}));
+  // The next recipient is 256, the first position that needs more than eight bits.
+  std::vector<Amount> expected(257, 0);
+  expected.back() = 1;
+  EXPECT_EQ(rr_increments(256, 1, 257), expected);
+  // Both 2^64 mod 3 and (2^127 - 1) mod 7 are 1. Only the arithmetic kernel can
+  // take the last example: publishing the new total would exceed the policy limit.
+  const UInt128 wide = UInt128 {1} << 64;
+  EXPECT_EQ(rr_increments(wide, 2, 3), (std::vector<Amount> {0, 1, 1}));
+  EXPECT_EQ(rr_increments(wide, 4, 3), (std::vector<Amount> {1, 2, 1}));
+  EXPECT_EQ(rr_increments(wide, 0, 3), (std::vector<Amount> {0, 0, 0}));
+  EXPECT_EQ(rr_increments((UInt128 {1} << 127) - 1, 9, 7), (std::vector<Amount> {1, 2, 2, 1, 1, 1, 1}));
+  EXPECT_EQ(rr_increments(5 * wide + 9, 11, 1), (std::vector<Amount> {11}));
+  // An empty output must return before taking the remainder modulo its size.
   round_robin_increments(Counter128 {5, 9}, 11, std::span<Amount> {});
+}
+
+// Divide both full totals in the tests' own 128-bit arithmetic. Complete rounds
+// cancel in their difference, so starting with just the remainder must also work.
+TEST(Apportion, RoundRobinWideIncrementsMatchFullTotals) {
+  auto check = [](UInt128 previous, Amount offer, std::size_t k) {
+    SCOPED_TRACE(testing::Message() << static_cast<std::uint64_t>(previous >> 64) << ":"
+                 << static_cast<std::uint64_t>(previous) << " + " << offer << " over " << k);
+    const auto inc = rr_increments(previous, offer, k);
+    ASSERT_EQ(inc, rr_increments(previous % k, offer, k));
+    const auto single = rr(offer, k);
+    for (std::size_t i = 0; i < k; ++i) {
+      // Member i gets units i+1, i+1+k, ... . Shift those positions to multiples of k.
+      auto count = [=](UInt128 units) { return (units + (k - 1 - i)) / k; };
+      ASSERT_EQ(single[i], static_cast<Amount>(count(offer))) << i;
+      ASSERT_GE(inc[i], 0);
+      ASSERT_LE(inc[i], offer);
+      ASSERT_EQ(inc[i], static_cast<Amount>(count(previous + offer) - count(previous))) << i;
+    }
+    ASSERT_EQ(std::accumulate(inc.begin(), inc.end(), Amount {0}), offer);
+  };
+  for (Amount x = 0; x < 12; ++x) {
+    for (Amount v = 0; v < 8; ++v) check(x, v, 4);
+  }
+  const UInt128 wide = UInt128 {1} << 64;
+  for (UInt128 previous : {UInt128 {0}, UInt128 {2}, wide - 1, wide, wide + 1, (UInt128 {1} << 127) - 1}) {
+    for (Amount offer : {Amount {0}, Amount {1}, kDomainLimit - 2, kDomainLimit - 1}) {
+      for (std::size_t k : {1, 3, 7, 64}) check(previous, offer, k);
+    }
+  }
+  std::mt19937_64 rng(20261213);
+  for (int trial = 0; trial < 2000; ++trial) {
+    const UInt128 hi = rng() >> 1;
+    const UInt128 previous = (hi << 64) | rng();
+    const Amount offer = rng() % kDomainLimit;
+    check(previous, offer, 1 + rng() % 64);
+  }
 }
 
 TEST(Apportion, ClosedFormEqualsSequentialAndIsHouseMonotone) {

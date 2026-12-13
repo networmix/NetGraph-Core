@@ -52,9 +52,6 @@ Not scheduled. One entry per item: what it is, and why it is not scheduled or wh
   retain the native thread stack and interpreter crash report.
 - **libc++ hot-loop growth** — Profile per-element vector growth under different stack
   layouts. Change a hot loop only if page aliasing causes a measurable stall.
-- **Proof checks only when needed** — Move the bridge's model-derived expectations into
-  ordinary apportionment tests before limiting Lean builds and replay to changes in proof
-  inputs. Keep verification of release and distribution artifacts.
 - **Offline Core setup** — Let `.superset/workspace.sh setup` cache the wheels pinned by CI
   and the pybind11 and googletest inputs needed to run native checks offline.
 - **GIL-build skip-guard control** — When updating `dev/test_pytest_guard.py`, check that

@@ -25,6 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Removed
 
+- **Packaging**: The source archive no longer includes the formal verification project for round robin.
 - **Ledger capacity**: **BREAKING** Replace `ledger.edge_capacity_units()` with `ledger.graph().edge_capacity_units()` in Python and `ledger.graph()->edge_capacity_units()` in C++.
 - **Python ledger copies**: **BREAKING** Use `copy.copy(ledger)` with no policies bound. The `copy()` method and deep copying are gone.
 - **Python identifiers**: **BREAKING** `Eligibility.graph_uid()`, `Path.graph_uid()` and `FlowLedger.uid()` are gone. Keep the graph for `graph.uid()` and the ledger object for ledger identity.
@@ -111,11 +112,6 @@ the new behaviour exactly.
   memory inside pybind11's own object construction may crash the process, and a supplied
   shortest-path cache may keep completed entries and lookup statistics; native work releases the
   GIL, placements included, and calls on one ledger take effect one at a time.
-- **Proofs**: the round-robin rule that splits whole units among members in order, and the
-  increments it gives when an offer grows over several calls, have machine-checked Lean proofs of
-  their stated properties, explained with worked examples in
-  [docs/formal/theorems/round-robin.md](docs/formal/theorems/round-robin.md). Nothing changes at
-  run time, and installing the package does not need Lean.
 - **Typing**: the package ships `py.typed` and a type stub that carries the docstrings.
 - **C++**: the same API in self-contained headers under `netgraph/core/` (`types.hpp`, `graph.hpp`,
   `eligibility.hpp`, `options.hpp`, `route_structures.hpp`, `forwarding_program.hpp`, `search.hpp`,

@@ -190,8 +190,13 @@ ties follow input order. The caller supplies the canonical node ids and link inp
 The same next-hop order applies to placement and replay. Sources follow ascending node
 ID. A head's entries follow program order.
 
-- **Round robin** (`EQUAL`): every member gets `I // k` units, and the first `I % k` members in
-  that order get one more. `RR(10, 3) = (4, 3, 3)`.
+- **Round robin** (`EQUAL`) gives one unit to each member in turn, starting with member 0.
+  With `k > 0` members, `I // k` complete rounds give each member that many units.
+  The first `I % k` members get one extra unit. For ten units and three members, member 0
+  gets units 1, 4, 7 and 10, member 1 gets 2, 5 and 8, and member 2 gets 3, 6 and 9.
+  The split is `[4, 3, 3]`.
+  With the same members in the same order, each new unit increases exactly one share
+  and leaves the others unchanged.
 - **Highest averages** (`WEIGHTED`, the D'Hondt rule): the units are handed out one at a time,
   each to the member with the largest `w / (a + 1)` (its weight `w` over its current count `a`
   plus one), ties to the earlier member in that order. Equal positive weights give round robin.
@@ -208,8 +213,6 @@ Highest averages with weights 2 and 1, unit by unit:
 | 6 | 2/5, 1/2 | 1 | 4, 2 |
 
 The fifth unit goes to member 0 because the quotients tie. The sixth goes to member 1.
-The [round-robin proofs](formal/theorems/round-robin.md) explain why equal shares
-never decrease as the total grows.
 
 ```python
 # Three parallel links of 10 share 10 units by round robin; two links weighted 2:1 share 5, then 6.
@@ -2174,10 +2177,11 @@ Round 3 repeats round 1, so the call raises the period-2 error and publishes not
      ([the lossless bound](#5-route-allocations-and-admission)), forwarded from zero. A unit
      refused by an earlier call is not offered again: the next call targets what is delivered
      plus its own offer.
-   - **Lossy** sends only the new units: the sources inject this call's increase of the
-     injection, `RR(offered + v) - RR(offered)`, and it is forwarded hop by hop on the free
-     capacity; each edge carries the smaller of what reaches it and its residual and drops the
-     rest, and old drops are never offered again. With captured source weights the increase is
+   - **Lossy** sends only the new units. With [equal source shares](#continuing-round-robin-across-calls),
+     an offer of `v` units adds `RR(offered + v) - RR(offered)` at the sources. The routers
+     split each call's traffic separately. Each edge carries the smaller of what reaches it and
+     its residual and drops the rest. Old drops are never offered again. With captured source
+     weights the increase is
      `H(offered + v, w) - H(offered, w)`, so after any number of calls the sources have received
      exactly `H(total offered, w)`.
 
@@ -2258,6 +2262,25 @@ print(1, r.call_delivered, r.routes_changed, [(x.flow_id[1], x.delivered) for x 
 The first unit goes to source 0 and the second to source 1 (round robin of the cumulative
 offer); the first call creates both records, source 1's at zero delivery. After `remove()` the
 split starts again at source 0, under new ids.
+
+#### Continuing round robin across calls
+
+Within an epoch, finite lossy offers continue the [round robin](#splitting-whole-units)
+over the same `k` equal sources in ascending node ID order. For sources 0, 1 and 2, five
+units give `[2, 2, 1]`. The sixth goes to source 2, so the increment is `[0, 0, 1]` and
+the cumulative split is `[2, 2, 2]`. Adding zero leaves every share unchanged.
+
+Only the old remainder `r = offered % k` matters for a nonempty roster. Each complete
+round in the old offer contributes one unit per source to both cumulative splits and
+cancels in their difference. The next `v` units therefore start at position `r` and add
+`RR(r + v) - RR(r)`. The increments sum to `v` and each lies between 0 and `v`.
+Even when the cumulative offer passes `2^64`, the remainder is below `k < 2^31`.
+With `v < 2^62`, the sum `r + v` stays below `2^63`.
+
+The [C++ tests](../tests/cpp/route_kernels_tests.cpp) compare the split with unit-by-unit
+turns and the increments with the difference of the full 128-bit counts. The
+[Python tests](../tests/py/test_source_allocation.py) check source order and cumulative
+offers past `2^64` through both `ShortestPaths` and `Pinned`.
 
 ### Operations: evaluate, replace and forward
 
