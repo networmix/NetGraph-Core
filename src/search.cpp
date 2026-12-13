@@ -1206,6 +1206,19 @@ std::vector<Cost> static_costs(const Graph& graph, const Eligibility* eligibilit
   return out;
 }
 
+std::vector<Cost> static_distances_from(const Graph& graph, NodeId source) {
+  const auto count = static_cast<std::size_t>(graph.num_nodes());
+  SearchWorkspaceLease lease(count);
+  SearchWorkspace& ws = lease.workspace();
+  SearchInput in;
+  in.graph = &graph;
+  in.direction = Direction::Forward;
+  in.roots = std::span(&source, 1);
+  in.collect_predecessors = false;
+  (void)run_search(ws, in);
+  return {ws.distances.begin(), ws.distances.begin() + static_cast<std::ptrdiff_t>(count)};
+}
+
 void check_ceiling(const std::optional<CostCeiling>& ceiling) {
   if (!ceiling.has_value()) return;
   if (const auto* a = std::get_if<AbsoluteCost>(&*ceiling)) {

@@ -259,7 +259,7 @@ TEST(EpochStatic, TraceHasTheFreshPrepareMapOnReuseSingleAndPooled) {
     FlowLedger ledger(g);
     const std::vector<NodeId> src = pooled ? std::vector<NodeId>{0, 1} : std::vector<NodeId>{0};
     const std::vector<NodeId> dst {5};
-    FlowPolicy p(ledger, src, dst, {});
+    FlowPolicy p(ledger, src, dst, {ShortestPaths {}});
     detail::Trace first, repeated, increment;
     (void)detail::place_traced(p, 3, all, first);
     p.remove();
@@ -368,7 +368,7 @@ TEST(EpochStatic, SuppliedCacheStatisticsFreezeAndClearKeepTheirOriginalBehavior
   {
     FlowLedger ledger(g);
     const std::vector<NodeId> source {0}, destination {1};
-    FlowPolicy p(ledger, source, destination, {}, nullptr, &cache);
+    FlowPolicy p(ledger, source, destination, {ShortestPaths {}}, nullptr, &cache);
     const auto before = cache.stats();
     ASSERT_EQ(before.entries, 1); ASSERT_EQ(before.misses, 1); ASSERT_EQ(before.live_values, 1);
     cache.freeze();

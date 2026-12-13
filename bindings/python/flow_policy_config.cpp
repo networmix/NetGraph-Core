@@ -15,12 +15,11 @@
 #include "strict_bool.hpp"
 #include "publication.hpp"
 #include "registration.hpp"
+#include "values.hpp"
 
 namespace py = pybind11;
 
 namespace netgraph::core::bindings {
-
-namespace {
 
 Routing routing_of(const py::object& obj) {
   if (py::isinstance<ShortestPaths>(obj)) return obj.cast<ShortestPaths>();
@@ -30,6 +29,8 @@ Routing routing_of(const py::object& obj) {
   throw py::type_error("routing must be ShortestPaths, DistributedTE, CentralizedTE or Pinned (got " +
                        std::string(py::str(py::type::of(obj).attr("__name__"))) + ")");
 }
+
+namespace {
 
 // The routing as a new Python object through the checked allocation (publication.hpp): a failed
 // allocation raises instead of crashing.
@@ -61,8 +62,13 @@ void register_policy_config(py::module_& m) {
           "the routing model: ShortestPaths, DistributedTE, CentralizedTE or Pinned")
       .def_property_readonly("admission", field_object(&FlowPolicyConfig::admission), "LOSSLESS or LOSSY")
       .def("__repr__", [](const FlowPolicyConfig& c) {
-        return "FlowPolicyConfig(routing=" + own_repr(routing_obj(c.routing)) + ", admission=" +
-               (c.admission == Admission::Lossy ? "Admission.LOSSY" : "Admission.LOSSLESS") + ")";
+        std::string admission;
+        switch (c.admission) {
+          case Admission::Lossless: admission = "Admission.LOSSLESS"; break;
+          case Admission::Lossy: admission = "Admission.LOSSY"; break;
+          default: admission = "Admission(" + std::to_string(static_cast<int>(c.admission)) + ")"; break;
+        }
+        return "FlowPolicyConfig(routing=" + own_repr(routing_obj(c.routing)) + ", admission=" + admission + ")";
       });
 
   py::class_<OutputOptions>(m, "OutputOptions",

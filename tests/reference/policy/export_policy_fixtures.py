@@ -1,24 +1,15 @@
-"""Export prototype 2's fixtures as replay data for the Core tests (sub-PR 1c).
+"""Export the independent policy fixtures for replay by the Core tests.
 
-    venv/bin/python -I tests/reference/policy/export_policy_fixtures.py [--check] [--out PATH]
+    python3 -I -B tests/reference/policy/export_policy_fixtures.py [--check] [--out PATH]
 
-Relocated copy (cleanup batch K2, decision D1): this file and the prototype modules beside it in
-``p2_transaction/`` and ``p1_amount/`` are a frozen copy of the design tree's exporter and of
-its import closure; ``README.md`` here lists the original paths, hashes and every relocation
-change. The text below describes the original layout.
+The frozen reference in ``p2_transaction/`` and ``p1_amount/`` computes the expected
+values. See ``README.md`` here for differences from the original modules and from
+Core, and for how to find the original paths and hashes in Git history. Keep the
+JSON ``source`` string intact because it is part of the byte comparison.
 
-The maintained exporter of the policy fixture data (task 1c-grooming, brief item 8): the saved
-exporter ``gates/1c/export_fixture_data.py`` wrote ``tests/data/p2_fixtures.json`` and stays as
-the 1c gate's history; this copy writes the renamed file ``tests/data/policy_fixtures.json``
-with the same derivation and the same bytes. The data's own ``source`` string still names the
-saved exporter that first wrote it: it is part of the content, which the rename keeps byte for
-byte (a later change of that string is a deliberate data change, not a rename).
-
-Every fixture of ``prototypes/p2_transaction/fixtures.py`` runs on the PROTOTYPE (the
-reference; never the build) with a recording shim installed before ``fixtures`` is
-imported: ``ledger.FlowGraph`` and ``policy.FlowPolicy`` are replaced by subclasses that log
-every construction and call. The output ``tests/data/policy_fixtures.json`` (compact, deterministic)
-holds per fixture:
+Before importing ``p2_transaction/fixtures.py``, the recorder replaces
+``ledger.FlowGraph`` and ``policy.FlowPolicy`` with subclasses that log construction
+and calls. Each fixture in ``tests/data/policy_fixtures.json`` contains
 
 * ``graphs``: ``n``, ``q`` (the resolution), the edges in input coordinates
   ``[u, v, capacity units, cost]`` and the B' ``input_index`` (the replay checks that the
@@ -27,17 +18,17 @@ holds per fixture:
   (ledger, sources and destinations as given, the full configuration with a Global support as
   an ascending B' edge list and a Weighted weight basis when given, the Eligibility as
   excluded node and edge ids, or ``error``), ``place`` (volume as an int or ``"inf"``, the
-  outputs flags) and ``remove`` (a ledger's copy and reset and a policy's destruction are not
-  recorded: no fixture has one since T0 was deleted);
-* after every operation the prototype's expected values (``expect``): the call's result
+  output flags) and ``remove``. Ledger copies and resets and policy destruction are
+  outside the fixture set.
+* after every operation the reference's expected values (``expect``): the call's result
   (``to_json``: placed, remaining, termination, flags, drops, the cost curve and the
   requested outputs), the ledger state (allocated and residual in id order, every record
   field with the bundle as an ascending edge list, next FlowId, bound and orphaned owners),
   the policy state (roster, requested, +inf, placed demand, per source the flows' id, route,
-  T (null for Lossy: prototype 2 keeps none), delivered and alloc) and the normalised trace
-  (prototype 2's keys; the flow core's ``counters`` and ledger uids dropped; FlowIds as ids).
+  T (null for Lossy), delivered and alloc) and the normalised trace
+  (reference keys, FlowIds as ids, omitting flow-core ``counters`` and ledger uids).
 
-An operation the prototype rejects is recorded with ``"error": true`` (the build must raise
+An operation the reference rejects is recorded with ``"error": true`` (the build must raise
 too; the messages differ) and the ledger state after it (unchanged). ``--check`` recomputes
 the data and compares it with the file.
 """

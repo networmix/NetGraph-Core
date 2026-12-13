@@ -17,6 +17,15 @@ import numpy.typing as npt
 import netgraph_core as ng
 
 g = ng.Graph(2, [0], [1], [10], [1], 1.0)
+ng.Graph(
+    2,
+    [0],
+    [1],
+    [10],
+    [1],
+    1.0,
+    headroom_exempt_input_positions=1.0,  # expect: reportArgumentType
+)
 opt = ng.SourceAllocation.OPTIMIZED
 cfg = ng.FlowPolicyConfig(routing=ng.CentralizedTE(source_allocation=opt))
 
@@ -51,6 +60,7 @@ ng.FlowLedger(g, service_baseline=np.zeros(1, dtype=np.float64))  # expect: repo
 ng.spf(g, 0, ng.KspOptions(1))  # expect: reportArgumentType
 ng.SpfOptions(ng.Direction.FORWARD, multipath=None)  # expect: reportArgumentType
 ng.CostStretch("1.2")  # expect: reportArgumentType
+ng.CostStretch(1.2)  # expect: reportArgumentType
 ng.evaluate_demand(g, 0, 1, cfg)  # expect: reportArgumentType
 ng.EvaluationOptions(cfg, offer="4")  # expect: reportArgumentType
 guard = ng.TunnelCount(2)
@@ -143,3 +153,5 @@ ng.CentralizedTE(
     source_allocation=ng.SourceAllocation.WEIGHTED,
     source_weights=[1.5],  # expect: reportArgumentType
 )
+
+ng.Claim(0, 1, 1.5, ng.ShortestPaths())  # expect: reportArgumentType

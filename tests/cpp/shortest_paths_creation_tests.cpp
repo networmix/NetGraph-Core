@@ -93,7 +93,7 @@ TEST(ShortestPathsCreation, LowerBoundFromEveryHintIsStdLowerBound) {
 }
 
 TEST(KernelPlanBlock, CopiesAndMovesKeepTheirOwnViews) {
-  const Graph g = make_graph(4, {{0, 1, 3, 1}, {0, 2, 2, 1}, {1, 3, 3, 1}, {2, 3, 2, 1}});
+  const Graph g = make_graph(4, {{0, 1, 3, 2}, {0, 2, 3, 1}, {1, 3, 3, 1}, {2, 3, 3, 2}});
   const auto dag = PredecessorDAGBuilder::of_edges(g, all_ids(g));
   const std::vector<NodeId> dsts = {3};
   const PreparedRoute original =
@@ -101,18 +101,23 @@ TEST(KernelPlanBlock, CopiesAndMovesKeepTheirOwnViews) {
   ASSERT_EQ(original.topological_order.size(), 4U);
   ASSERT_EQ(original.edge_destination_positions.size(), 4U);
   ASSERT_EQ(vec(original.destinations), dsts);
+  ASSERT_EQ(original.split_order, (std::vector<std::int32_t> {1, 0, 2, 3}));
   // A copy's views point into its own block (none into the source's), and stay valid once the
   // source is gone.
   auto own_block = [](const PreparedRoute& a, const PreparedRoute& b) {
     return a.sources.data() != b.sources.data() && a.source_positions.data() != b.source_positions.data() &&
            a.destinations.data() != b.destinations.data() && a.topological_order.data() != b.topological_order.data() &&
            a.outgoing_begin.data() != b.outgoing_begin.data() && a.outgoing_end.data() != b.outgoing_end.data() &&
-           a.edge_destination_positions.data() != b.edge_destination_positions.data() && a.is_destination.data() != b.is_destination.data();
+           a.edge_destination_positions.data() != b.edge_destination_positions.data() && a.is_destination.data() != b.is_destination.data() &&
+           a.split_order.data() != b.split_order.data();
   };
   std::optional<PreparedRoute> source(original);
   const PreparedRoute copy(*source);
   EXPECT_TRUE(own_block(copy, *source));
   source.reset();
+  std::vector<Amount> carried(static_cast<std::size_t>(g.num_edges()));
+  ASSERT_TRUE(allocate(copy, 1, carried));
+  EXPECT_EQ(carried, (std::vector<Amount> {0, 1, 1, 0}));
   expect_same_plan(copy, original, "copy");
   PreparedRoute donor(copy);
   PreparedRoute moved(std::move(donor));
@@ -215,6 +220,7 @@ TEST(TestHelpers, PlanDifferencesNameEveryField) {
       {"forwarding_edges", [](auto& x) { ++x.forwarding_edges.back(); }},
       {"weights", [](auto& x) { x.weights.push_back(1); }},
       {"weights", [](auto& x) { ++x.weights.back(); }},
+      {"split_order", [](auto& x) { x.split_order.push_back(0); }},
       {"topological_order", [&](auto& x) { x.topological_order = nodes_of(x.topological_order, false); }},
       {"topological_order", [&](auto& x) { x.topological_order = nodes_of(x.topological_order, true); }},
       {"outgoing_begin", [&](auto& x) { x.outgoing_begin = positions_of(x.outgoing_begin, false); }},

@@ -63,6 +63,8 @@ PYBIND11_MODULE(_netgraph_core, m, py::mod_gil_not_used()) {
   bindings::register_routing(m);
   bindings::register_policy_config(m);
   bindings::register_placement_result(m);
+  bindings::register_priority_placement(m);
+  bindings::register_forwarding_replay(m);
   bindings::register_shortest_path_cache(m);
   bindings::register_flow_policy(m);
   bindings::register_apply_actions(m);

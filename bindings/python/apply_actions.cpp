@@ -172,18 +172,19 @@ void register_apply_actions(py::module_& m) {
         }
         native_call([&] {
           auto results = apply_actions(target, native, batch_mode, o);
-          for (std::size_t i = 0; i < n; ++i) *slots[i] = std::move(results[i]);
+          for (std::size_t i = 0; i < results.size(); ++i) *slots[i] = std::move(results[i]);
         });
         return out;
       },
       py::arg("ledger"), py::arg("actions"), py::kw_only(), py::arg_v("mode", BatchMode::Ordered, "BatchMode.ORDERED"),
       py::arg("outputs") = py::none(),
       "Run the actions of several policies of ledger (a sequence of Place, Replace and Forward) as one\n"
-      "transaction -> list[PlacementResult], one per action in input order, each the scalar call's fields\n"
-      "for its policy. The whole list is validated first, then computed, then published once (one exchange\n"
+      "transaction -> list[PlacementResult] in input order, each the scalar call's fields for its policy.\n"
+      "The whole list is validated first, then computed, then published once (one exchange\n"
       "of every policy's records, then their epochs): a failed call raises with the ledger and every\n"
       "policy unchanged (with the two limits stated in the package docstring). A policy appears\n"
       "at most once, and every policy belongs to ledger.\n"
+      "Normal shortfalls, lost traffic and down tunnels are still valid results.\n"
       "mode ORDERED: each action runs in list order on a private working state exactly as its scalar call\n"
       "would on the state the earlier actions left (their carried load and holds); new records take\n"
       "FlowIds in list order. Earlier actions are served first: a reservation gives no protection. mode SIMULTANEOUS:\n"

@@ -74,7 +74,8 @@ TEST(FlowLedger, BaselineValidationAndSnapshots) {
   FlowLedger fg(g, std::vector<Amount> {3});
   EXPECT_EQ(fg.residual(), (std::vector<Amount>{3}));
   EXPECT_EQ(fg.carried(), (std::vector<Amount>{0}));
-  EXPECT_EQ(std::vector<Amount>(fg.edge_capacity_units().begin(), fg.edge_capacity_units().end()), (std::vector<Amount>{5}));
+  const auto capacities = fg.graph()->edge_capacity_units();
+  EXPECT_EQ(std::vector<Amount>(capacities.begin(), capacities.end()), (std::vector<Amount>{5}));
   EXPECT_TRUE(fg.records().empty());
   EXPECT_EQ(fg.graph().get(), g.get());
   FlowLedger other(g);
@@ -303,7 +304,7 @@ TEST(FlowLedger, CopyAndMoveCarryTheWholeLedger) {
     (void)lossless.place(2);  // owner 2, FlowId 2
     // owner 3, FlowId 3: one T1 tunnel over 0 -> 2 -> 3 holding 5 (the request filters out the
     // 1-unit link 1 -> 3), carrying nothing.
-    FlowPolicy holds(fg, v({0}), v({3}), FlowPolicyConfig {.routing = DistributedTE {TunnelCount {1}}});
+    FlowPolicy holds(fg, v({0}), v({3}), FlowPolicyConfig {DistributedTE {TunnelCount {1}}});
     (void)holds.replace(0, 5);
   }  // three orphaned owners with three records (owner 1 removed its record: forgotten); a copy or
      // a move needs a ledger without bound policies
@@ -360,7 +361,6 @@ TEST(FlowLedger, CopyAndMoveCarryTheWholeLedger) {
   const std::vector<std::pair<std::string, std::function<void()>>> calls = {
       {"uid", [&] { (void)fg.uid(); }},
       {"graph", [&] { (void)fg.graph(); }},
-      {"edge_capacity_units", [&] { (void)fg.edge_capacity_units(); }},
       {"residual", [&] { (void)fg.residual(); }},
       {"carried", [&] { (void)fg.carried(); }},
       {"reserved", [&] { (void)fg.reserved(); }},

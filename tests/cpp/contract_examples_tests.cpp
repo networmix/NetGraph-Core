@@ -2,8 +2,8 @@
 // one test per example (ContractExamples.<id> with '-' as '_'). The examples state edges as
 // (source, destination, capacity, cost) in input order and amounts in units; every per-edge value
 // below is in that order (translated through the graph's input positions). An example whose input
-// is a Python value (a float factor, a NumPy scalar, a wrong type) is checked here through the C++
-// value it stands for; the conversion itself is the Python suite's.
+// has a corresponding C++ value uses that value here. Python input conversion is checked by the
+// Python suite.
 
 #include <gtest/gtest.h>
 
@@ -272,7 +272,7 @@ struct FlowOut {
 FlowOut exact_flow(const std::vector<InEdge>& edges, const std::vector<NodeId>& heads, const std::vector<NodeId>& dests,
                    std::optional<Amount> limit, SourceAllocation s) {
   const Net n(edges);
-  auto p = policy(n, heads, dests, {.routing = centralized(s)});
+  auto p = policy(n, heads, dests, {centralized(s)});
   const auto r = p->place(limit, result_outputs(OutputOptions {.edge_flows = true, .min_cut = true}, true, true));
   FlowOut out {r.call_delivered, lo(r.total_cost), n.in_order(*r.edge_flows), std::nullopt};
   if (r.min_cut.has_value()) {
@@ -319,9 +319,9 @@ T1Out t1(const T1In& in) {
   if (in.stretch.has_value()) dte.cost_ceiling = *in.stretch;
   const auto mask = n.mask({}, in.excluded);
   T1Out out;
-  out.error = error_of([&] { (void)policy(n, in.heads, in.destinations, {.routing = dte, .admission = LL}, mask); });
+  out.error = error_of([&] { (void)policy(n, in.heads, in.destinations, {dte, LL}, mask); });
   if (!out.error.empty()) return out;
-  auto bound = policy(n, in.heads, in.destinations, {.routing = dte, .admission = LL}, mask);
+  auto bound = policy(n, in.heads, in.destinations, {dte, LL}, mask);
   const auto b = bound->replace(std::nullopt, design_of(in.design_demand), result_outputs(OutputOptions {.edge_reservations = true}, true, true));
   out.bound = b.call_delivered;
   out.reserved = b.plan->total_reserved_bandwidth;
@@ -335,7 +335,7 @@ T1Out t1(const T1In& in) {
   }
   out.routes = paths;
   if (!in.offer.has_value()) return out;
-  auto lossy = policy(n, in.heads, in.destinations, {.routing = dte, .admission = LY}, mask);
+  auto lossy = policy(n, in.heads, in.destinations, {dte, LY}, mask);
   const auto r = lossy->replace(*in.offer, design_of(in.design_demand), OutputOptions {.program = true, .by_source = true});
   out.no_drop_load.assign(n.m(), 0);
   for (std::size_t i = 0; i < r.by_tunnel.size(); ++i) {
@@ -346,7 +346,7 @@ T1Out t1(const T1In& in) {
   out.source_drops = r.call_source_drops;
   out.lossy_delivery = r.call_delivered;
   out.lossy_edge_drops = n.per_edge(r.call_edge_drops);
-  auto lossless = policy(n, in.heads, in.destinations, {.routing = dte, .admission = LL}, mask);
+  auto lossless = policy(n, in.heads, in.destinations, {dte, LL}, mask);
   out.lossless_admitted = lossless->replace(*in.offer, design_of(in.design_demand), OutputOptions {.program = true, .by_source = true}).call_delivered;
   out.lossless_unadmitted = *in.offer - out.lossless_admitted;
   return out;
@@ -387,7 +387,7 @@ T2Out t2(const T2In& in) {
   const auto cte = centralized(SourceAllocation::Equal, support, TunnelCount {in.per_head, in.up_to}, in.prefer_headroom);
   const auto mask = n.mask({}, in.excluded);
   const DesignArg design = in.design_demand.has_value() ? design_of(*in.design_demand) : kUnlimited;
-  auto p = policy(n, in.heads, in.destinations, {.routing = cte, .admission = LL}, mask, ledger_of(n, in.cap));
+  auto p = policy(n, in.heads, in.destinations, {cte, LL}, mask, ledger_of(n, in.cap));
   const auto r = p->replace(in.design_demand, design, OutputOptions {.program = true, .by_source = true});
   T2Out out;
   out.plan = *r.plan;
@@ -400,7 +400,7 @@ T2Out t2(const T2In& in) {
     out.entry_ids.push_back(t.entry_id);
   }
   if (in.lossy_offer.has_value()) {
-    auto ly = policy(n, in.heads, in.destinations, {.routing = cte, .admission = LY}, mask, ledger_of(n, in.cap));
+    auto ly = policy(n, in.heads, in.destinations, {cte, LY}, mask, ledger_of(n, in.cap));
     const auto l = ly->replace(*in.lossy_offer, design, OutputOptions {.program = true, .by_source = true});
     out.lossy_delivery = l.call_delivered;
     out.lossy_source_drops = l.call_source_drops;
@@ -494,7 +494,7 @@ LossyOut lossy(const Amounts& offers, const Routes& routes, const Amounts& cap, 
   if (head_of.empty()) head_of.assign(routes.size(), 0);
   const Routed r = routed(cap, routes, head_of);
   const auto prog = routed_program(r, head_of, offers, dags);
-  auto p = policy(r.net, r.heads, {r.destination}, {.routing = Pinned {prog, dark.empty() ? nullptr : r.net.mask({}, dark)}, .admission = LY});
+  auto p = policy(r.net, r.heads, {r.destination}, {Pinned {prog, dark.empty() ? nullptr : r.net.mask({}, dark)}, LY});
   if (!total.has_value()) {
     total = 0;
     for (Amount x : offers) *total += x;
@@ -542,7 +542,7 @@ LossyOut lossy(const Amounts& offers, const Routes& routes, const Amounts& cap, 
 Amount bound(const Amounts& cap, const Routes& routes, const Amounts& weights) {
   const std::vector<NodeId> head_of(routes.size(), 0);
   const Routed r = routed(cap, routes, head_of);
-  auto p = policy(r.net, r.heads, {r.destination}, {.routing = Pinned {routed_program(r, head_of, weights), nullptr}});
+  auto p = policy(r.net, r.heads, {r.destination}, {Pinned {routed_program(r, head_of, weights), nullptr}});
   return p->place(std::nullopt, OutputOptions {.program = true, .by_source = true}).call_delivered;
 }
 
@@ -584,7 +584,7 @@ StaleOut stale_dag(const StaleIn& in) {
   }
   const NodeId t[1] = {in.destination};
   const auto prog = ForwardingProgram::from_dag(*n.g, in.sources, t, n.dag(members), o);
-  auto p = policy(n, in.sources, {in.destination}, {.routing = Pinned {prog, n.mask(in.black_nodes, in.black_links)}, .admission = LY},
+  auto p = policy(n, in.sources, {in.destination}, {Pinned {prog, n.mask(in.black_nodes, in.black_links)}, LY},
                   n.mask(in.mask_nodes, in.mask_links));
   const auto r = p->place(in.offer, result_outputs(kFlows, true, true));
   return {r.call_delivered, n.in_order(*r.edge_flows), n.per_edge(r.call_edge_drops), r.call_source_drops};
@@ -625,7 +625,7 @@ StalePathsOut stale_paths(const StalePathsIn& in) {
   }
   const NodeId t[1] = {dest};
   const auto prog = ForwardingProgram::from_routes(*n.g, heads, t, defs);
-  const FlowPolicyConfig ly {.routing = Pinned {prog, n.mask(in.black_nodes, in.black_links)}, .admission = LY};
+  const FlowPolicyConfig ly {Pinned {prog, n.mask(in.black_nodes, in.black_links)}, LY};
   auto p = policy(n, heads, {dest}, ly, n.mask(in.mask_nodes, in.mask_links));
   const auto r = p->place(total, OutputOptions {.program = true, .by_source = true});
   StalePathsOut out;
@@ -694,7 +694,7 @@ std::string config_case(Routing routing, int sources = 1, Admission admission = 
   FlowLedger fg(n.g);
   std::string got;
   const auto e = error_of([&] {
-    FlowPolicy p(fg, s, d, {.routing = std::move(routing), .admission = admission}, nullptr, cache ? &c : nullptr);
+    FlowPolicy p(fg, s, d, {std::move(routing), admission}, nullptr, cache ? &c : nullptr);
     const bool tunnels = std::holds_alternative<DistributedTE>(p.config().routing) ||
                          (std::holds_alternative<CentralizedTE>(p.config().routing) &&
                           std::get<CentralizedTE>(p.config().routing).tunnel_count.has_value());
@@ -729,7 +729,7 @@ DistributedTE dte_with(std::int64_t count, bool up_to = false, std::optional<Cos
 // One evaluation case: the evaluator's first error, else the offer and design it evaluated.
 std::string evaluation_case(Routing routing, Admission admission, DesignArg offer, DesignArg design) {
   const Net& n = config_net();
-  EvaluationOptions o {{.routing = std::move(routing), .admission = admission}};
+  EvaluationOptions o {{std::move(routing), admission}};
   o.offer = offer;
   o.design_demand = design;
   std::string got;
@@ -764,7 +764,7 @@ EpochOut epoch(const Amounts& cap, const Amounts& calls, bool full, Admission ad
   std::vector<InEdge> rows;
   for (Amount c : cap) rows.push_back({0, 1, c, 1});
   const Net n(rows);
-  auto p = policy(n, v({0}), v({1}), {.routing = ShortestPaths {}, .admission = admission});
+  auto p = policy(n, v({0}), v({1}), {ShortestPaths {}, admission});
   EpochOut out {};
   PlacementResult r;
   if (full) {
@@ -808,11 +808,11 @@ IncrementsOut increments(const Amounts& caps, const Amounts& calls, Admission ad
     const std::vector<RouteDefinition> defs = {RouteDefinition {i, n.path({i}), 1}};
     const NodeId s[1] = {i};
     const NodeId t[1] = {k};
-    others.push_back(policy(n, {i}, {k}, {.routing = Pinned {ForwardingProgram::from_routes(*n.g, s, t, defs), nullptr}}, nullptr, ledger));
+    others.push_back(policy(n, {i}, {k}, {Pinned {ForwardingProgram::from_routes(*n.g, s, t, defs), nullptr}}, nullptr, ledger));
   }
   std::vector<NodeId> sources;
   for (NodeId i = 0; i < k; ++i) sources.push_back(i);
-  auto p = policy(n, sources, {k}, {.routing = ShortestPaths {}, .admission = admission}, nullptr, ledger);
+  auto p = policy(n, sources, {k}, {ShortestPaths {}, admission}, nullptr, ledger);
   IncrementsOut out {};
   PlacementResult r;
   for (std::size_t c = 0; c < calls.size(); ++c) {
@@ -840,8 +840,8 @@ struct TerminationOut {
 };
 TerminationOut termination(const Net& n, const std::vector<NodeId>& s, const std::vector<NodeId>& d, const Routing& routing,
                            Amount offer, DesignArg design) {
-  auto ly = policy(n, s, d, {.routing = routing, .admission = LY});
-  auto ll = policy(n, s, d, {.routing = routing, .admission = LL});
+  auto ly = policy(n, s, d, {routing, LY});
+  auto ll = policy(n, s, d, {routing, LL});
   const bool tunnel_model = !std::holds_alternative<Pinned>(routing);
   const auto a = tunnel_model ? ly->replace(offer, design, OutputOptions {.program = true, .by_source = true}) : ly->place(offer, OutputOptions {.program = true, .by_source = true});
   const auto b = tunnel_model ? ll->replace(offer, design, OutputOptions {.program = true, .by_source = true}) : ll->place(offer, OutputOptions {.program = true, .by_source = true});
@@ -891,7 +891,7 @@ TEST(ContractExamples, R3_H_large) {
   EXPECT_THROW((void)ForwardingProgram::from_routes(*n.g, s, t, beyond), std::invalid_argument);
   const std::vector<RouteDefinition> unit = {RouteDefinition {0, n.path({0}), 1}};
   const auto one = ForwardingProgram::from_routes(*n.g, s, t, unit);
-  auto p = policy(n, {0}, {1}, {.routing = Pinned {one, nullptr}, .admission = LY});
+  auto p = policy(n, {0}, {1}, {Pinned {one, nullptr}, LY});
   EXPECT_THROW((void)p->place(kTop + 1), std::invalid_argument);
 
   constexpr Amount half = Amount {1} << 61;
@@ -912,7 +912,7 @@ TEST(ContractExamples, R3_H_large) {
     for (std::size_t i = 0; i < weights.size(); ++i) {
       defs.push_back(RouteDefinition {0, m.path({static_cast<std::int64_t>(i)}), weights[i]});
     }
-    auto q = policy(m, {0}, {1}, {.routing = Pinned {ForwardingProgram::from_routes(*m.g, s, t, defs), nullptr}, .admission = LY});
+    auto q = policy(m, {0}, {1}, {Pinned {ForwardingProgram::from_routes(*m.g, s, t, defs), nullptr}, LY});
     Amounts got;
     for (const auto& row : q->place(total).by_tunnel) got.push_back(lo(row.assigned));
     EXPECT_EQ(got, want);
@@ -986,15 +986,15 @@ TEST(ContractExamples, H_bound_sweep) {
   EXPECT_EQ(equal_violations, 0);
 }
 
-// Members in prepared order (ascending EdgeId): member 1 (input order) has the smaller EdgeId (its
-// lower cost sorts it first), so one unit goes to it.
+// Both members lead to the same device. The earlier input link gets the unit even though its
+// greater cost puts it after the other link in EdgeId order.
 TEST(ContractExamples, R3_member_order) {
   const Net n({{0, 1, 5, 2}, {0, 1, 5, 1}});
   ASSERT_LT(n.id[1], n.id[0]);
   const std::vector<RouteDefinition> defs = {RouteDefinition {0, n.dag({0, 1}), 1}};
   const NodeId t[1] = {1};
-  auto p = policy(n, v({0}), v({1}), {.routing = Pinned {ForwardingProgram::from_routes(*n.g, v({0}), t, defs), nullptr}, .admission = LY});
-  EXPECT_EQ(n.in_order(*p->place(1, kFlows).edge_flows), (Amounts {0, 1}));
+  auto p = policy(n, v({0}), v({1}), {Pinned {ForwardingProgram::from_routes(*n.g, v({0}), t, defs), nullptr}, LY});
+  EXPECT_EQ(n.in_order(*p->place(1, kFlows).edge_flows), (Amounts {1, 0}));
 }
 
 // Two sources of one unit each meet at router 2, which splits the pooled two units once over its
@@ -1003,7 +1003,7 @@ TEST(ContractExamples, R3_member_order) {
 TEST(ContractExamples, B_pooled) {
   const Net n({{0, 2, 10, 1}, {1, 2, 10, 1}, {2, 3, 10, 1}, {2, 3, 10, 1}});
   const NodeId t[1] = {3};
-  auto pooled = policy(n, v({0, 1}), v({3}), {.routing = Pinned {ForwardingProgram::from_dag(*n.g, v({0, 1}), t, n.dag({0, 1, 2, 3})), nullptr}, .admission = LY});
+  auto pooled = policy(n, v({0, 1}), v({3}), {Pinned {ForwardingProgram::from_dag(*n.g, v({0, 1}), t, n.dag({0, 1, 2, 3})), nullptr}, LY});
   const auto r = pooled->place(2, kFlows);
   EXPECT_EQ(n.in_order(*r.edge_flows), (Amounts {1, 1, 1, 1}));  // columns [1, 1]
   std::vector<std::vector<Amount>> by_column(2, Amounts(2, 0));
@@ -1016,7 +1016,7 @@ TEST(ContractExamples, B_pooled) {
   }
   EXPECT_EQ(by_column, (std::vector<Amounts> {{1, 0}, {0, 1}}));
   const std::vector<RouteDefinition> defs = {RouteDefinition {0, n.dag({0, 2, 3}), 1}, RouteDefinition {1, n.dag({1, 2, 3}), 1}};
-  auto separate = policy(n, v({0, 1}), v({3}), {.routing = Pinned {ForwardingProgram::from_routes(*n.g, v({0, 1}), t, defs), nullptr}, .admission = LY});
+  auto separate = policy(n, v({0, 1}), v({3}), {Pinned {ForwardingProgram::from_routes(*n.g, v({0, 1}), t, defs), nullptr}, LY});
   const auto flows = n.in_order(*separate->place(2, kFlows).edge_flows);
   EXPECT_EQ((Amounts {flows[2], flows[3]}), (Amounts {2, 0}));  // independent columns
 }
@@ -1064,17 +1064,17 @@ TEST(ContractExamples, KSP_residual_length) {
   const auto r = search({{0, 1, 10, 5}}, 0, 1, Amounts {10, 10}, 2, CostStretch(3, 2));
   EXPECT_EQ(r.error, "residual has length 2, expected 1 (one entry per edge)");
 }
-// numpy.float32(1.2) is the fraction 6/5 (its own shortest decimal).
-TEST(ContractExamples, KSP_stretch_numpy) {
+// A baseline of 100000000 with factor 6/5 gives the ceiling 120000000.
+TEST(ContractExamples, KSP_stretch_large_cost) {
   const auto r = search({{0, 1, 0, 100000000}, {0, 1, 10, 120000001}}, 0, 1, Amounts {0, 10}, 2, CostStretch(6, 5));
   EXPECT_EQ(r.error, "");
   EXPECT_TRUE(r.paths.empty());
 }
-TEST(ContractExamples, KSP_stretch_numpy_equal) {
+TEST(ContractExamples, KSP_stretch_large_cost_equal) {
   const auto r = search({{0, 1, 0, 100000000}, {0, 1, 10, 120000000}}, 0, 1, Amounts {0, 10}, 2, CostStretch(6, 5));
   EXPECT_EQ(r.paths, (std::vector<std::pair<Cost, Ints>> {{120000000, {1}}}));
 }
-// The float 1.2 is the fraction 6/5.
+// A path at the exact 6/5 ceiling is included.
 TEST(ContractExamples, KSP_stretch_boundary) {
   const auto r = search({{0, 1, 0, 5}, {0, 1, 10, 6}}, 0, 1, Amounts {0, 10}, 2, CostStretch(6, 5));
   EXPECT_EQ(r.paths, (std::vector<std::pair<Cost, Ints>> {{6, {1}}}));
@@ -1163,7 +1163,7 @@ TEST(ContractExamples, T2_OPT_global) {
 // increments of 3: the second call can add only 1 (both sources must carry the same).
 TEST(ContractExamples, R4_lossless_equal) {
   const Net n({{0, 2, 2, 9}, {1, 2, 10, 1}});
-  auto p = policy(n, v({0, 1}), v({2}), {.routing = centralized(SourceAllocation::Equal)});
+  auto p = policy(n, v({0, 1}), v({2}), {centralized(SourceAllocation::Equal)});
   const auto a = p->place(3);
   const auto b = p->place(3, kFlows);
   EXPECT_EQ((Amounts {a.call_delivered, b.call_delivered}), (Amounts {3, 1}));
@@ -1315,7 +1315,7 @@ TEST(ContractExamples, A_X8_Absolute3) {
   expect_t1_base(r, {2, 2}, {{}, {1}}, 1, 2, {0, 2}, 0);
   EXPECT_EQ(r.status, (Texts {"INSUFFICIENT_BANDWIDTH", "UP"}));
 }
-// The float factor 1.2 is the fraction 6/5: cost 6 against 5 * 6/5 = 6 is admitted.
+// Cost 6 against the exact ceiling 5 * 6/5 = 6 is admitted.
 TEST(ContractExamples, A_X8_Stretch_exact) {
   T1In in {{{0, 1, 0, 5}, {0, 1, 1, 6}}, v({0}), v({1}), 1, 1, 1};
   in.stretch = CostStretch(6, 5);
@@ -1704,8 +1704,8 @@ std::pair<Amount, Amounts> split_contexts(bool pool) {
     const std::vector<RouteDefinition> defs = {RouteDefinition {0, n.dag({0, 1}), 1}, RouteDefinition {0, n.dag({0, 1}), 1}};
     prog = ForwardingProgram::from_routes(*n.g, v({0}), t, defs);
   }
-  auto ll = policy(n, v({0}), v({1}), {.routing = Pinned {prog, nullptr}});
-  auto ly = policy(n, v({0}), v({1}), {.routing = Pinned {prog, nullptr}, .admission = LY});
+  auto ll = policy(n, v({0}), v({1}), {Pinned {prog, nullptr}});
+  auto ly = policy(n, v({0}), v({1}), {Pinned {prog, nullptr}, LY});
   const auto r = ly->place(2, kFlows);
   Amounts loads = n.in_order(*r.edge_flows);
   const Amounts drops = n.per_edge(r.call_edge_drops);
@@ -1725,8 +1725,8 @@ std::pair<Amount, Amount> dag_contexts(bool pooled, Amount offer) {
     const std::vector<RouteDefinition> defs = {RouteDefinition {0, n.dag({0, 1, 2, 3}), 1}, RouteDefinition {1, n.dag({0, 1, 2, 3}), 1}};
     prog = ForwardingProgram::from_routes(*n.g, v({0, 1}), t, defs);
   }
-  auto ll = policy(n, v({0, 1}), v({3}), {.routing = Pinned {prog, nullptr}});
-  auto ly = policy(n, v({0, 1}), v({3}), {.routing = Pinned {prog, nullptr}, .admission = LY});
+  auto ll = policy(n, v({0, 1}), v({3}), {Pinned {prog, nullptr}});
+  auto ly = policy(n, v({0, 1}), v({3}), {Pinned {prog, nullptr}, LY});
   return {ll->place(std::nullopt).call_delivered, ly->place(offer).call_delivered};
 }
 TEST(ContractExamples, DAG_pooled) { EXPECT_EQ(dag_contexts(true, 2), (std::pair<Amount, Amount> {2, 2})); }
@@ -1886,7 +1886,7 @@ TEST(ContractExamples, D_C2) {
 // to 2 has delivery delta -2.
 TEST(ContractExamples, E_ledger) {
   const Net n({{0, 1, 10, 1}});
-  auto p = policy(n, v({0}), v({1}), {.routing = dte_with(1), .admission = LY});
+  auto p = policy(n, v({0}), v({1}), {dte_with(1), LY});
   (void)p->replace(4, design_of(6));
   EXPECT_EQ(p.ledger->carried(), (Amounts {4}));
   EXPECT_EQ(p.ledger->residual(), (Amounts {6}));
@@ -1950,11 +1950,11 @@ TEST(ContractExamples, RC02_zero_unprepared) {
   const NodeId s[1] = {0};
   const NodeId t[1] = {1};
   const std::vector<RouteDefinition> defs = {RouteDefinition {0, n.path({0}), 1}, RouteDefinition {0, n.path({1}), 2}};
-  auto other = policy(n, v({0}), v({1}), {.routing = Pinned {ForwardingProgram::from_routes(*n.g, s, t, defs), nullptr}, .admission = LY},
+  auto other = policy(n, v({0}), v({1}), {Pinned {ForwardingProgram::from_routes(*n.g, s, t, defs), nullptr}, LY},
                       nullptr, ledger);
   (void)other->place(3, OutputOptions {.program = true});
   ASSERT_EQ(n.in_order(ledger->carried()), (Amounts {1, 2}));
-  auto p = policy(n, v({0}), v({1}), {.routing = ShortestPaths {}}, nullptr, ledger);
+  auto p = policy(n, v({0}), v({1}), {ShortestPaths {}}, nullptr, ledger);
   const auto r = p->place(0, result_outputs(OutputOptions {.edge_flows = true, .residual = true, .min_cut = true, .edge_reservations = true}, true, false));
   EXPECT_EQ(r.call_delivered, 0);
   EXPECT_EQ(r.call_undelivered, std::optional<Amount>(0));
@@ -1975,7 +1975,7 @@ TEST(ContractExamples, RC02_zero_unprepared) {
 // controller re-solving changes its path's weight; a fixed program (Pinned) changes nothing.
 TEST(ContractExamples, FLAGS_controller_increment) {
   const Net n({{0, 1, 20, 1}});
-  auto p = policy(n, v({0}), v({1}), {.routing = centralized()});
+  auto p = policy(n, v({0}), v({1}), {centralized()});
   (void)p->place(5);
   const auto b = p->place(5);
   const auto c = p->replace(10);
@@ -1988,7 +1988,7 @@ TEST(ContractExamples, FLAGS_fixed_offer) {
   const NodeId s[1] = {0};
   const NodeId t[1] = {1};
   const std::vector<RouteDefinition> defs = {RouteDefinition {0, n.path({0}), 1}};
-  auto p = policy(n, v({0}), v({1}), {.routing = Pinned {ForwardingProgram::from_routes(*n.g, s, t, defs), nullptr}});
+  auto p = policy(n, v({0}), v({1}), {Pinned {ForwardingProgram::from_routes(*n.g, s, t, defs), nullptr}});
   (void)p->replace(5);
   for (int i = 0; i < 2; ++i) {
     const auto r = p->replace(10);
@@ -2052,11 +2052,11 @@ TEST(ContractExamples, ERR_ownership_texts) {
     return error_of([&] { FlowPolicy p(fg, v({0, 1}), v({3}), std::move(c), m, cache); });
   };
   const Texts got = {
-      make({.routing = Pinned {foreign_program, nullptr}}),
-      make({.routing = centralized(SourceAllocation::Optimized, other.dag({0, 2}))}),
-      make({.routing = Pinned {ForwardingProgram::from_dag(*n.g, v({0, 1}), t, n.dag({0, 1, 2, 3})), foreign_mask}}),
-      make({.routing = ShortestPaths {}}, foreign_mask.get()),
-      make({.routing = ShortestPaths {}}, nullptr, &foreign_cache),
+      make({Pinned {foreign_program, nullptr}}),
+      make({centralized(SourceAllocation::Optimized, other.dag({0, 2}))}),
+      make({Pinned {ForwardingProgram::from_dag(*n.g, v({0, 1}), t, n.dag({0, 1, 2, 3})), foreign_mask}}),
+      make({ShortestPaths {}}, foreign_mask.get()),
+      make({ShortestPaths {}}, nullptr, &foreign_cache),
       error_of([&] { (void)ForwardingProgram::from_dag(*n.g, v({0, 1}), t, other.dag({0, 1, 2, 3})); }),
   };
   EXPECT_EQ(got, (Texts {"program belongs to another graph", "support belongs to another graph", "black_holes belongs to another graph",
@@ -2067,7 +2067,7 @@ TEST(ContractExamples, ERR_ownership_texts) {
 // The T1 search minimum and the ledger's reservation baseline (its length, then each entry).
 TEST(ContractExamples, ERR_unreserved_texts) {
   const Net n({{0, 1, 10, 1}, {0, 1, 10, 1}});
-  auto minimum = [&](Amount x) { return error_of([&] { (void)policy(n, v({0}), v({1}), {.routing = dte_with(1, false, std::nullopt, x)}); }); };
+  auto minimum = [&](Amount x) { return error_of([&] { (void)policy(n, v({0}), v({1}), {dte_with(1, false, std::nullopt, x)}); }); };
   auto baseline = [&](Amounts r) {
     const Amounts service = {10, 10};
     return error_of([&] { FlowLedger fg(n.g, service, r); });
@@ -2101,7 +2101,7 @@ TEST(ContractExamples, CFG_defaults) {
 TEST(ContractExamples, CFG_construction) {
   static_assert(!std::is_default_constructible_v<CentralizedTE>);
   static_assert(std::is_constructible_v<CentralizedTE, SourceAllocation>);
-  static_assert(std::is_aggregate_v<DistributedTE> && std::is_aggregate_v<ShortestPaths> && std::is_aggregate_v<FlowPolicyConfig>);
+  static_assert(std::is_aggregate_v<DistributedTE> && std::is_aggregate_v<ShortestPaths>);
 }
 
 TEST(ContractExamples, CFG_matrix) {
@@ -2259,7 +2259,7 @@ OfferOut evaluate_offer(const Amounts& caps, DesignArg offer) {
   std::vector<InEdge> rows;
   for (Amount c : caps) rows.push_back({0, 1, c, 1});
   const Net n(rows);
-  EvaluationOptions o {{.routing = ShortestPaths {}, .admission = LY}};
+  EvaluationOptions o {{ShortestPaths {}, LY}};
   o.offer = offer;
   const auto s = evaluate_edge_failures(*n.g, v({0}), v({1}), o, 1);
   Amounts reductions(n.m(), 0);
@@ -2290,15 +2290,11 @@ TEST(ContractExamples, EVAL_fixed_offer_unequal) {
 
 std::string reduced(const CostStretch& f) { return std::to_string(f.numerator()) + "/" + std::to_string(f.denominator()); }
 
-// The C++ value of each factor: a fraction reduced; an integer n/1; the float 1.2 is 6/5, 1.1 is
-// 11/10, 1.5 is 3/2. The Python conversions (a float's shortest decimal, a non-finite float, an
-// integer or a component beyond 64 bits, a bool or a string) have no C++ form; a denominator below 1
-// is the C++ refusal.
+// A fraction is reduced, an integer is stored as n/1, and a denominator below 1 is rejected.
 TEST(ContractExamples, STRETCH_values) {
   EXPECT_EQ(reduced(CostStretch(6, 5)), "6/5");
   EXPECT_EQ(reduced(CostStretch(11, 10)), "11/10");
   EXPECT_EQ(reduced(CostStretch(3, 2)), "3/2");
-  EXPECT_EQ(reduced(CostStretch(7500000000000001, 25000000000000000)), "7500000000000001/25000000000000000");
   EXPECT_EQ(reduced(CostStretch(12, 10)), "6/5");
   EXPECT_EQ(reduced(CostStretch(Amount {1} << 62, Amount {1} << 60)), "4/1");
   EXPECT_EQ(reduced(CostStretch(2)), "2/1");
@@ -2307,14 +2303,6 @@ TEST(ContractExamples, STRETCH_values) {
   EXPECT_TRUE(CostStretch(15, 10) == CostStretch(3, 2));
   EXPECT_TRUE(CostStretch(6, 5) == CostStretch(12, 10));
   EXPECT_FALSE(CostStretch(6, 5) == CostStretch(5404319552844595, 4503599627370496));
-}
-// NumPy factors are Python values; their C++ values: float32/float16/float64 1.2 are 6/5, float32
-// 0.30000001192092896 is 3/10, int64 2 is 2/1.
-TEST(ContractExamples, STRETCH_numpy) {
-  EXPECT_EQ(reduced(CostStretch(6, 5)), "6/5");
-  EXPECT_EQ(reduced(CostStretch(3, 10)), "3/10");
-  EXPECT_EQ(reduced(CostStretch(2)), "2/1");
-  EXPECT_TRUE(CostStretch(6, 5) == CostStretch(6, 5));
 }
 
 // ================================================================ several demands at once (apply_actions)
@@ -2499,7 +2487,7 @@ ListOut list_lossy(const Amounts& offers, const Routes& routes, const Amounts& c
     const auto prog = ForwardingProgram::from_routes(*net.g, s, t, defs);
     black.push_back(i < dark.size() ? net.mask({}, dark[i]) : nullptr);
     policies.push_back(std::make_unique<FlowPolicy>(*ledger, std::vector<NodeId> {h}, std::vector<NodeId> {dest},
-                                                    FlowPolicyConfig {.routing = Pinned {prog, black.back()}, .admission = LY}));
+                                                    FlowPolicyConfig {Pinned {prog, black.back()}, LY}));
     route_of.push_back(i);
     list.push_back(Replace {*policies.back(), offer});
   }
@@ -2568,7 +2556,7 @@ ListOut stale_list(const StalePathsIn& in) {
     const NodeId t[1] = {dest};
     const auto prog = ForwardingProgram::from_routes(*n.g, s, t, defs);
     policies.push_back(std::make_unique<FlowPolicy>(*ledger, std::vector<NodeId> {h}, std::vector<NodeId> {dest},
-                                                    FlowPolicyConfig {.routing = Pinned {prog, black}, .admission = LY}));
+                                                    FlowPolicyConfig {Pinned {prog, black}, LY}));
     list.push_back(Replace {*policies.back(), offer});
   }
   ListOut out;
@@ -2616,8 +2604,8 @@ std::vector<EntryOut> action_list(const std::vector<InEdge>& edges, const std::v
     const std::vector<RouteDefinition> defs {RouteDefinition {a.source, p, 1}};
     black.push_back(n.mask({}, a.black_holes));
     policies.push_back(std::make_unique<FlowPolicy>(*ledger, std::vector<NodeId> {a.source}, std::vector<NodeId> {p->destination()},
-                                                    FlowPolicyConfig {.routing = Pinned {ForwardingProgram::from_routes(*n.g, s, t, defs), black.back()},
-                                                                      .admission = LY}));
+                                                    FlowPolicyConfig {Pinned {ForwardingProgram::from_routes(*n.g, s, t, defs), black.back()},
+                                                                      LY}));
     list.push_back(Replace {*policies.back(), a.offer});
   }
   const auto res = apply_actions(*ledger, list, mode, OutputOptions {.residual = true, .saturated_boundary_edges = true});
@@ -3113,7 +3101,7 @@ TEST(ContractExamples, D_dead_demand_property) {
 TEST(ContractExamples, D_simultaneous) {
   const Net n({{0, 1, 10, 1}});
   FlowLedger ledger(n.g);
-  const FlowPolicyConfig ecmp {.routing = ShortestPaths {}, .admission = LY};
+  const FlowPolicyConfig ecmp {ShortestPaths {}, LY};
   FlowPolicy a(ledger, v({0}), v({1}), ecmp);
   FlowPolicy b(ledger, v({0}), v({1}), ecmp);
   const auto res = apply_actions(ledger, std::vector<Action> {Replace {a, 10}, Replace {b, 10}}, BatchMode::Simultaneous);
@@ -3250,13 +3238,13 @@ TEST(ContractExamples, LIST_first_error) {
   FlowLedger ledger(n.g);
   FlowLedger foreign(other.g);
   FlowLedger cl(cyc.g);
-  const FlowPolicyConfig ly {.routing = ShortestPaths {}, .admission = LY};
-  const FlowPolicyConfig ll {.routing = ShortestPaths {}, .admission = LL};
+  const FlowPolicyConfig ly {ShortestPaths {}, LY};
+  const FlowPolicyConfig ll {ShortestPaths {}, LL};
   FlowPolicy a(ledger, v({0}), v({1}), ly);
   FlowPolicy x(foreign, v({0}), v({1}), ly);
   FlowPolicy all(ledger, v({0}), v({1}), ll);
-  FlowPolicy t(ledger, v({0}), v({1}), {.routing = dte_with(1), .admission = LL});
-  FlowPolicy c(ledger, v({0}), v({1}), {.routing = centralized()});
+  FlowPolicy t(ledger, v({0}), v({1}), {dte_with(1), LL});
+  FlowPolicy c(ledger, v({0}), v({1}), {centralized()});
   (void)c.place(1);
   const NodeId s4[1] = {4};
   const NodeId t5[1] = {5};
@@ -3266,12 +3254,12 @@ TEST(ContractExamples, LIST_first_error) {
   const NodeId t7[1] = {7};
   const std::vector<RouteDefinition> one {RouteDefinition {6, cyc.path({8}), 1}};
   const auto pb_prog = ForwardingProgram::from_routes(*cyc.g, s6, t7, one);
-  FlowPolicy pc(cl, v({4}), v({5}), {.routing = Pinned {pc_prog, nullptr}, .admission = LY});
-  FlowPolicy pb(cl, v({6}), v({7}), {.routing = Pinned {pb_prog, nullptr}, .admission = LY});
-  FlowPolicy p(ledger, v({0}), v({1}), {.routing = Pinned {ForwardingProgram::from_routes(*n.g, std::vector<NodeId> {0}, std::vector<NodeId> {1},
+  FlowPolicy pc(cl, v({4}), v({5}), {Pinned {pc_prog, nullptr}, LY});
+  FlowPolicy pb(cl, v({6}), v({7}), {Pinned {pb_prog, nullptr}, LY});
+  FlowPolicy p(ledger, v({0}), v({1}), {Pinned {ForwardingProgram::from_routes(*n.g, std::vector<NodeId> {0}, std::vector<NodeId> {1},
                                                                                           std::vector<RouteDefinition> {RouteDefinition {0, n.path({0}), 1}}),
                                                            nullptr},
-                                        .admission = LY});
+                                        LY});
   FlowPolicy inf(ledger, v({0}), v({1}), ly);
   (void)inf.place(std::nullopt);
   FlowPolicy fw(ledger, v({0}), v({1}), ly);
@@ -3345,7 +3333,7 @@ TEST(ContractExamples, ERR_class_list) {
   const Net n({{0, 1, 10, 1}});
   auto run = [&](std::optional<Amount> offer) {
     FlowLedger ledger(n.g);
-    FlowPolicy p(ledger, v({0}), v({1}), {.routing = ShortestPaths {}, .admission = LY});
+    FlowPolicy p(ledger, v({0}), v({1}), {ShortestPaths {}, LY});
     const std::string e = error_of([&] { (void)apply_actions(ledger, std::vector<Action> {Place {p, offer}}, BatchMode::Ordered); });
     return e.empty() ? std::string("valid") : e;
   };
@@ -3396,12 +3384,12 @@ TEST(ContractExamples, LIST_state_second) {
   for (std::size_t which = 0; which < expected.size(); ++which) {
     const Net net({{0, 1, 10, 1}}), foreign({{0, 1, 10, 1}});
     FlowLedger ledger(net.g), other(net.g);
-    FlowPolicy a(ledger, v({0}), v({1}), {.routing = ShortestPaths{}, .admission = LY});
-    FlowPolicy b(ledger, v({0}), v({1}), {.routing = ShortestPaths{}, .admission = LY});
-    FlowPolicy x(other, v({0}), v({1}), {.routing = ShortestPaths{}, .admission = LY});
+    FlowPolicy a(ledger, v({0}), v({1}), {ShortestPaths{}, LY});
+    FlowPolicy b(ledger, v({0}), v({1}), {ShortestPaths{}, LY});
+    FlowPolicy x(other, v({0}), v({1}), {ShortestPaths{}, LY});
     const auto program = ForwardingProgram::from_routes(*net.g, v({0}), v({1}),
         std::vector<RouteDefinition>{{0, net.path({0}), 1}});
-    FlowPolicy pin(ledger, v({0}), v({1}), {.routing = Pinned{program}, .admission = LY});
+    FlowPolicy pin(ledger, v({0}), v({1}), {Pinned{program}, LY});
     const auto holes = foreign.mask({}, {0});
     if (which == 3 || which == 7) (void)a.place(std::nullopt);
     if (which == 6) (void)b.place(std::nullopt);
@@ -3442,14 +3430,14 @@ TEST(ContractExamples, LIST_state_second) {
 TEST(ContractExamples, CALL_state_second) {
   const Net net({{0, 1, 10, 1}}), foreign({{0, 1, 10, 1}});
   FlowLedger ledger(net.g);
-  FlowPolicy p(ledger, v({0}), v({1}), {.routing = ShortestPaths{}, .admission = LY});
+  FlowPolicy p(ledger, v({0}), v({1}), {ShortestPaths{}, LY});
   const auto holes = foreign.mask({}, {0});
   const auto program = ForwardingProgram::from_routes(*net.g, v({0}), v({1}),
       std::vector<RouteDefinition>{{0, net.path({0}), 1}});
-  FlowPolicy pin(ledger, v({0}), v({1}), {.routing = Pinned{program}, .admission = LY});
+  FlowPolicy pin(ledger, v({0}), v({1}), {Pinned{program}, LY});
   ShortestPathCache cache(*net.g), wrong(*foreign.g);
   const std::vector<std::pair<std::vector<NodeId>, std::vector<NodeId>>> pairs {{{0}, {1}}};
-  EvaluationOptions options;
+  EvaluationOptions options {FlowPolicyConfig {ShortestPaths {}}};
   options.cache = &cache;
   const std::string mode = "a supplied building ShortestPathCache has one writer: it is rejected unless workers == 1 (got workers = 2; a frozen cache may be shared by every worker)";
   Texts observed;
@@ -3481,8 +3469,8 @@ TEST(ContractExamples, CALL_state_second) {
 
 namespace {
 
-// Independently decode b = significand * 2^exponent, then divide integers with a half-up
-// remainder test. No production kernel, floating scaling, floor or floating +1/2 is used.
+// Independently decode b = significand * 2^exponent, then divide integers by a power of two.
+// No production kernel or floating-point scaling is used.
 Amount binary_units_reference(double b, int k) {
   const auto bits = std::bit_cast<std::uint64_t>(b);
   const auto biased = static_cast<int>((bits >> 52) & 0x7ffU);
@@ -3492,8 +3480,7 @@ Amount binary_units_reference(double b, int k) {
   if (exponent >= 0) return static_cast<Amount>(significand << exponent);
   const int down = -exponent;
   if (down >= 64) return 0;
-  const auto remainder = significand & ((std::uint64_t {1} << down) - 1);
-  return static_cast<Amount>((significand >> down) + (remainder >= (std::uint64_t {1} << (down - 1))));
+  return static_cast<Amount>(significand >> down);
 }
 
 void unit_error(double b, double q, Amount expected, double error_in_units) {
@@ -3502,21 +3489,21 @@ void unit_error(double b, double q, Amount expected, double error_in_units) {
   const auto product = as_float(u, q);
   EXPECT_EQ(product, static_cast<double>(u) * q);
   EXPECT_EQ((product - b) / q, error_in_units);
-  EXPECT_GT((product - b) / q, -0.5);
-  EXPECT_LE((product - b) / q, 0.5);
+  EXPECT_GT((product - b) / q, -1.0);
+  EXPECT_LE((product - b) / q, 0.0);
 }
 
 } // namespace
 
 TEST(ContractExamples, UNITS_literal_tie) {
   const double q = 0x1p-21;
-  unit_error(5501195.1796, q, 11536842473289LL, 0.5);
+  unit_error(5501195.1796, q, 11536842473288LL, -0.5);
   EXPECT_EQ(to_units(std::nextafter(5501195.1796, 0.0), q), 11536842473288LL);
 }
 
 TEST(ContractExamples, UNITS_computed_tie) {
   const double q = 0x1p-18;
-  unit_error(400.0 + 0x1p-19, q, 104857601, 0.5);
+  unit_error(400.0 + 0x1p-19, q, 104857600, -0.5);
   EXPECT_EQ(to_units(400.0, q), 104857600);
 }
 
@@ -3526,19 +3513,18 @@ TEST(ContractExamples, UNITS_float32) {
   const double b = static_cast<double>(0.1F);
   EXPECT_EQ(b, 13421773.0 / 134217728.0);
   unit_error(b, q, 429496736, 0.0);
-  EXPECT_EQ(to_units(0.1, q), 429496730);
+  EXPECT_EQ(to_units(0.1, q), 429496729);
 }
 
-TEST(ContractExamples, UNITS_ties) {
-  EXPECT_EQ(to_units(0x1p-33, 0x1p-32), 1);
-  EXPECT_EQ(to_units(std::nextafter(0x1p-33, 0.0), 0x1p-32), 0);
-  EXPECT_EQ(to_units(0x1p31, 0x1p32), 1);
-  for (Amount n = 0; n != 4; ++n) EXPECT_EQ(to_units(static_cast<double>(n) + 0.5, 1.0), n + 1);
-  EXPECT_EQ(to_units(0x1p52 - 0.5, 1.0), Amount {1} << 52);
+TEST(ContractExamples, UNITS_boundaries) {
+  EXPECT_THROW((void)to_units(0x1p-33, 0x1p-32), std::invalid_argument);
+  EXPECT_THROW((void)to_units(0x1p31, 0x1p32), std::invalid_argument);
+  for (Amount n = 1; n != 4; ++n) EXPECT_EQ(to_units(static_cast<double>(n) + 0.5, 1.0), n);
+  EXPECT_EQ(to_units(0x1p52 - 0.5, 1.0), (Amount {1} << 52) - 1);
   EXPECT_EQ(to_units(0x1p52 + 1, 1.0), (Amount {1} << 52) + 1);
   EXPECT_EQ(to_units(0x1p53 + 2, 1.0), (Amount {1} << 53) + 2);
   EXPECT_EQ(to_units(-0.0, 1.0), 0);
-  EXPECT_EQ(to_units(std::numeric_limits<double>::denorm_min(), 0x1p32), 0);
+  EXPECT_THROW((void)to_units(std::numeric_limits<double>::denorm_min(), 0x1p32), std::invalid_argument);
 }
 
 TEST(ContractExamples, UNITS_round_trip) {
@@ -3578,49 +3564,41 @@ TEST(ContractExamples, UNITS_as_float_range) {
 }
 
 TEST(ContractExamples, UNITS_sums) {
-  EXPECT_EQ(to_units(0.5, 1.0), 1);
-  EXPECT_EQ(to_units(0.5, 1.0) + to_units(0.5, 1.0), 2);
-  EXPECT_EQ(to_units(0.5 + 0.5, 1.0), 1);
-  EXPECT_EQ(to_units(0.25, 1.0), 0);
-  EXPECT_EQ(to_units(0.25, 1.0) + to_units(0.25, 1.0), 0);
-  EXPECT_EQ(to_units(0.25 + 0.25, 1.0), 1);
-  EXPECT_EQ(as_float(2, 1.0) - (0.5 + 0.5), 1.0);
-  EXPECT_EQ(as_float(0, 1.0) - (0.25 + 0.25), -0.5);
+  EXPECT_EQ(to_units(1.5, 1.0) + to_units(1.5, 1.0), 2);
+  EXPECT_EQ(to_units(1.5 + 1.5, 1.0), 3);
+  EXPECT_EQ(as_float(2, 1.0) - (1.5 + 1.5), -1.0);
 }
 
 TEST(ContractExamples, UNITS_double_steps) {
-  // Two hand-derived differentiators for each oracle branch: below half/at half, odd/even
-  // ties, the last tie/first integral double, and exact/inexact integer promotion.
-  EXPECT_EQ(binary_units_reference(0.25, 0), 0);
-  EXPECT_EQ(binary_units_reference(0.5, 0), 1);
-  EXPECT_EQ(binary_units_reference(1.5, 0), 2);
-  EXPECT_EQ(binary_units_reference(2.5, 0), 3);
-  EXPECT_EQ(binary_units_reference(0x1p52 - 0.5, 0), Amount {1} << 52);
+  EXPECT_EQ(binary_units_reference(1.5, 0), 1);
+  EXPECT_EQ(binary_units_reference(2.5, 0), 2);
+  EXPECT_EQ(binary_units_reference(0x1p52 - 0.5, 0), (Amount {1} << 52) - 1);
   EXPECT_EQ(binary_units_reference(0x1p52 + 1, 0), (Amount {1} << 52) + 1);
   EXPECT_EQ(binary_units_reference(0x1p53, 0), Amount {1} << 53);
   EXPECT_EQ(binary_units_reference(0x1p53 + 2, 0), (Amount {1} << 53) + 2);
-  EXPECT_EQ(binary_units_reference(0x1p-1074, 32), 0);
-  EXPECT_EQ(binary_units_reference(0x1p-1074, -32), 0);
   std::mt19937_64 rng(10);
   int checked = 0;
   int returned = 0;
   for (int k = -32; k <= 32; ++k) {
     const double q = std::ldexp(1.0, k);
     const auto check = [&](double b) {
+      ++checked;
+      if (0.0 < b && b < q) {
+        EXPECT_THROW((void)to_units(b, q), std::invalid_argument);
+        return;
+      }
       const auto expected = binary_units_reference(b, k);
       const auto u = to_units(b, q);
       EXPECT_EQ(u, expected) << "b=" << std::hexfloat << b << " k=" << k;
       const auto value = as_float(u, q);
       EXPECT_EQ(value, static_cast<double>(u) * q);
-      EXPECT_GT((value - b) / q, -0.5);
-      EXPECT_LE((value - b) / q, 0.5);
-      ++checked;
+      EXPECT_GT((value - b) / q, -1.0);
+      EXPECT_LE((value - b) / q, 0.0);
     };
     for (int i = 0; i < 68; ++i) {
       const Amount n = i == 0 ? 0 : i == 1 ? 1 : i == 2 ? Amount {1} << 26 :
                        i == 3 ? (Amount {1} << 52) - 1 : static_cast<Amount>(rng() % (std::uint64_t {1} << 52));
       const double tie = static_cast<double>(2 * n + 1) * q / 2;
-      EXPECT_EQ(to_units(tie, q), n + 1);
       check(tie);
       check(std::nextafter(tie, 0.0));
       check(std::nextafter(tie, std::numeric_limits<double>::infinity()));

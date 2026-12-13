@@ -190,12 +190,14 @@ def test_a_failed_reset_leaves_the_ledger_unchanged():
     assert policy.place(2).call_delivered == 2
     del policy  # its records stay as orphans: reset() is allowed and would clear them
 
-    uid, before = fg.uid(), ledger_state(fg)
+    before = ledger_state(fg)
+    records = [r.flow_id for r in fg.records()]
     assert before[1] == [2, 2] and len(before[4]) == 1
     for bad, cls in (([1], V), ([1, 2.5], T), ([6, 0], V), ([4, 2**70], V)):
         with pytest.raises(cls):
             fg.reset(bad)
-        assert (fg.uid(), ledger_state(fg)) == (uid, before)
+        assert ledger_state(fg) == before
+        assert [r.flow_id for r in fg.records()] == records
     fg.reset([1, 1])
     assert (fg.residual().tolist(), fg.carried().tolist(), fg.records()) == (
         [1, 1],

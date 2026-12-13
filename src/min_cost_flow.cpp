@@ -270,21 +270,51 @@ public:
     MinCostFlowCounters counters {};
   };
 
+  void mark_prices(const Eligibility& last_resort) {
+    // Reuse the wide search buffers. Unlike a deletion, this solve starts at zero
+    // and only needs to update the reached vertices' potentials.
+    const auto n = static_cast<std::size_t>(num_vertices_);
+    repair_potentials_.assign(n, I128 {});
+    repair_distances_.resize(n);
+    repair_seen_generations_.assign(n, 0);
+    repair_generation_ = 0;
+    marked_prices_.assign(network_->arc_cost.begin(), network_->arc_cost.end());
+    for (std::size_t k = 0; k < network_->edges.size(); ++k) {
+      if (last_resort.allows_edge(network_->edges[k])) continue;
+      const auto a = static_cast<std::size_t>(network_->edge_forward_arcs[k]);
+      marked_prices_[a] = route_price(network_->arc_cost[a], true);
+      marked_prices_[static_cast<std::size_t>(network_->reverse_arcs[a])] = I128 {} - marked_prices_[a];
+    }
+  }
+
   // `closure` adds the cut; `potentials` the per-vertex potentials (the edge-subset entry
   // needs neither).
-  Output run(Amount limit, bool closure, bool potentials = true) {
+  template <bool Marked = false>
+  Output run(Amount limit, bool closure, bool want_potentials = true) {
+    using P = std::conditional_t<Marked, I128, Cost>;
     Output out;
     auto& c = out.counters;
     Amount total = 0;
     search_source_ = virtual_source_;
     search_target_ = virtual_sink_;
     while (total < limit) {
-      const bool reached = dijkstra<Cost>(c);
-      settle();
+      const bool reached = dijkstra<P, Marked>(c);
+      if constexpr (Marked) {
+        for (std::int32_t v : settled_) {
+          const auto vi = static_cast<std::size_t>(v);
+          repair_potentials_[vi] += repair_distances_[vi];
+        }
+      } else {
+        settle();
+      }
       if (!reached) break;
-      const Cost tier_cost = potentials_[static_cast<std::size_t>(virtual_sink_)] - potentials_[static_cast<std::size_t>(virtual_source_)];
+      const auto& pi = potentials<P>();
+      const P tier = pi[static_cast<std::size_t>(virtual_sink_)] - pi[static_cast<std::size_t>(virtual_source_)];
+      Cost tier_cost;
+      if constexpr (Marked) tier_cost = std::bit_cast<Cost>(tier.lo);  // signed ordinary marginal, without the mark price
+      else tier_cost = tier;
       const Amount before = total;
-      total = drain<Cost>(c, limit, total, [](Amount) {});
+      total = drain<P, Marked>(c, limit, total, [](Amount) {});
       // A successful Dijkstra reaches t* over arcs with positive residual and zero reduced cost
       // along its shortest paths, so the drain moves at least one unit.
       if (total == before) {
@@ -297,7 +327,7 @@ public:
     out.edge_flows.resize(network_->edges.size());
     for (std::size_t k = 0; k < network_->edges.size(); ++k) out.edge_flows[k] = flow_of(k);
     if (closure && close_sources()) out.min_cut_positions = cut_edges(-1);
-    if (potentials) {
+    if (!Marked && want_potentials) {
       out.potentials.resize(static_cast<std::size_t>(network_->num_nodes));
       for (std::size_t v = 0; v < out.potentials.size(); ++v) {
         out.potentials[v] = ever_settled_[v] != 0 ? potentials_[v] : kNeverReached;
@@ -440,9 +470,17 @@ private:
     }
   }
 
+  template <bool Marked>
+  const auto* arc_prices() const noexcept {
+    if constexpr (Marked) return marked_prices_.data();
+    else return network_->arc_cost.data();
+  }
+
   // Dijkstra on reduced costs from search_source_ to completion over the residual network. Returns
   // whether search_target_ was reached; settled_ lists the vertices it settled.
-  template <class P>
+  // A solve from zero updates potentials only for settled vertices. Stopping at the sink
+  // could give an arc from an unsettled vertex into the sink a negative reduced cost.
+  template <class P, bool Marked = false>
   bool dijkstra(MinCostFlowCounters& c) {
     auto& pi = potentials<P>();
     auto& dist = distances<P>();
@@ -451,7 +489,7 @@ private:
     // reloading network_ and the vector bases around every store into the solver's own buffers.
     const std::int32_t* const off = network_->arc_offsets.data();
     const std::int32_t* const arc_destinations = network_->arc_destinations.data();
-    const Cost* const arc_cost = network_->arc_cost.data();
+    const auto* const arc_cost = arc_prices<Marked>();
     ++c.dijkstra_runs;
     if constexpr (kWide<P>) {
       // Wraparound after 2^32 wide searches since load(): one resolver's searches over all its
@@ -529,14 +567,14 @@ private:
   // The Dinic phases from search_source_ to search_target_ over the admissible subgraph (positive residual,
   // zero reduced cost) until no admissible path remains or `limit` is reached; on_push(total)
   // after every push.
-  template <class P, class OnPush>
+  template <class P, bool Marked = false, class OnPush>
   Amount drain(MinCostFlowCounters& c, Amount limit, Amount total, OnPush on_push) {
     const std::int32_t* const rev = network_->reverse_arcs.data();
     while (total < limit) {
-      if (!build_levels<P>(c)) break;
+      if (!build_levels<P, Marked>(c)) break;
       std::copy(network_->arc_offsets.begin(), network_->arc_offsets.end() - 1, current_arcs_.begin());
       while (total < limit) {
-        if (!find_path<P>(c)) break;
+        if (!find_path<P, Marked>(c)) break;
         Amount amount = limit - total;
         for (std::int32_t a : path_) amount = std::min(amount, arc_residual_[static_cast<std::size_t>(a)]);
         for (std::int32_t a : path_) {
@@ -557,13 +595,13 @@ private:
   // levels equal the levels of a full BFS, and the other vertices are dead ends that the DFS
   // would only enter and leave. The forward search also stops once the target's level is
   // complete. The augmenting paths are therefore the ones a full BFS gives.
-  template <class P>
+  template <class P, bool Marked = false>
   bool build_levels(MinCostFlowCounters& c) {
     const auto& pi = potentials<P>();
     const std::int32_t* const off = network_->arc_offsets.data();
     const std::int32_t* const arc_destinations = network_->arc_destinations.data();
     const std::int32_t* const rev = network_->reverse_arcs.data();
-    const Cost* const arc_cost = network_->arc_cost.data();
+    const auto* const arc_cost = arc_prices<Marked>();
     const auto t = static_cast<std::size_t>(search_target_);
     // Wraparound after 2^32 phases since size(): one solve from zero, or one resolver's phases
     // over all its deletions, which no stated limit keeps below 2^32.
@@ -619,12 +657,12 @@ private:
 
   // One augmenting path search_source_ -> search_target_ in the level graph into path_ (current-arc pointers
   // kept: an arc that is pushed through stays current; a dead end advances its parent's pointer).
-  template <class P>
+  template <class P, bool Marked = false>
   bool find_path(MinCostFlowCounters& c) {
     const auto& pi = potentials<P>();
     const std::int32_t* const off = network_->arc_offsets.data();
     const std::int32_t* const arc_destinations = network_->arc_destinations.data();
-    const Cost* const arc_cost = network_->arc_cost.data();
+    const auto* const arc_cost = arc_prices<Marked>();
     stack_.clear();
     path_.clear();
     stack_.push_back(search_source_);
@@ -749,7 +787,8 @@ private:
   bool shadow_ {false};
   I128 tier_sum_ {};
   std::vector<I128> checkpoint_ {};
-  // The deletion mode.
+  std::vector<I128> marked_prices_ {};
+  // Wide search scratch for deletions and marked solves.
   std::vector<I128> repair_potentials_ {};
   std::vector<I128> repair_distances_ {};
   std::vector<std::uint32_t> repair_seen_generations_ {};
@@ -867,7 +906,7 @@ MinCostFlowResult solve_min_cost_flow(const Graph& graph,
                                   const Eligibility* eligibility,
                                   std::optional<Amount> cap,
                                   DeletionCapture* capture,
-                                  std::span<const Amount> source_caps) {
+                                  std::span<const Amount> source_caps, const Eligibility* last_resort) {
   const auto num_edges = static_cast<std::size_t>(graph.num_edges());
   check_edge_amounts(graph, view, "view");
   const auto srcs = node_set(sources, graph.num_nodes(), "sources");
@@ -885,6 +924,8 @@ MinCostFlowResult solve_min_cost_flow(const Graph& graph,
   if (!source_caps.empty() && (source_caps.size() != srcs.size() || capture != nullptr)) {
     throw std::logic_error("flow core: source capacities not aligned with the sources, or captured");
   }
+  const bool marked = last_resort != nullptr && last_resort->uid() != 0;
+  if (marked && capture != nullptr) throw std::logic_error("flow core: cannot capture a marked solve");
   MinCostFlowResult out;
   const bool zero = cap.has_value() && *cap == 0;
   if (zero) {
@@ -938,7 +979,9 @@ MinCostFlowResult solve_min_cost_flow(const Graph& graph,
   solver.observe(capture != nullptr ? &capture->on_search : nullptr);
 #endif
   if (!zero) {
-    auto r = solver.run(cap.value_or(kUncapped), /*closure=*/true);
+    if (marked) solver.mark_prices(*last_resort);
+    auto r = marked ? solver.run<true>(cap.value_or(kUncapped), /*closure=*/true)
+                    : solver.run(cap.value_or(kUncapped), /*closure=*/true);
     out.flow_value = r.flow_value;
     out.marginal_cost_curve = std::move(r.marginal_cost_curve);
     out.edge_flows.assign(num_edges, 0);
@@ -963,7 +1006,7 @@ namespace {
 // solve_subset's body; `by_cost` false takes every arc's cost as 0 (max_flow_subset).
 SubsetFlow subset_flow(const Graph& g, std::span<const EdgeId> edges, std::span<const Amount> caps,
                        std::span<const NodeId> sources, std::span<const NodeId> destinations, std::optional<Amount> cap,
-                       std::span<const Amount> source_caps, bool by_cost) {
+                       std::span<const Amount> source_caps, bool by_cost, const Eligibility* last_resort) {
   SubsetFlow out;
   out.edge_flows.assign(edges.size(), 0);
   if (cap.has_value() && *cap == 0) return out;
@@ -996,7 +1039,10 @@ SubsetFlow subset_flow(const Graph& g, std::span<const EdgeId> edges, std::span<
   in.num_nodes = static_cast<std::int32_t>(map.size());
   in.edge_capacities.assign(caps.begin(), caps.end());
   solver.build(false);
-  auto r = solver.run(cap.value_or(kUncapped), /*closure=*/false, /*potentials=*/false);
+  const bool marked = last_resort != nullptr && last_resort->uid() != 0;
+  if (marked) solver.mark_prices(*last_resort);
+  auto r = marked ? solver.run<true>(cap.value_or(kUncapped), /*closure=*/false)
+                  : solver.run(cap.value_or(kUncapped), /*closure=*/false, /*potentials=*/false);
   out.flow_value = r.flow_value;
   out.edge_flows = std::move(r.edge_flows);
   out.marginal_cost_curve = std::move(r.marginal_cost_curve);
@@ -1007,14 +1053,14 @@ SubsetFlow subset_flow(const Graph& g, std::span<const EdgeId> edges, std::span<
 
 SubsetFlow solve_subset(const Graph& graph, std::span<const EdgeId> edges, std::span<const Amount> caps,
                         std::span<const NodeId> sources, std::span<const NodeId> destinations,
-                        std::optional<Amount> cap, std::span<const Amount> source_caps) {
-  return subset_flow(graph, edges, caps, sources, destinations, cap, source_caps, true);
+                        std::optional<Amount> cap, std::span<const Amount> source_caps, const Eligibility* last_resort) {
+  return subset_flow(graph, edges, caps, sources, destinations, cap, source_caps, true, last_resort);
 }
 
 Amount max_flow_subset(const Graph& g, std::span<const EdgeId> edges, std::span<const Amount> caps,
                        std::span<const NodeId> sources, std::span<const NodeId> destinations, Amount cap,
                        std::span<const Amount> source_caps) {
-  return subset_flow(g, edges, caps, sources, destinations, cap, source_caps, false).flow_value;
+  return subset_flow(g, edges, caps, sources, destinations, cap, source_caps, false, nullptr).flow_value;
 }
 
 } // namespace netgraph::core::detail

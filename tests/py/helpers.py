@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import math
 import re
+from collections.abc import Mapping
 
 import _netgraph_core
 import pytest
@@ -197,6 +198,8 @@ SHORTEST_PATHS = config(ngc.ShortestPaths())
 # The result classes whose public attributes are all fields (no methods).
 _RESULTS = (
     ngc.PlacementResult,
+    ngc.PriorityPlacement,
+    ngc.ForwardingDelivery,
     ngc.SourceFlow,
     ngc.TunnelFlow,
     ngc.ForwardingProgram,
@@ -231,7 +234,7 @@ def plain(value):
         return [plain(value.node_allowed()), plain(value.edge_allowed())]
     if isinstance(value, ngc.Path):
         return [value.source(), value.destination(), plain(value.hops()), value.cost()]
-    if isinstance(value, dict):
+    if isinstance(value, Mapping):
         return {k: plain(x) for k, x in value.items()}
     if isinstance(value, (list, tuple)):
         return [plain(x) for x in value]

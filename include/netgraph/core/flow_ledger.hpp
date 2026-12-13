@@ -54,8 +54,6 @@ public:
 
   [[nodiscard]] std::uint64_t uid() const;
   [[nodiscard]] const std::shared_ptr<const Graph>& graph() const;
-  // The graph's static capacities (the ledger's view of them).
-  [[nodiscard]] std::span<const Amount> edge_capacity_units() const;
   [[nodiscard]] std::vector<Amount> residual() const;
   [[nodiscard]] std::vector<Amount> carried() const;
   [[nodiscard]] std::vector<Amount> reserved() const;

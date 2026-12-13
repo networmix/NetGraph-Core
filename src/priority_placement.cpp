@@ -1,0 +1,1234 @@
+#include "netgraph/core/priority_placement.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <functional>
+#include <limits>
+#include <numeric>
+#include <queue>
+#include <stdexcept>
+#include <string>
+#include <tuple>
+#include <vector>
+
+#include "netgraph/core/detail/edge_amounts.hpp"
+#include "netgraph/core/detail/policy_engine.hpp"
+#include "netgraph/core/detail/priority_capture.hpp"
+#include "netgraph/core/detail/priority_flow.hpp"
+#include "netgraph/core/detail/priority_lsp.hpp"
+#include "netgraph/core/detail/program_data.hpp"
+#include "netgraph/core/detail/priority_turns.hpp"
+
+namespace netgraph::core {
+namespace {
+
+Counter128 count(Amount amount) noexcept { return {0, static_cast<std::uint64_t>(amount)}; }
+
+template <class T>
+auto ranked(std::span<const std::pair<std::int64_t, T>> input, const char* message) {
+  std::vector<const std::pair<std::int64_t, T>*> order;
+  order.reserve(input.size());
+  for (const auto& pair : input) order.push_back(&pair);
+  std::sort(order.begin(), order.end(), [](const auto* a, const auto* b) { return a->first < b->first; });
+  for (std::size_t i = 0; i < order.size(); ++i) {
+    if (order[i]->first < 0 || (i != 0 && order[i]->first == order[i - 1]->first)) {
+      throw std::invalid_argument(message);
+    }
+  }
+  return order;
+}
+
+// All resource loads of a common fixed assignment are nondecreasing. Locate
+// the first failing bucket and then actually take its turns in exact order.
+// The probe never mutates the installed amounts.
+template <class Probe, class Choose>
+std::vector<Amount> fill_fixed(std::span<const Amount> offers, std::span<const std::uint8_t> choices,
+                               Probe&& probe, Choose&& choose) {
+  std::vector<Amount> grants(offers.size(), 0), trial(grants);
+  std::vector<std::size_t> active;
+  for (std::size_t i = 0; i < offers.size(); ++i) if (offers[i] != 0) active.push_back(i);
+  std::vector<std::size_t> turns;
+  auto prefix = [&](std::uint64_t bucket) {
+    trial = grants;
+    for (auto i : active) {
+      if (choices[i] == 0) trial[i] = std::max(grants[i], detail::turns_before(bucket, offers[i]));
+    }
+  };
+  while (!active.empty()) {
+    auto next_choice = detail::kAfterAllTurns;
+    for (auto i : active) {
+      if (choices[i] != 0) next_choice = std::min(next_choice, detail::turn_bucket(grants[i], offers[i]));
+    }
+    prefix(next_choice);
+    const bool prefix_fits = probe(trial);
+    if (prefix_fits && next_choice == detail::kAfterAllTurns) return trial;
+    std::uint64_t lo = next_choice;
+    if (!prefix_fits) {
+      lo = 0;
+      std::uint64_t hi = next_choice;
+      while (hi - lo > 1) {
+        const auto mid = std::midpoint(lo, hi);
+        prefix(mid);
+        if (probe(trial)) lo = mid;
+        else hi = mid;
+      }
+    }
+    prefix(lo);
+    grants = trial;
+    turns.clear();
+    for (auto i : active) {
+      if (grants[i] != offers[i] && detail::turn_bucket(grants[i], offers[i]) == lo) turns.push_back(i);
+    }
+    std::sort(turns.begin(), turns.end(), [&](std::size_t i, std::size_t j) {
+      const int cmp = detail::compare_turns(grants[i], offers[i], grants[j], offers[j]);
+      return cmp < 0 || (cmp == 0 && i < j);
+    });
+    bool blocked = false;
+    for (auto i : turns) {
+      ++trial[i];
+      if (choices[i] == 0 ? probe(trial) : choose(i, trial)) ++grants[i];
+      else {
+        --trial[i];
+        active.erase(std::find(active.begin(), active.end(), i));
+        blocked = true;
+      }
+    }
+    if (!blocked && !prefix_fits) throw std::logic_error("priority placement: failing prefix contained no blocked turn");
+    std::erase_if(active, [&](std::size_t i) { return grants[i] == offers[i]; });
+  }
+  return grants;
+}
+
+struct Row {
+  ClaimId id;
+  std::unique_ptr<FlowPolicy> fixed;
+  Termination empty_outcome {Termination::Exhausted};
+  const Claim* claim {nullptr};
+  std::vector<NodeId> sources {};
+  SourceAllocation source_rule {SourceAllocation::Equal};
+  std::vector<Amount> source_weights {};
+  struct Leg {
+    std::size_t set;
+    std::size_t head;
+    std::size_t source;
+  };
+  std::vector<Leg> legs {};
+  std::vector<std::vector<std::size_t>> by_source {};
+  std::vector<Amount> assigned {};
+  std::unique_ptr<detail::PriorityFlow> controller {};
+};
+
+struct PhysicalSet {
+  LspSetId id;
+  std::shared_ptr<const Eligibility> eligibility;
+  std::unique_ptr<FlowPolicy> owner;
+  detail::U128 design {};
+  std::vector<detail::TunnelSetupResult> slots {};
+  std::vector<Amount> live {};
+  detail::T2Layout t2 {};
+
+  [[nodiscard]] const detail::PolicyEngine& engine() const noexcept { return detail::PolicyAccess::engine(*owner); }
+  [[nodiscard]] const DistributedTE* strict() const noexcept { return std::get_if<DistributedTE>(&engine().config.routing); }
+  [[nodiscard]] const Eligibility* marks() const noexcept {
+    if (const auto* t1 = strict()) return t1->last_resort.get();
+    return std::get<CentralizedTE>(engine().config.routing).last_resort.get();
+  }
+};
+
+std::shared_ptr<const ForwardingProgram> set_program(const detail::PolicyEngine& pe,
+    std::vector<detail::TunnelSetupResult> slots) {
+  return detail::distributed_te_program(*pe.graph, pe.sources, pe.destinations, pe.reachable_sources,
+      std::move(slots), pe.excluded_nodes, pe.excluded_edges);
+}
+
+Amount set_lossless_offer(const detail::PolicyEngine& pe, const std::shared_ptr<const ForwardingProgram>& program,
+    std::span<const Amount> service) {
+  const auto view = detail::make_forwarding_view(*pe.graph, program, nullptr, pe.allowed_destinations, nullptr);
+  const auto free = [&](std::span<const EdgeId> edges, std::span<Amount> out) {
+    for (std::size_t i = 0; i < edges.size(); ++i) out[i] = service[static_cast<std::size_t>(edges[i])];
+  };
+  return detail::lossless(view, free, 0, std::nullopt).admitted;
+}
+
+bool binds(const Claim& claim, NodeId source, LspSetId set) {
+  return std::ranges::any_of(claim.lsp_sets, [&](const auto& relation) {
+    return relation.first == source && std::ranges::find(relation.second, set) != relation.second.end();
+  });
+}
+
+std::shared_ptr<const Eligibility> common_set_mask(const Graph& graph, LspSetId id, const LspSet& set,
+    std::span<const std::pair<ClaimId, Claim>* const> claims) {
+  auto mask = set.eligibility;
+  auto intersect = [&](const std::shared_ptr<const Eligibility>& next) {
+    if (!next) return;
+    if (next->graph_uid() != graph.uid()) throw std::invalid_argument("eligibility belongs to another graph");
+    if (mask && mask.get() != next.get()) mask = std::make_shared<const Eligibility>(Eligibility::intersect(*mask, *next));
+    else mask = next;
+  };
+  if (mask && mask->graph_uid() != graph.uid()) throw std::invalid_argument("eligibility belongs to another graph");
+  std::vector<EdgeId> forbidden;
+  const auto offsets = graph.outgoing_offsets();
+  const auto ends = graph.edge_destinations();
+  for (const auto* pair : claims) {
+    const auto& claim = pair->second;
+    if (!std::ranges::any_of(claim.lsp_sets, [&](const auto& relation) {
+          return std::ranges::find(relation.second, id) != relation.second.end();
+        })) continue;
+    intersect(claim.eligibility);
+    for (NodeId head : set.sources) {
+      if (head < 0 || head >= graph.num_nodes()) throw std::invalid_argument("LSP head is outside the graph");
+      if (binds(claim, head, id)) continue;
+      const auto h = static_cast<std::size_t>(head);
+      for (EdgeId e = offsets[h]; e < offsets[h + 1]; ++e) {
+        if (std::ranges::find(claim.synthetic_ingress, e) == claim.synthetic_ingress.end() ||
+            !binds(claim, ends[static_cast<std::size_t>(e)], id)) forbidden.push_back(e);
+      }
+    }
+  }
+  if (!forbidden.empty()) intersect(std::make_shared<const Eligibility>(graph.eligibility({}, forbidden)));
+  return mask;
+}
+
+std::vector<Amount> supplies(const Row& row, Amount total) {
+  std::vector<Amount> out(row.sources.size(), 0);
+  if (out.empty() || total == 0) return out;
+  std::vector<std::size_t> live;
+  for (std::size_t i = 0; i < row.sources.size(); ++i) if (!row.by_source[i].empty()) live.push_back(i);
+  if (live.empty()) return out;
+  if (row.source_rule == SourceAllocation::Weighted) {
+    std::vector<Amount> weights, split(live.size());
+    for (auto i : live) weights.push_back(row.source_weights[i]);
+    detail::highest_averages(total, weights, split);
+    for (std::size_t j = 0; j < live.size(); ++j) out[live[j]] = split[j];
+  } else if (row.source_rule == SourceAllocation::Equal) {
+    (void)detail::round_robin(total, live.size(), [&](std::size_t i, Amount x) {
+      out[live[i]] = x;
+      return true;
+    });
+  }
+  return out;
+}
+
+bool has_choices(const Row& row) {
+  if (row.source_rule == SourceAllocation::Optimized) return row.legs.size() > 1;
+  return std::ranges::any_of(row.by_source, [](const auto& legs) { return legs.size() > 1; });
+}
+
+// Each claimant's eligible contribution counts once in each possible physical
+// set's design. Actual traffic is assigned to only one leg.
+void offer_mesh(const Row& row, std::span<PhysicalSet> sets) {
+  const auto supply = supplies(row, row.claim->offer);
+  std::vector<std::size_t> seen;
+  for (const auto& leg : row.legs) {
+    if (row.source_rule == SourceAllocation::Optimized) {
+      if (std::ranges::find(seen, leg.set) != seen.end()) continue;
+      seen.push_back(leg.set);
+    }
+    const auto value = row.source_rule == SourceAllocation::Optimized ? row.claim->offer : supply[leg.source];
+    auto& design = sets[leg.set].design;
+    design = detail::add(design, {0, static_cast<std::uint64_t>(value)});
+  }
+}
+
+struct Contributor {
+  std::size_t row;
+  std::size_t source;
+  Amount remaining;
+};
+
+struct Score {
+  detail::U128 marks {};
+  detail::U128 metric {};
+  [[nodiscard]] bool before(const Score& other) const noexcept {
+    return marks < other.marks || (marks == other.marks && metric < other.metric);
+  }
+};
+
+struct Scratch {
+  std::vector<Amount> service;
+  std::vector<Amount> reservable;
+  Score score {};
+};
+
+// Keep all physical loads and signalling prefixes in one probe. The row
+// attributions are projections of those loads, never a second reservation.
+bool forward_mesh(const Graph& graph, std::span<const Row> rows, std::span<const PhysicalSet> sets,
+                  std::span<const Amount> grants, Scratch& scratch, std::vector<PlacementResult>* projections,
+                  detail::PriorityCapture* captured) {
+  std::vector<std::vector<std::vector<Contributor>>> groups;
+  groups.reserve(sets.size());
+  for (const auto& set : sets) groups.emplace_back(set.live.size());
+  for (std::size_t i = 0; i < rows.size(); ++i) {
+    const auto& row = rows[i];
+    if (row.fixed != nullptr || row.controller != nullptr) continue;
+    const auto prescribed = supplies(row, grants[i]);
+    Amount injected = 0;
+    for (std::size_t j = 0; j < row.legs.size(); ++j) {
+      const auto& leg = row.legs[j];
+      const auto amount = has_choices(row) ? row.assigned[j] :
+          row.source_rule == SourceAllocation::Optimized ? grants[i] : prescribed[leg.source];
+      injected += amount;
+      if (amount > 0) groups[leg.set][leg.head].push_back({i, leg.source, amount});
+    }
+    if (injected != grants[i]) return false;
+  }
+  const auto ends = graph.edge_destinations();
+  for (std::size_t i = 0; i < sets.size(); ++i) {
+    const auto& set = sets[i];
+    const auto& pe = set.engine();
+    const auto* t1 = set.strict();
+    const auto* marks = set.marks();
+    auto& head_groups = groups[i];
+    std::vector<Amount> totals(head_groups.size(), 0), seen(totals);
+    for (std::size_t h = 0; h < head_groups.size(); ++h) {
+      for (const auto& member : head_groups[h]) totals[h] += member.remaining;
+      if (totals[h] > 0 && set.live[h] == 0) return false;
+    }
+    std::vector<Amount> from_rows, shares;
+    std::vector<std::size_t> first;
+    std::vector<std::size_t> projection_index(rows.size());
+    std::vector<detail::TunnelSetupResult> actual;
+    if (captured) {
+      actual = set.slots;
+      captured->sets[i].slots.resize(set.slots.size());
+    }
+    for (std::size_t qi = 0; qi < set.slots.size(); ++qi) {
+      const auto& slot = set.slots[qi];
+      auto* frozen = captured ? &captured->sets[i].slots[qi] : nullptr;
+      const auto h = static_cast<std::size_t>(slot.roster_index);
+      const bool live = slot.status == TunnelStatus::Up;
+      const NodeId head = pe.reachable_sources[h];
+      const Amount load = live ? detail::round_robin_share(totals[h], set.live[h], seen[h]++) : 0;
+      if (frozen) {
+        frozen->physical_source = head;
+        actual[qi].requested_bandwidth = t1 != nullptr ? load : 0;
+      }
+      if (projections) {
+        for (std::size_t row = 0; row < rows.size(); ++row) {
+          if (!std::ranges::any_of(rows[row].legs, [&](const Row::Leg& leg) { return leg.set == i && leg.head == h; })) continue;
+          auto& tunnels = (*projections)[row].by_tunnel;
+          projection_index[row] = tunnels.size();
+          const auto entry = static_cast<std::int32_t>(tunnels.size());
+          tunnels.push_back({entry, head, slot.status, {}, 0, {}});
+          if (frozen) {
+            frozen->members.push_back({row, entry, 0});
+            const auto& ingress = rows[row].claim->synthetic_ingress;
+            if (!slot.edges.empty() && std::ranges::find(ingress, slot.edges.front()) != ingress.end()) {
+              frozen->physical_source = ends[static_cast<std::size_t>(slot.edges.front())];
+            }
+          }
+          (*projections)[row].routes_changed |= live;
+          (*projections)[row].weights_changed |= live;
+        }
+      }
+      for (EdgeId e : slot.edges) {
+        const auto edge = static_cast<std::size_t>(e);
+        if (load > scratch.service[edge]) return false;
+        scratch.service[edge] -= load;
+        if (t1 != nullptr) {
+          auto& left = scratch.reservable[edge];
+          if (left < std::max(load, t1->min_unreserved_bandwidth)) return false;
+          left -= load;
+        }
+        if (marks != nullptr && !marks->allows_edge(e)) {
+          scratch.score.marks = detail::add(scratch.score.marks, {0, static_cast<std::uint64_t>(load)});
+        }
+      }
+      scratch.score.metric = detail::add(scratch.score.metric,
+          detail::mul_u64(static_cast<std::uint64_t>(load), static_cast<std::uint64_t>(slot.path_cost)));
+      if (load == 0) continue;
+      auto& members = head_groups[h];
+      from_rows.clear();
+      first.clear();
+      for (std::size_t j = 0; j < members.size(); ++j) {
+        if (j == 0 || members[j - 1].row != members[j].row) {
+          first.push_back(j);
+          from_rows.push_back(0);
+        }
+        from_rows.back() += members[j].remaining;
+      }
+      first.push_back(members.size());
+      shares.resize(from_rows.size());
+      detail::highest_averages(load, from_rows, shares);
+      for (std::size_t j = 0; j < shares.size(); ++j) {
+        const Amount n = shares[j];
+        if (n == 0) continue;
+        const auto index = members[first[j]].row;
+        const auto& row = rows[index];
+        const auto& claim = *row.claim;
+        const bool synthetic = !slot.edges.empty() &&
+            std::ranges::find(claim.synthetic_ingress, slot.edges.front()) != claim.synthetic_ingress.end();
+        const NodeId source = synthetic ? ends[static_cast<std::size_t>(slot.edges.front())] : head;
+        const auto at = std::ranges::lower_bound(row.sources, source);
+        if (at == row.sources.end() || *at != source ||
+            (claim.eligibility && !claim.eligibility->allows_node(source))) return false;
+        const auto source_pos = static_cast<std::size_t>(at - row.sources.begin());
+        if (!binds(claim, source, set.id)) return false;
+        if (claim.eligibility && std::ranges::any_of(slot.edges, [&](EdgeId e) { return !claim.eligibility->allows_edge(e); })) return false;
+        Amount unassigned = n;
+        for (auto k = first[j]; k < first[j + 1] && unassigned != 0; ++k) {
+          auto& member = members[k];
+          if (row.source_rule != SourceAllocation::Optimized && member.source != source_pos) continue;
+          const auto used = std::min(unassigned, member.remaining);
+          member.remaining -= used;
+          unassigned -= used;
+        }
+        if (unassigned != 0) return false;
+        if (!projections) continue;
+        auto& output = (*projections)[index];
+        if (output.by_source) {
+          auto& from = (*output.by_source)[source_pos];
+          from.delivered += n;
+          (void)from.admitted.add(n);
+        }
+        auto& tunnel = output.by_tunnel[projection_index[index]];
+        tunnel.delivered += n;
+        (void)tunnel.assigned.add(n);
+        for (EdgeId e : slot.edges) {
+          if (output.edge_flows) (*output.edge_flows)[static_cast<std::size_t>(e)] += n;
+          if (t1 != nullptr && output.edge_reservations) (*output.edge_reservations)[static_cast<std::size_t>(e)] += n;
+        }
+        if (t1 != nullptr) output.reservations_changed = true;
+        if (frozen) {
+          const auto member = std::ranges::lower_bound(frozen->members, index, {}, &detail::CapturedMember::row);
+          member->amount = n;
+        }
+      }
+    }
+    for (const auto& head : head_groups) {
+      for (const auto& member : head) if (member.remaining != 0) throw std::logic_error("LSP set attribution did not conserve the offer");
+    }
+    if (captured) {
+      captured->sets[i].program = set_program(pe, std::move(actual));
+    }
+  }
+  return true;
+}
+
+void bind_mesh(const Graph& graph, Row& row, std::span<const PhysicalSet> sets) {
+  const auto& claim = *row.claim;
+  if (claim.eligibility && claim.eligibility->graph_uid() != graph.uid()) {
+    throw std::invalid_argument("claim eligibility belongs to another graph");
+  }
+  for (NodeId source : claim.sources) if (source < 0 || source >= graph.num_nodes()) throw std::invalid_argument("claim source is outside the graph");
+  for (NodeId sink : claim.destinations) if (sink < 0 || sink >= graph.num_nodes()) throw std::invalid_argument("claim destination is outside the graph");
+  if (claim.sources.empty() || claim.destinations.empty()) throw std::invalid_argument("a claim requires sources and destinations");
+  row.sources = claim.sources;
+  std::sort(row.sources.begin(), row.sources.end());
+  row.sources.erase(std::unique(row.sources.begin(), row.sources.end()), row.sources.end());
+  row.source_rule = detail::source_allocation_of(detail::resolved_config({claim.routing, Admission::Lossless}).routing)
+      .value_or(SourceAllocation::Equal);
+  const auto* gl = std::get_if<CentralizedTE>(&claim.routing);
+  if (row.source_rule == SourceAllocation::Weighted) {
+    if (gl == nullptr || !gl->source_weights || gl->source_weights->size() != static_cast<std::size_t>(graph.num_nodes()) ||
+        std::ranges::any_of(*gl->source_weights, [](Amount w) { return w < 0 || w >= kDomainLimit; })) {
+      throw std::invalid_argument("weighted mesh sources require one weight per graph node");
+    }
+    for (NodeId source : row.sources) row.source_weights.push_back((*gl->source_weights)[static_cast<std::size_t>(source)]);
+  }
+  const auto starts = graph.edge_sources(), ends = graph.edge_destinations();
+  for (EdgeId e : claim.synthetic_ingress) if (e < 0 || e >= graph.num_edges()) throw std::invalid_argument("synthetic ingress is outside the graph");
+  row.by_source.resize(row.sources.size());
+  for (const auto& [source, ids] : claim.lsp_sets) {
+    const auto found = std::ranges::lower_bound(row.sources, source);
+    if (found == row.sources.end() || *found != source) throw std::invalid_argument("an LSP ingress must be a claim source");
+    const auto pos = static_cast<std::size_t>(found - row.sources.begin());
+    if (std::ranges::find(claim.destinations, source) != claim.destinations.end()) throw std::invalid_argument("claim endpoints overlap");
+    for (LspSetId id : ids) {
+      const auto set = std::ranges::lower_bound(sets, id, {}, &PhysicalSet::id);
+      if (set == sets.end() || set->id != id) throw std::invalid_argument("claim refers to an unknown LSP set");
+      const auto& pe = set->engine();
+      for (NodeId tail : pe.destinations) if (std::ranges::find(claim.destinations, tail) == claim.destinations.end()) {
+        throw std::invalid_argument("the LSP set tail must be a claim destination");
+      }
+      const auto set_pos = static_cast<std::size_t>(set - sets.begin());
+      bool member = false;
+      for (NodeId head : pe.sources) {
+        if (source != head && !std::ranges::any_of(claim.synthetic_ingress, [&](EdgeId e) {
+              const auto at = static_cast<std::size_t>(e);
+              return starts[at] == head && ends[at] == source;
+            })) continue;
+        member = true;
+        const auto at = std::ranges::lower_bound(pe.reachable_sources, head);
+        if (at == pe.reachable_sources.end() || *at != head ||
+            (claim.eligibility && !claim.eligibility->allows_node(source))) continue;
+        row.legs.push_back({set_pos, static_cast<std::size_t>(at - pe.reachable_sources.begin()), pos});
+      }
+      if (!member) throw std::invalid_argument("claim ingress does not belong to its LSP set");
+    }
+  }
+  auto key = [](const Row::Leg& leg) { return std::tuple(leg.set, leg.head, leg.source); };
+  std::ranges::sort(row.legs, {}, key);
+  row.legs.erase(std::unique(row.legs.begin(), row.legs.end(), [&](const auto& a, const auto& b) {
+    return a.set == b.set && a.head == b.head &&
+        (row.source_rule == SourceAllocation::Optimized || a.source == b.source);
+  }), row.legs.end());
+  for (std::size_t j = 0; j < row.legs.size(); ++j) row.by_source[row.legs[j].source].push_back(j);
+  row.assigned.assign(row.legs.size(), 0);
+  if (row.legs.empty()) row.empty_outcome = Termination::NoRoute;
+  else if (row.source_rule == SourceAllocation::Weighted &&
+           std::ranges::all_of(row.source_weights, [](Amount w) { return w == 0; })) row.empty_outcome = Termination::NoActiveWeight;
+}
+
+void lay_out_sets(std::span<PhysicalSet> sets, std::span<const Amount> service, std::span<const Amount> reservable) {
+  std::vector<Amount> shadow(reservable.begin(), reservable.end()), nominal_service;
+  if (std::ranges::any_of(sets, [](const PhysicalSet& s) { return s.strict() && s.marks() && s.marks()->uid() != 0; })) {
+    nominal_service.assign(service.begin(), service.end());
+  }
+  for (auto& set : sets) {
+    const auto& pe = set.engine();
+    set.live.assign(pe.reachable_sources.size(), 0);
+    const bool skip = set.design == detail::U128 {} || set.live.empty();
+    if (set.strict()) {
+      if (skip) continue;
+      set.slots = detail::plan_priority_t1(pe, set.design, reservable, shadow, nominal_service);
+    } else {
+      const auto& routing = std::get<CentralizedTE>(pe.config.routing);
+      if (skip) {
+        set.t2.count = routing.tunnel_count->up_to ? 1 : routing.tunnel_count->per_head;
+        continue;
+      }
+      auto layout = [&](const Eligibility* marks) {
+        return detail::t2_layout(*pe.graph, pe.eligibility, pe.reachable_sources, pe.allowed_destinations,
+                                 *routing.tunnel_count, routing.prefer_headroom, set.design, service, marks);
+      };
+      auto planned = layout(routing.last_resort.get());
+      if (routing.last_resort && routing.last_resort->uid() != 0) {
+        auto bound = [&](const detail::T2Layout& candidate) {
+          return set_lossless_offer(pe, set_program(pe, candidate.tunnels), service);
+        };
+        const auto current = bound(planned);
+        if (detail::U128 {0, static_cast<std::uint64_t>(current)} < set.design) {
+          auto ordinary = layout(nullptr);
+          if (bound(ordinary) > current) planned = std::move(ordinary);
+        }
+      }
+      set.slots = std::move(planned.tunnels);
+      set.t2 = std::move(planned);
+    }
+    for (const auto& slot : set.slots) {
+      if (slot.status == TunnelStatus::Up) ++set.live[static_cast<std::size_t>(slot.roster_index)];
+    }
+  }
+}
+
+// Read each row's tunnels in the same captured order as its by_tunnel counters.
+std::vector<std::vector<const Tunnel*>> row_tunnels(const detail::PriorityCapture& capture) {
+  std::vector<std::vector<const Tunnel*>> result(capture.rows.size());
+  for (const auto& set : capture.sets) {
+    const auto tunnels = set.program->tunnels();
+    for (std::size_t t = 0; t < tunnels.size(); ++t) {
+      for (const auto& member : set.slots[t].members) result[member.row].push_back(&tunnels[t]);
+    }
+  }
+  return result;
+}
+
+void publish_mesh_row(const Row& row, const detail::PriorityCapture& capture, std::span<const Tunnel* const> tunnels,
+                      std::uint64_t graph_uid, PlacementResult& result) {
+  LspSetId set_id = -1;
+  bool single_set = true;
+  for (const auto& relation : row.claim->lsp_sets) {
+    for (auto id : relation.second) {
+      if (set_id == -1) set_id = id;
+      else if (set_id != id) single_set = false;
+    }
+  }
+  if (single_set && set_id != -1) {
+    const auto at = std::ranges::lower_bound(capture.plans, set_id, {}, &std::pair<LspSetId, TunnelPlan>::first);
+    result.plan = at->second;
+    const auto& program = capture.sets[static_cast<std::size_t>(at - capture.plans.begin())].program;
+    const auto physical = program->tunnels();
+    const bool dense = physical.empty() || static_cast<std::size_t>(physical.back().entry_id) == physical.size() - 1;
+    if (dense && std::ranges::equal(tunnels, physical, {}, std::identity {}, [](const Tunnel& t) { return &t; })) {
+      result.program = program;
+      return;
+    }
+  }
+
+  detail::ProgramData data;
+  data.graph_uid = graph_uid;
+  std::vector<NodeId> heads, tails = row.claim->destinations;
+  data.tunnels.reserve(tunnels.size());
+  data.entries.reserve(tunnels.size());
+  for (const auto* tunnel : tunnels) {
+    auto& t = data.tunnels.emplace_back(*tunnel);
+    t.entry_id = static_cast<std::int32_t>(data.entries.size());
+    detail::ProgramEntry entry;
+    entry.entry_id = entry.tunnel_position = t.entry_id;
+    entry.head = t.head;
+    entry.weight = t.weight;
+    entry.min_route_cost = t.path_cost.value_or(kUnreachable);
+    data.entries.push_back(entry);
+    heads.push_back(t.head);
+  }
+  if (heads.empty()) heads = row.sources;
+  std::ranges::sort(heads);
+  heads.erase(std::unique(heads.begin(), heads.end()), heads.end());
+  std::ranges::sort(tails);
+  tails.erase(std::unique(tails.begin(), tails.end()), tails.end());
+  data.initialize_storage(heads, tails, std::nullopt);
+  result.program = detail::ProgramAccess::make(std::move(data));
+}
+
+// Do not hand a fixed turn any part of another controller's protected peak.
+bool protect(std::span<const Row> rows, std::span<Amount> spare) {
+  for (const auto& row : rows) {
+    if (!row.controller) continue;
+    const auto peak = row.controller->peaks();
+    for (std::size_t e = 0; e < spare.size(); ++e) {
+      if (peak[e] > spare[e]) return false;
+      spare[e] -= peak[e];
+    }
+  }
+  return true;
+}
+
+// On an entirely routed priority no fixed program needs to be evaluated
+// at a tentative level. Keep each row's pending increments on its current
+// path, and materialize them only at the row's next event. Each direction
+// independently indexes the rows that need its unprotected capacity.
+std::vector<Amount> fill_free(std::span<const Row> rows, std::span<const Amount> offers,
+                             std::span<const Amount> entry_service) {
+  struct Turn {
+    std::uint64_t bucket;
+    std::size_t row;
+    Amount before;
+  };
+  struct Event {
+    Turn turn;
+    EdgeId edge;  // -1: the claim's own limit or first returning turn
+    std::uint64_t version;
+  };
+  const auto less = [&](const Turn& a, const Turn& b) {
+    if (a.bucket != b.bucket) return a.bucket < b.bucket;
+    const auto cmp = detail::compare_turns(a.before, offers[a.row], b.before, offers[b.row]);
+    return cmp < 0 || (cmp == 0 && a.row < b.row);
+  };
+  const auto later = [&](const Event& a, const Event& b) { return less(b.turn, a.turn); };
+  const auto turn = [&](std::size_t row, Amount before) {
+    return Turn {detail::turn_bucket(before, offers[row]), row, before};
+  };
+  struct Cursor {
+    Amount limit {0};
+    std::uint64_t version {0};
+    std::vector<EdgeId> shared {};
+  };
+  struct Resource {
+    std::uint64_t version {0};
+    std::vector<std::size_t> members {};
+    bool stale {false};
+  };
+  std::priority_queue<Event, std::vector<Event>, decltype(later)> events(later);
+  std::vector<Cursor> cursor(rows.size());
+  std::vector<Resource> resources(entry_service.size());
+  std::vector<Amount> spare(entry_service.begin(), entry_service.end()), current, old_peak, grants(rows.size());
+  std::vector<EdgeId> dirty, debited;
+  std::vector<Turn> tied;
+  auto amount_before = [&](std::size_t row, std::uint64_t bucket) {
+    const auto x = rows[row].controller->amount();
+    return std::max(x, std::min(cursor[row].limit, detail::turns_before(bucket, offers[row])));
+  };
+  auto amount_at = [&](std::size_t row, const Turn& frontier) {
+    const auto n = amount_before(row, frontier.bucket);
+    if (n == cursor[row].limit || n == offers[row]) return n;
+    if (detail::turns_before(frontier.bucket + 1, offers[row]) <= n) return n;
+    const auto cmp = detail::compare_turns(n, offers[row], frontier.before, offers[frontier.row]);
+    return cmp < 0 || (cmp == 0 && row < frontier.row) ? n + 1 : n;
+  };
+  auto overflow = [&](EdgeId e) {
+    const auto edge = static_cast<std::size_t>(e);
+    auto& resource = resources[edge];
+    ++resource.version;
+    resource.stale = false;
+    if (resource.members.empty()) return;
+    if (resource.members.size() == 1) {
+      const auto i = resource.members.front();
+      const auto x = rows[i].controller->amount();
+      if (cursor[i].limit - x > spare[edge]) events.push({turn(i, x + spare[edge]), e, resource.version});
+      return;
+    }
+    auto left_before = [&](std::uint64_t bucket) {
+      Amount left = spare[edge];
+      for (auto row : resource.members) {
+        left -= amount_before(row, bucket) - rows[row].controller->amount();
+        if (left < 0) return Amount {-1};
+      }
+      return left;
+    };
+    Amount wanted = spare[edge];
+    long double served = 0, offered = 0;
+    for (auto i : resource.members) {
+      const auto x = rows[i].controller->amount();
+      if (wanted >= 0) wanted -= cursor[i].limit - x;
+      served += x;
+      offered += offers[i];
+    }
+    if (wanted >= 0) return;
+    // The continuous level is only a guess for a checked affordable prefix.
+    // Finish a short remainder by exact turns, including the first failed
+    // one. If the guess is poor, the full integer bisection still applies.
+    const long double guess = std::max(0.0L,
+        (served + spare[edge] - static_cast<long double>(resource.members.size())) / offered);
+    if (guess < 1) {
+      const auto prefix = static_cast<std::uint64_t>(std::ldexp(guess, 64));
+      Amount left = left_before(prefix);
+      if (left >= 0 && static_cast<std::uint64_t>(left) <= 2 * resource.members.size()) {
+        tied.clear();
+        const auto turn_later = [&](const Turn& a, const Turn& b) { return less(b, a); };
+        for (auto i : resource.members) {
+          const auto next = amount_before(i, prefix);
+          if (next < cursor[i].limit) tied.push_back(turn(i, next));
+        }
+        std::make_heap(tied.begin(), tied.end(), turn_later);
+        while (left-- > 0) {
+          std::pop_heap(tied.begin(), tied.end(), turn_later);
+          const auto next = tied.back();
+          if (next.before + 1 == cursor[next.row].limit) tied.pop_back();
+          else {
+            tied.back() = turn(next.row, next.before + 1);
+            std::push_heap(tied.begin(), tied.end(), turn_later);
+          }
+        }
+        if (tied.empty()) throw std::logic_error("priority controller resource event exhausted its turns");
+        events.push({tied.front(), e, resource.version});
+        return;
+      }
+    }
+    auto lo = std::uint64_t {0}, hi = detail::kAfterAllTurns;
+    while (hi - lo > 1) {
+      const auto mid = std::midpoint(lo, hi);
+      if (left_before(mid) >= 0) lo = mid;
+      else hi = mid;
+    }
+    tied.clear();
+    for (auto row : resource.members) {
+      const auto next = amount_before(row, lo);
+      if (next < cursor[row].limit) {
+        const auto key = turn(row, next);
+        if (key.bucket == lo) tied.push_back(key);
+      }
+    }
+    const auto accepted = static_cast<std::size_t>(left_before(lo));
+    if (accepted >= tied.size()) throw std::logic_error("priority controller resource event has no failing turn");
+    const auto first = tied.begin() + static_cast<std::ptrdiff_t>(accepted);
+    std::nth_element(tied.begin(), first, tied.end(), less);
+    events.push({*first, e, resource.version});
+  };
+  auto attach = [&](std::size_t row) {
+    auto& q = cursor[row];
+    auto& flow = *rows[row].controller;
+    q.limit = flow.amount() + flow.own_path_room();
+    if (q.limit > flow.amount()) flow.shared_path(q.shared);
+    for (EdgeId e : q.shared) {
+      resources[static_cast<std::size_t>(e)].members.push_back(row);
+      dirty.push_back(e);
+    }
+    if (q.limit < offers[row]) events.push({turn(row, q.limit), -1, q.version});
+  };
+  auto detach = [&](std::size_t row) {
+    auto& q = cursor[row];
+    for (EdgeId e : q.shared) {
+      auto& resource = resources[static_cast<std::size_t>(e)];
+      auto& list = resource.members;
+      list.erase(std::find(list.begin(), list.end(), row));
+      // Leaving only removes future uses. The old prediction can be early,
+      // not late, so refine it when it reaches the top of the queue.
+      resource.stale = true;
+    }
+    q.shared.clear();
+    ++q.version;
+    q.limit = rows[row].controller->amount();
+  };
+  auto settle = [&] {
+    std::sort(dirty.begin(), dirty.end());
+    dirty.erase(std::unique(dirty.begin(), dirty.end()), dirty.end());
+    for (EdgeId e : dirty) overflow(e);
+    dirty.clear();
+  };
+  auto resolve = [&](const Turn& frontier) {
+    current = spare;
+    for (std::size_t j = 0; j < rows.size(); ++j) {
+      if (cursor[j].shared.empty()) continue;
+      const auto extra = amount_at(j, frontier) - rows[j].controller->amount();
+      for (EdgeId e : cursor[j].shared) current[static_cast<std::size_t>(e)] -= extra;
+    }
+  };
+  for (;;) {
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+      auto& flow = *rows[i].controller;
+      cursor[i].limit = grants[i] = flow.amount();
+      if (flow.amount() == offers[i]) continue;
+      if (flow.returning()) events.push({turn(i, flow.amount()), -1, cursor[i].version});
+      else if (flow.prepare(spare)) attach(i);
+    }
+    settle();
+    while (!events.empty()) {
+      const auto event = events.top();
+      events.pop();
+      const auto row = event.turn.row;
+      if (event.edge >= 0 ? resources[static_cast<std::size_t>(event.edge)].version != event.version
+                          : cursor[row].version != event.version) continue;
+      if (event.edge >= 0 && resources[static_cast<std::size_t>(event.edge)].stale) {
+        overflow(event.edge);
+        continue;
+      }
+      auto& flow = *rows[row].controller;
+      // This direction's prediction has been consumed. Even if the row
+      // leaves it, the remaining members need a new event.
+      if (event.edge >= 0) dirty.push_back(event.edge);
+      flow.push(amount_at(row, event.turn) - flow.amount(), spare);
+      detach(row);
+      resolve(event.turn);
+      if (flow.amount() != event.turn.before) throw std::logic_error("priority controller event is out of turn order");
+      bool advanced = false;
+      if (flow.returning()) {
+        const auto peaks = flow.peaks();
+        old_peak.assign(peaks.begin(), peaks.end());
+        advanced = flow.return_turn(current);
+        if (advanced) {
+          for (std::size_t e = 0; e < spare.size(); ++e) {
+            const auto debit = flow.peaks()[e] - old_peak[e];
+            if (debit == 0) continue;
+            spare[e] -= debit;
+            dirty.push_back(static_cast<EdgeId>(e));
+          }
+        }
+      } else if (flow.prepare(current)) {
+        // Take the path before pushing: only forward arcs at their peak
+        // debit shared spare for this unit. Even if this row completes,
+        // the other rows on those arcs need new resource predictions.
+        flow.shared_path(debited);
+        flow.push(1, spare);
+        dirty.insert(dirty.end(), debited.begin(), debited.end());
+        advanced = true;
+      }
+      cursor[row].limit = flow.amount();
+      if (advanced && flow.amount() < offers[row]) attach(row);
+      settle();
+    }
+    bool gained = false, complete = true;
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+      auto& flow = *rows[i].controller;
+      flow.push(cursor[i].limit - flow.amount(), spare);
+      detach(i);
+      gained |= flow.amount() > grants[i];
+      grants[i] = flow.amount();
+      complete &= grants[i] == offers[i];
+    }
+    dirty.clear();
+    if (!gained || complete) return grants;
+    for (const auto& row : rows) row.controller->release(spare);
+  }
+}
+
+// Between path and resource events, the active controllers' paths are
+// constant. Index their pending uses by resource and find the first
+// overflowing bucket without playing the turns of that prefix.
+template <class Probe, class Choose>
+std::vector<Amount> fill_routed(std::span<const Row> rows, std::span<const Amount> offers,
+    std::span<const std::uint8_t> choices, std::span<const Amount> entry_service,
+    Probe&& probe, Choose&& choose, const Scratch& scratch) {
+  std::vector<Amount> grant(rows.size(), 0), target(grant), spare(entry_service.begin(), entry_service.end());
+  std::vector<Amount> fixed(rows.size(), 0);
+  std::vector<std::size_t> active, turns;
+  std::vector<std::vector<std::size_t>> members(spare.size());
+  std::vector<EdgeId> used, path;
+  std::vector<std::uint8_t> run(rows.size(), 0);
+  const bool mixed = std::ranges::any_of(rows, [](const Row& row) { return !row.controller; });
+  auto make_prefix = [&](std::uint64_t before) {
+    target = grant;
+    for (auto i : active) {
+      if (run[i] != 0) target[i] = std::max(grant[i], detail::turns_before(before, offers[i]));
+    }
+  };
+  auto current_spare = [&] {
+    fixed = grant;
+    for (std::size_t i = 0; i < rows.size(); ++i) if (rows[i].controller) fixed[i] = 0;
+    if (!probe(fixed)) throw std::logic_error("priority placement: the committed fixed programs do not fit its peaks");
+    spare = scratch.service;
+  };
+  if (mixed) current_spare();
+  for (;;) {
+    active.clear();
+    for (std::size_t i = 0; i < rows.size(); ++i) if (grant[i] != offers[i]) active.push_back(i);
+    if (active.empty()) return grant;
+    bool gained = false;
+    while (!active.empty()) {
+      for (EdgeId e : used) members[static_cast<std::size_t>(e)].clear();
+      used.clear();
+      auto boundary = detail::kAfterAllTurns;
+      for (auto i : active) {
+        auto* flow = rows[i].controller.get();
+        run[i] = 0;
+        if (choices[i] != 0 || (flow && flow->returning())) {
+          boundary = std::min(boundary, detail::turn_bucket(grant[i], offers[i]));
+        } else if (flow && !flow->prepare(spare)) {
+          // A first-round row that cannot augment now cannot augment later
+          // in this round. Retire it when its own turn comes.
+          boundary = std::min(boundary, detail::turn_bucket(grant[i], offers[i]));
+        } else {
+          run[i] = 1;
+          if (flow == nullptr) continue;
+          const auto limit = grant[i] + flow->own_path_room();
+          if (limit < offers[i]) boundary = std::min(boundary, detail::turn_bucket(limit, offers[i]));
+          flow->shared_path(path);
+          for (EdgeId e : path) {
+            auto& list = members[static_cast<std::size_t>(e)];
+            if (list.empty()) used.push_back(e);
+            list.push_back(i);
+          }
+        }
+      }
+      for (EdgeId e : used) {
+        const auto edge = static_cast<std::size_t>(e);
+        auto fits = [&](std::uint64_t before) {
+          Amount left = spare[edge];
+          for (auto i : members[edge]) {
+            const auto extra = std::max(Amount {0}, detail::turns_before(before, offers[i]) - grant[i]);
+            if (extra > left) return false;
+            left -= extra;
+          }
+          return true;
+        };
+        if (!fits(boundary)) {
+          std::uint64_t lo = 0, hi = boundary;
+          while (hi - lo > 1) {
+            const auto mid = std::midpoint(lo, hi);
+            if (fits(mid)) lo = mid;
+            else hi = mid;
+          }
+          boundary = lo;
+        }
+      }
+      if (mixed) {
+        auto fits = [&](std::uint64_t before) {
+          make_prefix(before);
+          fixed = target;
+          for (std::size_t i = 0; i < rows.size(); ++i) if (rows[i].controller) fixed[i] = 0;
+          if (!probe(fixed)) return false;
+          for (EdgeId e : used) {
+            const auto edge = static_cast<std::size_t>(e);
+            Amount left = scratch.service[edge];
+            for (auto i : members[edge]) {
+              const auto extra = target[i] - grant[i];
+              if (extra > left) return false;
+              left -= extra;
+            }
+          }
+          return true;
+        };
+        if (!fits(boundary)) {
+          std::uint64_t lo = 0, hi = boundary;
+          while (hi - lo > 1) {
+            const auto mid = std::midpoint(lo, hi);
+            if (fits(mid)) lo = mid;
+            else hi = mid;
+          }
+          boundary = lo;
+        }
+      }
+      make_prefix(boundary);
+      bool fixed_grew = false;
+      for (auto i : active) {
+        const auto extra = target[i] - grant[i];
+        if (extra == 0) continue;
+        gained = true;
+        if (auto* flow = rows[i].controller.get()) flow->push(extra, spare);
+        else fixed_grew = true;
+      }
+      grant = target;
+      if (fixed_grew) current_spare();
+      if (boundary == detail::kAfterAllTurns) break;
+      turns.clear();
+      for (auto i : active) {
+        if (grant[i] < offers[i] && detail::turn_bucket(grant[i], offers[i]) == boundary) turns.push_back(i);
+      }
+      if (turns.empty()) throw std::logic_error("priority placement: event without a turn");
+      std::sort(turns.begin(), turns.end(), [&](std::size_t a, std::size_t b) {
+        const int cmp = detail::compare_turns(grant[a], offers[a], grant[b], offers[b]);
+        return cmp < 0 || (cmp == 0 && a < b);
+      });
+      for (auto i : turns) {
+        bool success = false;
+        if (auto* flow = rows[i].controller.get()) {
+          if (flow->returning()) success = flow->return_turn(spare);
+          else if (flow->prepare(spare)) {
+            flow->push(1, spare);
+            success = true;
+          }
+          if (success) ++grant[i];
+        } else {
+          fixed = grant;
+          for (std::size_t j = 0; j < rows.size(); ++j) if (rows[j].controller) fixed[j] = 0;
+          ++fixed[i];
+          success = choices[i] != 0 ? choose(i, fixed) : probe(fixed);
+          if (success) {
+            ++grant[i];
+            current_spare();
+          }
+        }
+        if (success) gained = true;
+        else active.erase(std::find(active.begin(), active.end(), i));
+      }
+      std::erase_if(active, [&](std::size_t i) { return grant[i] == offers[i]; });
+    }
+    if (!gained) return grant;
+    for (const auto& row : rows) if (row.controller) row.controller->release(spare);
+  }
+}
+
+} // namespace
+
+std::span<const std::pair<LspSetId, TunnelPlan>> PriorityPlacement::lsp_plans() const noexcept {
+  if (!capture_) return {};
+  return capture_->plans;
+}
+
+PriorityPlacement place_priority(std::shared_ptr<const Graph> graph,
+    std::span<const std::pair<ClaimId, Claim>> claims,
+    std::span<const std::pair<LspSetId, LspSet>> lsp_sets,
+    std::optional<std::span<const Amount>> service, std::optional<std::span<const Amount>> reservable,
+    const OutputOptions& outputs) {
+  if (!graph) throw std::invalid_argument("priority placement: graph is null");
+  const auto physical = graph->edge_capacity_units();
+  const auto C = service.value_or(physical), R = reservable.value_or(physical);
+  detail::check_edge_amounts(*graph, C, "service");
+  detail::check_edge_amounts(*graph, R, "reservable");
+  const auto claim_order = ranked(claims, "claim ranks must be distinct and nonnegative");
+  const auto set_order = ranked(lsp_sets, "LSP set ranks must be distinct and nonnegative");
+
+  FlowLedger entry(graph, C, R);
+  std::vector<PhysicalSet> sets;
+  sets.reserve(set_order.size());
+  for (const auto* pair : set_order) {
+    const auto& [id, set] = *pair;
+    const auto* gl = std::get_if<CentralizedTE>(&set.routing);
+    if (!std::holds_alternative<DistributedTE>(set.routing) && (gl == nullptr || !gl->tunnel_count)) {
+      throw std::invalid_argument("an LSP set requires a tunnel routing");
+    }
+    auto eligibility = common_set_mask(*graph, id, set, claim_order);
+    auto owner = std::make_unique<FlowPolicy>(entry, set.sources, set.destinations,
+        FlowPolicyConfig {set.routing, Admission::Lossless}, eligibility.get());
+    if (detail::PolicyAccess::engine(*owner).destinations.size() != 1) throw std::invalid_argument("an LSP set requires one tail");
+    sets.push_back({id, std::move(eligibility), std::move(owner)});
+  }
+  std::vector<Row> rows;
+  std::vector<Amount> offers;
+  rows.reserve(claim_order.size());
+  offers.reserve(claim_order.size());
+  // Validate the whole canonical roster before preparing any program.
+  std::vector<std::unique_ptr<FlowPolicy>> owners;
+  owners.reserve(claim_order.size());
+  std::optional<detail::PriorityArcs> arcs;
+  for (const auto* pair : claim_order) {
+    const auto& [id, claim] = *pair;
+    if (claim.offer < 0 || claim.offer >= kDomainLimit) {
+      throw std::invalid_argument("claim offer must be an integer in [0, 2^62)");
+    }
+    offers.push_back(claim.offer);
+    rows.push_back({id, nullptr, Termination::Exhausted, &claim});
+    if (!claim.lsp_sets.empty()) {
+      bind_mesh(*graph, rows.back(), sets);
+      offer_mesh(rows.back(), sets);
+      owners.push_back(nullptr);
+      continue;
+    }
+    if (!claim.synthetic_ingress.empty() && !std::holds_alternative<Pinned>(claim.routing)) {
+      throw std::invalid_argument("synthetic ingress requires an LSP set or a pinned tunnel program");
+    }
+    const auto* gl = std::get_if<CentralizedTE>(&claim.routing);
+    if (std::holds_alternative<DistributedTE>(claim.routing) || (gl && gl->tunnel_count)) {
+      throw std::invalid_argument("priority placement: reserving and counted tunnel claims require an LSP set");
+    }
+    owners.push_back(std::make_unique<FlowPolicy>(entry, claim.sources, claim.destinations,
+        FlowPolicyConfig {claim.routing, Admission::Lossless}, claim.eligibility.get()));
+  }
+  if (outputs.program) {
+    for (const auto& set : sets) {
+      if (set.design > detail::U128 {0, static_cast<std::uint64_t>(std::numeric_limits<Amount>::max())}) {
+        throw std::overflow_error("LSP set " + std::to_string(set.id) + " design demand does not fit TunnelPlan");
+      }
+    }
+  }
+  for (std::size_t i = 0; i < claim_order.size(); ++i) {
+    if (!owners[i]) continue;
+    const auto& claim = claim_order[i]->second;
+    auto& owner = *owners[i];
+    const auto& engine = detail::PolicyAccess::engine(owner);
+    const auto* sp = std::get_if<ShortestPaths>(&claim.routing);
+    if (std::holds_alternative<CentralizedTE>(claim.routing) || (sp && sp->allocation == RouteAllocation::Optimized)) {
+      if (!arcs) arcs.emplace(*graph);
+      rows[i].controller = std::make_unique<detail::PriorityFlow>(engine, claim.offer, C, *arcs);
+      continue;
+    }
+    const auto prepared = owner.evaluate(0, std::nullopt, OutputOptions {.program = true});
+    const auto* original = std::get_if<Pinned>(&claim.routing);
+    FlowPolicyConfig cfg {Pinned {prepared.program, original ? original->black_holes : nullptr}, Admission::Lossless};
+    rows[i].fixed = std::make_unique<FlowPolicy>(entry, claim.sources, claim.destinations, std::move(cfg), claim.eligibility.get());
+    rows[i].empty_outcome = engine.reachable_sources.empty() ? Termination::NoRoute : prepared.termination;
+  }
+  lay_out_sets(sets, C, R);
+
+  Scratch scratch;
+  const Amount service_total = std::accumulate(C.begin(), C.end(), Amount {0});
+  const auto trial = [&](std::span<const Amount> grant, std::vector<PlacementResult>* projections,
+                         detail::PriorityCapture* capture = nullptr) {
+    scratch.service.assign(C.begin(), C.end());
+    scratch.reservable.assign(R.begin(), R.end());
+    scratch.score = {};
+    Amount left = service_total;
+    for (Amount x : grant) {
+      if (left < x) return false;
+      left -= x;
+    }
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+      if (grant[i] == 0 || !rows[i].fixed) continue;
+      const auto fixed = rows[i].fixed->evaluate(grant[i], std::nullopt, OutputOptions {.edge_flows = true});
+      if (fixed.delivered != grant[i]) return false;
+      for (std::size_t e = 0; e < scratch.service.size(); ++e) {
+        if ((*fixed.edge_flows)[e] > scratch.service[e]) return false;
+        scratch.service[e] -= (*fixed.edge_flows)[e];
+      }
+    }
+    return forward_mesh(*graph, rows, sets, grant, scratch, projections, capture);
+  };
+  auto probe = [&](std::span<const Amount> grant) { return trial(grant, nullptr) && protect(rows, scratch.service); };
+  std::vector<std::uint8_t> choices;
+  for (const auto& row : rows) choices.push_back(has_choices(row));
+  auto choose = [&](std::size_t i, std::span<const Amount> grants) {
+    auto& row = rows[i];
+    std::size_t source = row.sources.size();
+    if (row.source_rule != SourceAllocation::Optimized) {
+      const auto before = supplies(row, grants[i] - 1);
+      const auto after = supplies(row, grants[i]);
+      for (std::size_t s = 0; s < before.size(); ++s) {
+        if (after[s] > before[s]) source = s;
+      }
+      if (source == row.sources.size()) return false;
+    }
+    std::optional<std::size_t> best;
+    Score score;
+    for (std::size_t j = 0; j < row.legs.size(); ++j) {
+      if (source != row.sources.size() && row.legs[j].source != source) continue;
+      ++row.assigned[j];
+      if (probe(grants) && (!best || scratch.score.before(score))) {
+        best = j;
+        score = scratch.score;
+      }
+      --row.assigned[j];
+    }
+    if (!best) return false;
+    ++row.assigned[*best];
+    return true;
+  };
+  const bool routed = std::ranges::any_of(rows, [](const Row& row) { return row.controller != nullptr; });
+  const bool all_routed = routed && std::ranges::all_of(rows, [](const Row& row) { return row.controller != nullptr; });
+  const auto grants = all_routed ? fill_free(rows, offers, C) :
+      routed ? fill_routed(rows, offers, choices, C, probe, choose, scratch) : fill_fixed(offers, choices, probe, choose);
+  std::vector<PlacementResult> projections(rows.size());
+  for (std::size_t i = 0; i < rows.size(); ++i) {
+    if (rows[i].fixed || rows[i].controller) continue;
+    auto& p = projections[i];
+    if (outputs.edge_flows) p.edge_flows.emplace(C.size(), 0);
+    if (outputs.edge_reservations) p.edge_reservations.emplace(R.size(), 0);
+    if (outputs.by_source) {
+      p.by_source.emplace();
+      for (NodeId source : rows[i].sources) p.by_source->push_back({.source = source});
+    }
+  }
+  auto capture = outputs.program ? std::make_shared<detail::PriorityCapture>() : nullptr;
+  if (capture) {
+    capture->rows.resize(rows.size());
+    capture->sets.resize(sets.size());
+  }
+  if (!trial(grants, &projections, capture.get())) throw std::logic_error("priority placement: committed amounts do not fit");
+  std::vector<std::vector<const Tunnel*>> mesh_tunnels;
+  if (capture && !sets.empty()) {
+    capture->plans.reserve(sets.size());
+    for (std::size_t i = 0; i < sets.size(); ++i) {
+      const auto& set = sets[i];
+      const auto& program = capture->sets[i].program;
+      const auto design = static_cast<Amount>(set.design.lo);
+      auto plan = set.strict() ? detail::distributed_te_plan(set.engine(), design, program.get()) :
+          detail::t2_plan(set.engine(), design, set.t2, program->tunnels().size(),
+                          set_lossless_offer(set.engine(), program, C));
+      capture->plans.emplace_back(set.id, std::move(plan));
+    }
+    mesh_tunnels = row_tunnels(*capture);
+  }
+  for (const auto& row : rows) {
+    if (!row.controller) continue;
+    const auto carried = row.controller->carried();
+    for (std::size_t e = 0; e < carried.size(); ++e) {
+      if (carried[e] > scratch.service[e]) throw std::logic_error("priority controller exceeds entry service");
+      scratch.service[e] -= carried[e];
+    }
+  }
+
+  PriorityPlacement result;
+  result.graph_ = std::move(graph);
+  result.service_ = std::move(scratch.service);
+  result.reservable_ = std::move(scratch.reservable);
+  result.rows_.reserve(rows.size());
+  auto row_outputs = outputs;
+  row_outputs.by_source |= outputs.program;
+  row_outputs.residual = row_outputs.saturated_boundary_edges = false;
+  std::optional<FlowLedger> after;
+  if (outputs.saturated_boundary_edges) after.emplace(result.graph_, result.service_);
+  for (std::size_t i = 0; i < rows.size(); ++i) {
+    const auto& claim = claim_order[i]->second;
+    auto row = rows[i].controller ? rows[i].controller->result(row_outputs, C, result.service_) :
+        rows[i].fixed ? rows[i].fixed->evaluate(grants[i], std::nullopt, row_outputs) : std::move(projections[i]);
+    row.delivered = row.delivery_delta = row.call_delivered = grants[i];
+    row.admitted = count(grants[i]);
+    row.requested = count(offers[i]);
+    row.unadmitted = count(offers[i] - grants[i]);
+    row.call_undelivered = offers[i] - grants[i];
+    if (!rows[i].controller) {
+      row.termination = offers[i] == grants[i] ? Termination::Complete :
+          rows[i].empty_outcome == Termination::NoRoute || rows[i].empty_outcome == Termination::NoActiveWeight
+          ? rows[i].empty_outcome : Termination::Exhausted;
+    }
+    if (outputs.residual) row.residual = result.service_;
+    if (after) row.saturated_boundary_edges = after->saturated_boundary_edges(claim.sources, claim.eligibility.get());
+    if (capture) {
+      auto& saved = capture->rows[i];
+      if (!rows[i].fixed && !rows[i].controller) {
+        saved.sources = rows[i].sources;
+        const auto tunnels = mesh_tunnels.empty() ? std::span<const Tunnel* const> {} :
+            std::span<const Tunnel* const>(mesh_tunnels[i]);
+        publish_mesh_row(rows[i], *capture, tunnels, result.graph_->uid(), row);
+      } else {
+        ForwardingReplay replay {row.program, {}, claim.synthetic_ingress};
+        if (claim.synthetic_ingress.empty()) {
+          for (const auto& pos : *row.by_source) replay.injections.emplace_back(pos.source, pos.delivered);
+        } else {
+          const auto& g = *result.graph_;
+          const auto heads = g.edge_destinations();
+          std::vector<Amount> offered(static_cast<std::size_t>(g.num_nodes()), 0);
+          const auto tunnels = row.program->tunnels();
+          for (std::size_t j = 0; j < tunnels.size(); ++j) {
+            const auto& t = tunnels[j];
+            if (!t.edges) continue;
+            const auto e = t.edges->front();
+            if (std::ranges::find(claim.synthetic_ingress, e) == claim.synthetic_ingress.end()) {
+              throw std::invalid_argument("pinned tunnel does not start on a listed synthetic ingress");
+            }
+            offered[static_cast<std::size_t>(heads[static_cast<std::size_t>(e)])] += row.by_tunnel[j].delivered;
+          }
+          for (std::size_t n = 0; n < offered.size(); ++n) {
+            if (offered[n] != 0) replay.injections.emplace_back(static_cast<NodeId>(n), offered[n]);
+          }
+        }
+        saved.ordinary = std::move(replay);
+      }
+    }
+    if (!outputs.by_source) row.by_source.reset();
+    result.rows_.emplace_back(rows[i].id, std::move(row));
+  }
+  result.capture_ = std::move(capture);
+  return result;
+}
+
+} // namespace netgraph::core

@@ -33,7 +33,7 @@ namespace netgraph::core::detail {
 // ---------------------------------------------------------------- apportionment
 
 // Round robin: give floor(total / k) to each of k recipients, plus one to the first
-// total mod k in caller order. Edge shares use ascending EdgeId; shares among a source's
+// total mod k in caller order. Next-hop shares use the prepared split order; shares among a source's
 // flows use flow order. Used by Equal (Lossless and Lossy) at every node and to split a
 // source's amount over its flows.
 // Visit only the n positive shares (n = min(total, k)); later entries stay 0 in a zeroed output.
@@ -110,6 +110,9 @@ struct PreparedRoute {
   std::vector<EdgeId> support_edges {};      // ascending: the plan's route (a single flow's record route)
   std::vector<EdgeId> forwarding_edges {};    // ascending: the split graph
   std::vector<Amount> weights {};    // Weighted: per member (positive), frozen; else empty
+  // Within each group's unchanged member range, maps a split slot (next device, link input
+  // position) to a member index (EdgeId order). Empty when all groups are already in split order.
+  std::vector<std::int32_t> split_order {};
   // Destinations ascend. Nodes have a topological order: every member's tail precedes its head
   // (a single root comes first). Position p's out-members are members[outgoing_begin[p] ..
   // outgoing_end[p]); they are consecutive in ascending EdgeId because EdgeIds sort by source first.
@@ -132,6 +135,12 @@ struct PreparedRoute {
   PreparedRoute& operator=(const PreparedRoute& other);
   PreparedRoute& operator=(PreparedRoute&& other) noexcept;
   ~PreparedRoute() = default;
+
+  [[nodiscard]] std::size_t split_member(std::size_t slot) const noexcept {
+    return split_order.empty() ? slot : static_cast<std::size_t>(split_order[slot]);
+  }
+  // Frozen weighted members in split order, using scratch only when the group order differs.
+  [[nodiscard]] std::span<const Amount> split_weights(std::size_t begin, std::size_t count) const;
 
   // The writable views of a new block: the roots and the destinations copied in, every root's
   // position -1, the structure for `positions` nodes and `num_members` members zeroed. One
@@ -212,6 +221,9 @@ private:
 // The route is the plan's.
 [[nodiscard]] PreparedRoute restrict_prepared_route(const Graph& graph, const PreparedRoute& plan, std::span<const NodeId> roots,
                                        std::span<const NodeId> destinations, const Eligibility* eligibility);
+// Withdraw these members (ascending) from this one context. Its roots and destinations stay.
+[[nodiscard]] PreparedRoute withdraw_prepared_members(const Graph& graph, const PreparedRoute& plan,
+                                                      std::span<const EdgeId> withdrawn);
 
 // ---------------------------------------------------------------- ShortestPaths creation
 

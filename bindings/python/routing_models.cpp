@@ -5,7 +5,6 @@
 #include <pybind11/numpy.h>
 #include <pybind11/stl.h>
 
-#include <cmath>
 #include <cstdint>
 #include <limits>
 #include <memory>
@@ -29,6 +28,12 @@ namespace py = pybind11;
 namespace netgraph::core::bindings {
 
 namespace {
+
+std::shared_ptr<const Eligibility> last_resort_of(const py::object& value) {
+  if (value.is_none()) return nullptr;
+  if (!py::isinstance<Eligibility>(value)) throw py::type_error("last_resort must be an Eligibility or None");
+  return value.cast<std::shared_ptr<Eligibility>>();
+}
 
 // A RouteTieBreak as its repr spells it, without a Python object (a repr must not fail on its own
 // allocations of an enum object).
@@ -82,13 +87,12 @@ std::shared_ptr<const std::vector<Amount>> weights_of(const py::object& weights,
 }
 
 // A CostStretch factor as its one exact fraction, converted in this order: a bool (Python or
-// numpy.bool_) raises TypeError; a fractions.Fraction is taken as it is; a Python float or a NumPy
-// floating value is Fraction(str(f)), the shortest decimal its own type prints (a NaN or an infinity
-// raises ValueError); an integer (an object with __index__) is n/1; anything else raises TypeError.
+// numpy.bool_) raises TypeError; a fractions.Fraction is taken as it is; an integer (an object
+// with __index__) is n/1; anything else raises TypeError.
 // Then the reduced components: a numerator in [-2^63, 2^63), a denominator in [1, 2^63).
 CostStretch cost_stretch_of(const py::object& factor) {
   const auto type_error = [&] {
-    return py::type_error("CostStretch factor must be a Fraction, a float or an integer (got " +
+    return py::type_error("CostStretch factor must be a Fraction or an integer (got " +
                           std::string(py::str(py::type::of(factor).attr("__name__"))) + ")");
   };
   if (is_bool(factor)) throw type_error();
@@ -96,15 +100,8 @@ CostStretch cost_stretch_of(const py::object& factor) {
   py::object fraction;
   if (py::isinstance(factor, fraction_type)) {
     fraction = factor;
-  } else if (PyFloat_Check(factor.ptr()) || has_type(factor.ptr(), numpy_number_types().second)) {
-    const double x = PyFloat_AsDouble(factor.ptr());
-    if (x == -1.0 && PyErr_Occurred() != nullptr) throw py::error_already_set();
-    if (!std::isfinite(x)) throw py::value_error("CostStretch factor must be finite (got " + std::string(py::str(factor)) + ")");
-    fraction = fraction_type(py::str(factor));
   } else if (PyIndex_Check(factor.ptr())) {
-    const auto n = py::reinterpret_steal<py::object>(PyNumber_Index(factor.ptr()));
-    if (!n) throw py::error_already_set();
-    fraction = fraction_type(n);
+    fraction = fraction_type(python_int(factor, "CostStretch factor"));
   } else {
     throw type_error();
   }
@@ -142,9 +139,7 @@ void register_routing(py::module_& m) {
                       "over all roster heads).")
       .def(py::init([](const py::object& factor) { return cost_stretch_of(factor); }), py::arg("factor"),
            "CostStretch(factor): in this order, a bool (or numpy.bool_) raises TypeError; a fractions.Fraction\n"
-           "is taken as it is; a Python float or any NumPy floating value is Fraction(str(f)), the shortest\n"
-           "decimal its own type prints (1.2, np.float64(1.2) and np.float32(1.2) are all 6/5), and a NaN or\n"
-           "an infinity raises ValueError; an integer, NumPy integer or any __index__ object is n/1 exactly;\n"
+           "is taken as it is; an integer, NumPy integer or any __index__ object is n/1 exactly;\n"
            "anything else raises TypeError. Then a reduced numerator outside [-2^63, 2^63) or denominator\n"
            "outside [1, 2^63) raises ValueError. A factor below 1 is valid here and refused where the\n"
            "ceiling is used.")
@@ -167,8 +162,9 @@ void register_routing(py::module_& m) {
                       "The tunnel count of T1 (DistributedTE) and T2, per head: per_head in [1, 10000] (checked when a\n"
                       "policy or an evaluator uses it). up_to=True (T2 only; T1 rejects it): one common count k in\n"
                       "1..per_head for every head: the smallest common count whose program carries the live heads'\n"
-                      "design shares; if none does, the largest live-share score, then the smallest count. It does not\n"
-                      "promise whole-demand lossless delivery.")
+                      "design shares; if none does, the largest live-share score, then the smallest count. With a\n"
+                      "CentralizedTE last_resort, counts with the best score first rank by fewest marked planned units.\n"
+                      "This does not promise whole-demand lossless delivery.")
       .def(py::init([](const py::object& count, StrictBool up_to) {
              return TunnelCount {integer_value(count, std::numeric_limits<std::int64_t>::min(),
                                             std::numeric_limits<std::int64_t>::max(), "TunnelCount per_head"),
@@ -180,7 +176,8 @@ void register_routing(py::module_& m) {
            "used) and a bool")
       .def_property_readonly("per_head", int_reader(&TunnelCount::per_head), "the tunnels per head (the largest count for up_to)")
       .def_readonly("up_to", &TunnelCount::up_to, "True: the smallest count up to per_head whose program carries the live heads' design shares (else the\n"
-                    "best live-share score, then the smallest); T2 only")
+                    "best live-share score, then the smallest). With a CentralizedTE last_resort, counts with the best\n"
+                    "score first rank by fewest marked planned units. T2 only.")
       .def("__eq__", [](const TunnelCount& a, const py::object& b) { return py::isinstance<TunnelCount>(b) && a == b.cast<TunnelCount>(); })
       .def("__hash__", [](const TunnelCount& a) {
         return hash_int(objects_tuple({str_object("TunnelCount"), int_object(a.per_head), py::bool_(a.up_to)}));
@@ -265,7 +262,7 @@ void register_routing(py::module_& m) {
       "all roster heads). Traffic enters equally at the heads and splits equally over each head's up\n"
       "tunnels; a head with no tunnel up loses its share. Holds never police traffic.")
       .def(py::init([](const TunnelCount& tunnels, const py::object& cost_ceiling, const py::object& min_unreserved,
-                       RouteTieBreak tie_break, StrictBool parallel_edges) {
+                       RouteTieBreak tie_break, StrictBool parallel_edges, const py::object& last_resort) {
              DistributedTE ca;
              ca.tunnel_count = tunnels;
              ca.tie_break = tie_break;
@@ -273,19 +270,23 @@ void register_routing(py::module_& m) {
              ca.cost_ceiling = cost_ceiling_of(cost_ceiling);
              ca.min_unreserved_bandwidth = integer_value(min_unreserved, std::numeric_limits<Amount>::min(),
                                                           std::numeric_limits<Amount>::max(), "min_unreserved_bandwidth");
+             ca.last_resort = last_resort_of(last_resort);
              return ca;
            }),
            py::arg("tunnel_count"), py::kw_only(), py::arg("cost_ceiling") = py::none(),
            py::arg("min_unreserved_bandwidth") = 0,
            py::arg_v("tie_break", RouteTieBreak::FewerHops, "RouteTieBreak.FEWER_HOPS"),
-           py::arg("parallel_edges") = StrictBool {true},
+           py::arg("parallel_edges") = StrictBool {true}, py::arg("last_resort") = py::none(),
            "DistributedTE(tunnel_count, *, cost_ceiling=None, min_unreserved_bandwidth=0, tie_break=FEWER_HOPS,\n"
-           "parallel_edges=True): the fields are checked when a policy is built with them (the count in\n"
+           "parallel_edges=True, last_resort=None): the fields are checked when a policy is built with them (the count in\n"
            "[1, 10000] and exact, the ceiling, min_unreserved_bandwidth in [0, 2^62) units). tie_break and\n"
            "parallel_edges are the CSPF choice, scored on unreserved bandwidth. Here, a\n"
            "min_unreserved_bandwidth outside 64 bits raises ValueError; one of the wrong type, a tunnel_count\n"
            "that is not a TunnelCount, a ceiling of the wrong class, a parallel_edges that is not a bool and an\n"
-           "unknown keyword raise TypeError.")
+           "unknown keyword raise TypeError. last_resort is an edge-only Eligibility of the policy's graph;\n"
+           "the excluded edges there are ranked last, not removed.")
+      .def_property_readonly("last_resort", [](const DistributedTE& ca) { return optional_shared(ca.last_resort); },
+                             "the edge-only Eligibility that marks last-resort edges, or None")
       .def_property_readonly(
           "tunnel_count", [](const DistributedTE& ca) { return typed_object(ca.tunnel_count); },
           "the tunnel count per head (a TunnelCount)")
@@ -310,7 +311,8 @@ void register_routing(py::module_& m) {
         return "DistributedTE(TunnelCount(" + std::to_string(ca.tunnel_count.per_head) + (ca.tunnel_count.up_to ? ", up_to=True)" : ")") +
                ", cost_ceiling=" + ceiling + ", min_unreserved_bandwidth=" + std::to_string(ca.min_unreserved_bandwidth) +
                ", tie_break=" + std::string(tie_break_repr(ca.tie_break)) +
-               ", parallel_edges=" + (ca.parallel_edges ? "True" : "False") + ")";
+               ", parallel_edges=" + (ca.parallel_edges ? "True" : "False") +
+               (ca.last_resort ? ", last_resort=..." : "") + ")";
       });
 
   py::class_<CentralizedTE>(m, "CentralizedTE",
@@ -339,10 +341,13 @@ void register_routing(py::module_& m) {
                      "routes, then with prefer_headroom=True the routes that leave the most spare capacity, then one\n"
                      "fixed unit-by-unit tie. TunnelCount(L, up_to=True): the smallest common count k <= L whose\n"
                      "program carries the live heads' design shares (else the largest live-share score, then the\n"
-                     "smallest count); no promise of whole-demand lossless delivery. Traffic splits equally over the\n"
-                     "heads and over each head's tunnels; planned bandwidth is never held.")
+                     "smallest count). With last_resort, counts with the best score first rank by fewest marked\n"
+                     "planned units. If the policy without marks admits more (LOSSLESS) or delivers more (LOSSY),\n"
+                     "its ordinary layout and count are used. There is no promise of whole-demand lossless\n"
+                     "delivery. Traffic splits equally over the heads and over each head's tunnels; planned\n"
+                     "bandwidth is never held.")
       .def(py::init([](SourceAllocation source_allocation, const py::object& source_weights, const py::object& support, const py::object& tunnels,
-                       StrictBool prefer_headroom) {
+                       StrictBool prefer_headroom, const py::object& last_resort) {
              CentralizedTE gl(source_allocation);
              gl.source_weights = weights_of(source_weights, "source_weights");
              gl.prefer_headroom = prefer_headroom;
@@ -354,11 +359,13 @@ void register_routing(py::module_& m) {
                if (!py::isinstance<TunnelCount>(tunnels)) throw py::type_error("CentralizedTE tunnel_count must be a TunnelCount or None");
                gl.tunnel_count = tunnels.cast<TunnelCount>();
              }
+             gl.last_resort = last_resort_of(last_resort);
              return gl;
            }),
            py::kw_only(), py::arg("source_allocation"), py::arg("source_weights") = py::none(), py::arg("support") = py::none(),
            py::arg("tunnel_count") = py::none(), py::arg("prefer_headroom") = StrictBool {false},
-           "CentralizedTE(*, source_allocation, source_weights=None, support=None, tunnel_count=None, prefer_headroom=False):\n"
+           py::arg("last_resort") = py::none(),
+           "CentralizedTE(*, source_allocation, source_weights=None, support=None, tunnel_count=None, prefer_headroom=False, last_resort=None):\n"
            "source_allocation is required (EQUAL, OPTIMIZED or WEIGHTED; None or a missing argument raises TypeError).\n"
            "WEIGHTED requires source_weights and no tunnel_count: one integer per graph node in [0, 2^62),\n"
            "copied once and exposed as an immutable tuple. Other source allocations refuse source_weights.\n"
@@ -366,7 +373,10 @@ void register_routing(py::module_& m) {
            "belongs to another graph`) or None for every eligible edge; tunnel_count a TunnelCount (T2;\n"
            "the count in [1, 10000] is checked when a policy is built with it) or None; prefer_headroom (T2\n"
            "only; True without tunnel_count raises `prefer_headroom requires tunnel_count` when a policy is\n"
-           "built with it): the headroom penalty as T2's objective after route cost")
+           "built with it): the headroom penalty as T2's objective after route cost. last_resort is an edge-only\n"
+           "Eligibility of the policy's graph; minimize use of its excluded edges before ordinary route cost.")
+      .def_property_readonly("last_resort", [](const CentralizedTE& gl) { return optional_shared(gl.last_resort); },
+                             "the edge-only Eligibility that marks last-resort edges, or None")
       .def_property_readonly("source_allocation", field_object(&CentralizedTE::source_allocation), "the SourceAllocation: EQUAL, OPTIMIZED or WEIGHTED")
       .def_property_readonly("source_weights", [](const CentralizedTE& gl) -> py::object {
         if (!gl.source_weights) return py::none();
@@ -394,6 +404,7 @@ void register_routing(py::module_& m) {
           add("tunnel_count=TunnelCount(" + std::to_string(gl.tunnel_count->per_head) + (gl.tunnel_count->up_to ? ", up_to=True)" : ")"));
         }
         if (gl.prefer_headroom) add("prefer_headroom=True");
+        if (gl.last_resort) add("last_resort=...");
         return "CentralizedTE(" + out + ")";
       });
 

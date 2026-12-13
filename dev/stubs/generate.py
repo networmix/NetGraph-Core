@@ -55,6 +55,7 @@ IMPORTS = """from __future__ import annotations
 
 import collections.abc
 import fractions
+import pathlib
 import typing
 
 import numpy
@@ -62,13 +63,11 @@ import numpy.typing
 """
 MARKER_PARAM = "_no_public_constructor"
 # Where the module accepts any object, typing.Any is the exact domain: the comparison operand
-# (pybind11 names it "other" on enums, "arg0" on the value classes, which define __eq__ only)
-# and copy.deepcopy's memo.
+# (pybind11 names it "other" on enums, "arg0" on the value classes, which define __eq__ only).
 ANY_ALLOWED = {
     ("__eq__", "other"),
     ("__eq__", "arg0"),
     ("__ne__", "other"),
-    ("__deepcopy__", "memo"),
 }
 
 
@@ -528,6 +527,14 @@ def build_stub(raw: str, pkg) -> str:
             classes[name] = node
         decls.append(node)
     decls = apply_overrides(decls, "", raw_lines, overrides, used)
+    if "import_files" in exported:
+        origin = ast.parse("def import_files() -> tuple[pathlib.Path, ...]: ...").body[
+            0
+        ]
+        assert isinstance(origin, ast.FunctionDef)
+        origin.body.insert(0, ast.Expr(ast.Constant(inspect.getdoc(pkg.import_files))))
+        decls.append(origin)
+        seen.add("import_files")
     missing = [n for n in exported if n != "__version__" and n not in seen]
     if missing:
         raise Failure(f"exported by netgraph_core, not generated: {missing}")

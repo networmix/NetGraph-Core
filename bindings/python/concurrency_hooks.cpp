@@ -163,7 +163,7 @@ void register_concurrency_hooks(py::module_& m) {
       s->ledger = ledger;
       s->cache = cache;
       s->probe = probe;
-      if (ledger) s->policy = std::make_unique<FlowPolicy>(*ledger, std::vector<NodeId>{0}, std::vector<NodeId>{1}, FlowPolicyConfig{});
+      if (ledger) s->policy = std::make_unique<FlowPolicy>(*ledger, std::vector<NodeId>{0}, std::vector<NodeId>{1}, FlowPolicyConfig{ShortestPaths {}});
       return s;
     });
     ShutdownWaiter* empty = nullptr;

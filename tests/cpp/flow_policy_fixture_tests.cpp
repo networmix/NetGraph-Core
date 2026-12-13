@@ -613,7 +613,7 @@ FlowPolicyConfig config_of(const Graph& g, const J& c) {
   } else if (kind != "CostOnly") {
     throw UnknownName("the data names an unknown routing (" + kind + ")");
   }
-  FlowPolicyConfig out {.routing = std::move(routing)};
+  FlowPolicyConfig out {std::move(routing)};
   auto* sp = std::get_if<ShortestPaths>(&out.routing);
   if (!c.at("placement").is_null()) {
     const auto allocation = named<RouteAllocation>("placement", c.at("placement").s,

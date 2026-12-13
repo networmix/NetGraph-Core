@@ -19,12 +19,9 @@
 namespace netgraph::core::test {
 
 inline FlowPolicyConfig on_support(std::shared_ptr<const PredecessorDAG> dag, Admission admission = Admission::Lossless) {
-  FlowPolicyConfig cfg;
   CentralizedTE controller(SourceAllocation::Optimized);
   controller.support = std::move(dag);
-  cfg.routing = std::move(controller);
-  cfg.admission = admission;
-  return cfg;
+  return FlowPolicyConfig {std::move(controller), admission};
 }
 
 inline FlowPolicyConfig split_route(const FlowLedger& fg, NodeId src, NodeId dst, std::shared_ptr<const PredecessorDAG> dag,
@@ -39,10 +36,8 @@ inline FlowPolicyConfig split_route(const FlowLedger& fg, NodeId src, NodeId dst
     if (weights == WeightBasis::ResidualSnapshot) options.residual = fg.residual();
   }
   const RouteDefinition routes[1] = {RouteDefinition {src, std::move(dag), 1}};
-  FlowPolicyConfig cfg;
-  cfg.routing = Pinned {ForwardingProgram::from_routes(*fg.graph(), s, d, routes, options), nullptr};
-  cfg.admission = admission;
-  return cfg;
+  return FlowPolicyConfig {Pinned {ForwardingProgram::from_routes(*fg.graph(), s, d, routes, options), nullptr},
+                           admission};
 }
 
 class RoutePolicy {

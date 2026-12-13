@@ -16,6 +16,7 @@
 #include <map>
 #include <limits>
 #include <memory>
+#include <numeric>
 #include <optional>
 #include <random>
 #include <set>
@@ -614,7 +615,7 @@ TEST(JointForwarding, LinkSumsBeyond64Bits) {
 std::shared_ptr<const ForwardingProgram> pooled_program(const std::shared_ptr<const Graph>& g, const std::vector<NodeId>& sources,
                                                         NodeId dst, RouteAllocation allocation = RouteAllocation::Equal) {
   FlowLedger ledger(g);
-  FlowPolicy p(ledger, sources, std::vector<NodeId> {dst}, FlowPolicyConfig {.routing = shortest_paths(allocation), .admission = Admission::Lossy});
+  FlowPolicy p(ledger, sources, std::vector<NodeId> {dst}, FlowPolicyConfig {shortest_paths(allocation), Admission::Lossy});
   (void)p.replace(0);
   return p.program();
 }
@@ -766,7 +767,7 @@ struct SweepResult {
   std::vector<Amounts> pooled_delivered;  // per pooled demand, head
 };
 
-SweepResult sweep(const std::vector<SweepPooled>& pooled, const std::vector<SweepTunnel>& tunnels, const Amounts& cap) {
+SweepResult sweep(const Graph& graph, const std::vector<SweepPooled>& pooled, const std::vector<SweepTunnel>& tunnels, const Amounts& cap) {
   SweepResult r;
   r.pooled_carried.resize(pooled.size());
   r.pooled_arrival.resize(pooled.size());
@@ -799,18 +800,28 @@ SweepResult sweep(const std::vector<SweepPooled>& pooled, const std::vector<Swee
         if (plan.is_destination[pos] != 0) continue;
         const auto b = static_cast<std::size_t>(plan.outgoing_begin[pos]);
         const auto e = static_cast<std::size_t>(plan.outgoing_end[pos]);
+        std::vector<std::size_t> order(e - b);
+        std::iota(order.begin(), order.end(), b);
+        auto key = [&](std::size_t m) {
+          const auto id = static_cast<std::size_t>(plan.forwarding_edges[m]);
+          return std::pair(graph.edge_destinations()[id], graph.input_positions()[id]);
+        };
+        std::sort(order.begin(), order.end(), [&](std::size_t a, std::size_t z) { return key(a) < key(z); });
         Amount total = 0;
         for (Amount x : in[pos]) total += x;
         Amounts part;
         if (plan.allocation == RouteAllocation::Weighted) {
-          part = ref::highest_averages(total, Amounts(plan.weights.begin() + static_cast<std::ptrdiff_t>(b), plan.weights.begin() + static_cast<std::ptrdiff_t>(e)));
+          Amounts weights;
+          for (auto m : order) weights.push_back(plan.weights[m]);
+          part = ref::highest_averages(total, weights);
         } else {
           part = ref::round_robin(total, e - b);
         }
         if (part.empty()) part.assign(e - b, 0);
         Amounts remaining = in[pos];
-        for (std::size_t m = b; m < e; ++m) {
-          auto row = ref::highest_averages(part[m - b], remaining);
+        for (std::size_t i = 0; i < order.size(); ++i) {
+          const auto m = order[i];
+          auto row = ref::highest_averages(part[i], remaining);
           if (row.empty()) row.assign(k, 0);
           for (std::size_t h = 0; h < k; ++h) {
             remaining[h] -= row[h];
@@ -995,7 +1006,7 @@ TEST(JointForwarding, PooledAndTunnelDemandsMatchASweep) {
 #if NETGRAPH_CORE_PRIVATE_HOOKS
     if (detail::thread_lossy_counters().groups != 0) continue;
 #endif
-    const auto want = sweep(sp, st, cap);
+    const auto want = sweep(*g, sp, st, cap);
     ASSERT_TRUE(want.settled) << "trial " << trial;
     const std::string where = "trial " + std::to_string(trial);
     std::size_t qi = 0;

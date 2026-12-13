@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <limits>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "netgraph/core/detail/endpoints.hpp"
@@ -32,6 +33,27 @@ inline bool is_bool(const py::handle& obj) {
   return PyBool_Check(obj.ptr()) || reinterpret_cast<PyObject*>(Py_TYPE(obj.ptr())) == numpy_bool_type();
 }
 
+// NumPy's conversion to a plain array discards a MaskedArray's mask.
+inline void reject_missing(const py::array& array, std::string_view name) {
+  PYBIND11_CONSTINIT static py::gil_safe_call_once_and_store<py::object> masked_array;
+  const auto& type = masked_array.call_once_and_store_result([] {
+    return py::module_::import("numpy.ma").attr("MaskedArray");
+  }).get_stored();
+  if (!has_type(array.ptr(), type)) return;
+
+  const py::object mask = array.attr("mask");
+  // An unmasked array can have the scalar nomask instead of a mask array.
+  if (!py::isinstance<py::array>(mask)) return;
+  const auto entries = mask.attr("ravel")().cast<py::array_t<bool>>();
+  const auto flat = entries.unchecked<1>();
+  for (py::ssize_t i = 0; i < flat.shape(0); ++i) {
+    if (!flat(i)) continue;
+    std::string where(name);
+    if (array.ndim() > 0) where += "[" + std::to_string(i) + "]";
+    throw py::type_error(where + " is missing");
+  }
+}
+
 // A wrong-type integer argument (a bool, a float, a string, None, another class): TypeError at
 // every position, the value errors of a well-typed integer being ValueError (the library's one rule
 // for the class of an input error).
@@ -45,6 +67,9 @@ inline bool is_bool(const py::handle& obj) {
 // cannot fail on it.
 inline py::object python_int(const py::handle& item, const std::string& what) {
   if (is_bool(item) || !PyIndex_Check(item.ptr())) throw_not_an_integer(item, what);
+  if (!PyLong_Check(item.ptr()) && py::isinstance<py::array>(item)) {
+    reject_missing(py::reinterpret_borrow<py::array>(item), what);
+  }
   py::object idx = py::reinterpret_steal<py::object>(PyNumber_Index(item.ptr()));
   if (!idx) throw py::error_already_set();
   return idx;
@@ -119,6 +144,7 @@ inline CheckedIntegerVector wide_integers(const py::handle& obj, const char* nam
     if (arr.ndim() != 1) {
       throw_vector_defect(std::string(name) + " must be a 1-D array (got " + std::to_string(arr.ndim()) + " dimensions)");
     }
+    reject_missing(arr, name);
     const char kind = arr.dtype().kind();
     if (kind != 'i' && kind != 'u') {
       throw_vector_defect(std::string(name) + " entries must be integers (got dtype " + std::string(py::str(arr.dtype())) + ")");

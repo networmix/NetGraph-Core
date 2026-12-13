@@ -41,6 +41,10 @@
   2^62. The per-thread scratch of the general network is rebuilt by every call before it is read.
 */
 #include "netgraph/core/detail/forwarding.hpp"
+#include "netgraph/core/detail/priority_capture.hpp"
+#include "netgraph/core/flow_policy.hpp"
+#include "netgraph/core/priority_placement.hpp"
+#include "netgraph/core/forwarding_replay.hpp"
 
 #include <algorithm>
 #include <limits>
@@ -51,10 +55,14 @@
 #include <utility>
 
 #include "netgraph/core/detail/int128.hpp"
+#include "netgraph/core/detail/endpoints.hpp"
 #include "netgraph/core/detail/sparse.hpp"
 #include "netgraph/core/detail/route_builders.hpp"
 #include "netgraph/core/detail/strong_components.hpp"
 #include "netgraph/core/detail/ledger_entry.hpp"
+
+// A single vtable and type_info for exception matching across the core and its binding.
+netgraph::core::ForwardingConvergenceError::~ForwardingConvergenceError() = default;
 
 namespace netgraph::core::detail {
 
@@ -452,6 +460,17 @@ void entry_shares(const ForwardingView& view, std::span<const Amount> heads, std
   const ProgramData& p = *view.data;
   share.assign(p.entries.size(), 0);
   source_drops_by_source.assign(heads.size(), 0);
+  if (!view.nominal_entry_supply_.empty()) {
+    // The existing dependency screen needs a positive upper bound up to the
+    // maximum physical capacity. The barrier allocator reads the wide seed
+    // itself rather than the clipped screening amount.
+    constexpr auto max_physical = static_cast<std::uint64_t>(kDomainLimit - 1);
+    for (std::size_t e = 0; e < share.size(); ++e) {
+      const auto x = view.nominal_entry_supply_[e];
+      share[e] = x.hi != 0 ? kDomainLimit - 1 : static_cast<Amount>(std::min(max_physical, x.lo));
+    }
+    return;
+  }
   for (std::size_t h = 0; h < heads.size(); ++h) {
     const Amount x = heads[h];
     if (x == 0) continue;
@@ -460,6 +479,18 @@ void entry_shares(const ForwardingView& view, std::span<const Amount> heads, std
       continue;
     }
     const auto entries = view.entries_for_source(h);
+    if (!view.fixed_entry_supply_.empty()) {
+      Amount left = x;
+      for (auto position : entries) {
+        const auto e = static_cast<std::size_t>(position);
+        const auto assigned = view.fixed_entry_supply_[e];
+        if (assigned > left) throw std::logic_error("fixed replay entry shares exceed their source injection");
+        share[e] = assigned;
+        left -= assigned;
+      }
+      source_drops_by_source[h] = left;
+      continue;
+    }
     w.resize(entries.size());
     bool positive = false;  // a weight sum may exceed 2^63: only whether one weight is positive
     for (std::size_t i = 0; i < entries.size(); ++i) {
@@ -1184,7 +1215,7 @@ void split_at(const PreparedRoute& plan, std::size_t pos, Amount amount, std::sp
   std::fill(out.begin(), out.end(), 0);
   if (amount == 0 || e == b) return;
   if (plan.allocation == RouteAllocation::Weighted) {
-    highest_averages(amount, std::span<const Amount>(plan.weights.data() + b, e - b), out);
+    highest_averages(amount, plan.split_weights(b, e - b), out);
   } else {
     (void)round_robin(amount, out);
   }
@@ -1200,7 +1231,73 @@ struct LossScratch {
   std::vector<std::size_t> run;
   std::vector<Amount> w;
   std::vector<Amount> c;
+  std::vector<U128> wide_head, wide_entry;
+  std::vector<std::size_t> order;
 };
+
+void wide_averages(Amount total, std::span<const U128> weight, std::span<Amount> out,
+                   std::vector<std::size_t>& order) {
+  U128 sum {};
+  for (auto w : weight) sum = add(sum, w);
+  std::ranges::fill(out, 0);
+  if (sum == U128 {} || total == 0) return;
+  Amount remainder = total;
+  order.clear();
+  for (std::size_t i = 0; i < weight.size(); ++i) {
+    if (weight[i] == U128 {}) continue;
+    out[i] = static_cast<Amount>(div_wide(mul_wide(weight[i], static_cast<std::uint64_t>(total)), sum).lo);
+    remainder -= out[i];
+    order.push_back(i);
+  }
+  auto later = [&](std::size_t a, std::size_t b) {
+    const auto lhs = mul_wide(weight[a], static_cast<std::uint64_t>(out[b] + 1));
+    const auto rhs = mul_wide(weight[b], static_cast<std::uint64_t>(out[a] + 1));
+    return lhs < rhs || (lhs == rhs && a > b);
+  };
+  std::make_heap(order.begin(), order.end(), later);
+  while (remainder-- > 0) {
+    std::pop_heap(order.begin(), order.end(), later);
+    ++out[order.back()];
+    std::push_heap(order.begin(), order.end(), later);
+  }
+}
+
+void wide_nominal_loss(const ForwardingNetwork& net, std::span<const std::int32_t> occs, Amount capacity,
+                       std::span<const Amount> arrival, std::span<Amount> carried, LossScratch& s) {
+  // There is one nominal set, with one run per physical head on a link.
+  const auto& seeds = net.views.front()->nominal_entry_supply_;
+  s.wide_entry.clear();
+  s.wide_head.clear();
+  s.run.clear();
+  U128 total {};
+  for (std::size_t i = 0; i < occs.size(); ++i) {
+    const auto o = static_cast<std::size_t>(occs[i]);
+    const auto& item = net.entry_occurrences[static_cast<std::size_t>(net.occurrence_entry_positions[o])];
+    const auto weight = net.occurrence_route_positions[o] == 0
+        ? seeds[static_cast<std::size_t>(item.entry_position)]
+        : U128 {0, static_cast<std::uint64_t>(arrival[o])};
+    s.wide_entry.push_back(weight);
+    if (i == 0 || net.occurrence_heads[o] != net.occurrence_heads[static_cast<std::size_t>(occs[i - 1])]) {
+      s.run.push_back(i);
+      s.wide_head.emplace_back();
+    }
+    s.wide_head.back() = add(s.wide_head.back(), weight);
+    total = add(total, weight);
+  }
+  if (!(U128 {0, static_cast<std::uint64_t>(capacity)} < total)) {
+    for (std::size_t i = 0; i < occs.size(); ++i) carried[static_cast<std::size_t>(occs[i])] = static_cast<Amount>(s.wide_entry[i].lo);
+    return;
+  }
+  s.run.push_back(occs.size());
+  s.wb.resize(s.wide_head.size());
+  wide_averages(capacity, s.wide_head, s.wb, s.order);
+  for (std::size_t h = 0; h < s.wide_head.size(); ++h) {
+    const auto b = s.run[h], e = s.run[h + 1];
+    s.c.resize(e - b);
+    wide_averages(s.wb[h], std::span<const U128>(s.wide_entry).subspan(b, e - b), s.c, s.order);
+    for (auto i = b; i < e; ++i) carried[static_cast<std::size_t>(occs[i])] = s.c[i - b];
+  }
+}
 
 // Within one demand's run occs[b, e): highest averages of T over its sources' arrivals, then
 // within a source over its entries'.
@@ -1245,6 +1342,10 @@ void source_levels(const ForwardingNetwork& net, std::span<const std::int32_t> o
 // source, entry); writes their carried amounts.
 void loss_rule(const ForwardingNetwork& net, std::span<const std::int32_t> occs, Amount V, std::span<const Amount> arrival,
                std::span<Amount> carried, LossScratch& s) {
+  if (net.views.size() == 1 && !net.views.front()->nominal_entry_supply_.empty()) {
+    wide_nominal_loss(net, occs, V, arrival, carried, s);
+    return;
+  }
   Amount sum = 0;
   for (auto o : occs) sum = saturating_add(sum, arrival[static_cast<std::size_t>(o)]);
   if (sum <= V) {
@@ -1708,7 +1809,9 @@ void LossyForwardingEvaluator::split(std::int32_t ev) {
   outgoing_shares_.resize(e - b);
   if (!it.pooled) {
     split_at(plan, pos, inflow_[static_cast<std::size_t>(pos_global)], outgoing_shares_);
-    for (std::size_t m = b; m < e; ++m) reach(it.first_occurrence + static_cast<std::int32_t>(m), outgoing_shares_[m - b]);
+    for (std::size_t slot = b; slot < e; ++slot) {
+      reach(it.first_occurrence + static_cast<std::int32_t>(plan.split_member(slot)), outgoing_shares_[slot - b]);
+    }
     return;
   }
   const auto [s0, s1] = slots(it, pos);
@@ -1718,9 +1821,9 @@ void LossyForwardingEvaluator::split(std::int32_t ev) {
   for (Amount x : remaining_) total += x;
   split_at(plan, pos, total, outgoing_shares_);
   row_.resize(k);
-  for (std::size_t m = b; m < e; ++m) {
-    highest_averages(outgoing_shares_[m - b], remaining_, row_);
-    const auto first = member_occurrence(it, m);
+  for (std::size_t slot = b; slot < e; ++slot) {
+    highest_averages(outgoing_shares_[slot - b], remaining_, row_);
+    const auto first = member_occurrence(it, plan.split_member(slot));
     for (std::size_t i = 0; i < k; ++i) {
       remaining_[i] -= row_[i];
       reach(first + static_cast<std::int32_t>(i), row_[i]);
@@ -1827,14 +1930,14 @@ void LossyForwardingEvaluator::iterate(std::int32_t scc) {
     }
     if (round >= 2 && next == before) {
       iterating_ = false;
-      throw std::invalid_argument("lossy forwarding iteration entered a period-2 cycle");
+      throw ForwardingConvergenceError("lossy forwarding iteration entered a period-2 cycle");
     }
     before.swap(x);
     x.swap(next);
   }
   if (!solved) {
     iterating_ = false;
-    throw std::invalid_argument("lossy forwarding iteration did not reach a fixed point within the round limit");
+    throw ForwardingConvergenceError("lossy forwarding iteration did not reach a fixed point within the round limit");
   }
 #if NETGRAPH_CORE_PRIVATE_HOOKS
   if (thread_lossy_counters().shift) {
@@ -1924,9 +2027,10 @@ void LossyForwardingEvaluator::verify() const {
         const auto e = static_cast<std::size_t>(plan.outgoing_end[pos]);
         part.resize(e - b);
         split_at(plan, pos, amount, part);
-        for (std::size_t m = b; m < e; ++m) {
+        for (std::size_t slot = b; slot < e; ++slot) {
+          const auto m = plan.split_member(slot);
           const auto o = static_cast<std::size_t>(it.first_occurrence) + m;
-          check_occ(o, part[m - b]);
+          check_occ(o, part[slot - b]);
           dropped += arrival_[o] - carried_[o];
           in[base + static_cast<std::size_t>(plan.edge_destination_positions[m])] += carried_[o];
         }
@@ -1963,8 +2067,9 @@ void LossyForwardingEvaluator::verify() const {
       part.resize(e - b);
       split_at(plan, pos, total, part);
       row.resize(remaining.size());
-      for (std::size_t m = b; m < e; ++m) {
-        highest_averages(part[m - b], remaining, row);
+      for (std::size_t slot = b; slot < e; ++slot) {
+        const auto m = plan.split_member(slot);
+        highest_averages(part[slot - b], remaining, row);
         const auto first = static_cast<std::size_t>(member_occurrence(it, m));
         const auto q = static_cast<std::size_t>(plan.edge_destination_positions[m]);
         for (std::size_t k = 0; k < row.size(); ++k) {
@@ -2295,4 +2400,436 @@ std::vector<ProgramFlow> lossy(std::span<const ForwardingDemand> demands, const 
   return joint_lossy(views, injections, free);
 }
 
+namespace {
+
+struct ReplayView {
+  ForwardingView view;
+  std::vector<NodeId> sources;               // physical, including those outside the installed roster
+  std::vector<Amount> offered;              // aligned with sources
+  std::vector<Amount> injections;           // aligned with the forwarding view's heads
+  std::vector<std::size_t> source_of_entry;  // physical source position, or sources.size()
+};
+
+std::size_t source_position(std::span<const NodeId> sources, NodeId node) {
+  const auto it = std::lower_bound(sources.begin(), sources.end(), node);
+  return it != sources.end() && *it == node ? static_cast<std::size_t>(it - sources.begin()) : sources.size();
+}
+
+ReplayView make_replay_view(const Graph& graph, const ForwardingReplay& replay, const Eligibility* down,
+                            std::span<const NodeId> local_repair, std::span<const NodeId> switchover) {
+  if (!replay.program) throw std::invalid_argument("replay requires a program");
+  if (replay.program->graph_uid() != graph.uid()) throw std::invalid_argument("program belongs to another graph");
+  ReplayView r;
+  auto& v = r.view;
+  v.program = replay.program;
+  v.data = &ProgramAccess::data(*replay.program);
+  v.black_holes = has_black_holes(down) ? down : nullptr;
+  const auto& p = *v.data;
+  const bool pool = !replay.synthetic_ingress.empty();
+  std::vector<EdgeId> ingress = replay.synthetic_ingress;
+  const auto tails = graph.edge_sources();
+  const auto targets = graph.edge_destinations();
+  if (pool) {
+    if (p.sources.size() != 1 || !p.split_contexts.empty()) {
+      throw std::invalid_argument("synthetic_ingress requires a tunnel program with one synthetic head");
+    }
+    for (EdgeId e : ingress) {
+      if (e < 0 || e >= graph.num_edges()) throw std::invalid_argument("synthetic_ingress edge is out of range");
+      const auto i = static_cast<std::size_t>(e);
+      if (tails[i] != p.sources.front() || targets[i] == p.sources.front() ||
+          std::binary_search(p.destinations.begin(), p.destinations.end(), targets[i])) {
+        throw std::invalid_argument("synthetic_ingress must lead from the program head to a physical source");
+      }
+      r.sources.push_back(targets[i]);
+    }
+    std::sort(ingress.begin(), ingress.end());
+    std::sort(r.sources.begin(), r.sources.end());
+    if (std::adjacent_find(r.sources.begin(), r.sources.end()) != r.sources.end()) {
+      throw std::invalid_argument("synthetic_ingress must have distinct physical sources");
+    }
+  } else {
+    r.sources.assign(p.sources.begin(), p.sources.end());
+  }
+  r.offered.assign(r.sources.size(), -1);
+  Amount total = 0;
+  for (const auto& [source, amount] : replay.injections) {
+    const auto h = source_position(r.sources, source);
+    if (h == r.sources.size()) throw std::invalid_argument("injection source is not a physical source of the program");
+    if (r.offered[h] != -1) throw std::invalid_argument("duplicate injection source");
+    if (amount < 0 || amount >= kDomainLimit) throw std::invalid_argument("injection amount must be in [0, 2^62)");
+    if (amount >= kDomainLimit - total) throw std::invalid_argument("injection total must be below 2^62");
+    total += amount;
+    r.offered[h] = amount;
+  }
+  for (auto& x : r.offered) if (x == -1) x = 0;
+
+  const auto heads = pool ? std::span<const NodeId>(r.sources) : p.reachable_sources;
+  v.pooled = p.pools_source_inflows;
+  // The evaluator uses these view slots through entries_for_source(), not source(): a tunnel pool
+  // has multiple physical groups of one program head. The physical NodeIds are in ReplayView.
+  v.source_indices_.resize(heads.size(), 0);
+  v.blackholed_sources_.resize(heads.size(), 0);
+  r.injections.reserve(heads.size());
+  for (std::size_t h = 0; h < heads.size(); ++h) {
+    const NodeId head = heads[h];
+    if (!pool) v.source_indices_[h] = static_cast<std::int32_t>(h);
+    v.blackholed_sources_[h] = down != nullptr && !down->allows_node(head) ? 1 : 0;
+    r.injections.push_back(r.offered[source_position(r.sources, head)]);
+  }
+  const auto is_down = [down](EdgeId e) { return down != nullptr && !down->allows_edge(e); };
+  v.status_.resize(p.entries.size(), TunnelStatus::Up);
+  r.source_of_entry.resize(p.entries.size(), r.sources.size());
+  std::vector<std::vector<std::int32_t>> entries(heads.size());
+  for (std::size_t e = 0; e < p.entries.size(); ++e) {
+    const auto& entry = p.entries[e];
+    NodeId head = entry.head;
+    if (entry.tunnel_position >= 0) {
+      const auto& tunnel = p.tunnels[static_cast<std::size_t>(entry.tunnel_position)];
+      v.status_[e] = tunnel.status;
+      if (tunnel.status != TunnelStatus::Up) continue;
+      const auto path = path_of(tunnel);
+      if (pool) {
+        if (path.empty() || !std::binary_search(ingress.begin(), ingress.end(), path.front())) {
+          throw std::invalid_argument("tunnel path does not start on a listed synthetic_ingress edge");
+        }
+        head = targets[static_cast<std::size_t>(path.front())];
+      }
+      if (std::any_of(path.begin(), path.end(), is_down)) {
+        v.status_[e] = std::binary_search(switchover.begin(), switchover.end(), head)
+                       ? TunnelStatus::Failed : TunnelStatus::Blackholed;
+      }
+    }
+    r.source_of_entry[e] = source_position(r.sources, head);
+    if (v.status_[e] != TunnelStatus::Failed) {
+      const auto h = pool ? r.source_of_entry[e] : static_cast<std::size_t>(entry.roster_index);
+      entries[h].push_back(static_cast<std::int32_t>(e));
+    }
+  }
+  v.source_entry_offsets_.reserve(heads.size() + 1);
+  v.source_entry_offsets_.push_back(0);
+  for (const auto& group : entries) {
+    v.source_entry_positions_.insert(v.source_entry_positions_.end(), group.begin(), group.end());
+    v.source_entry_offsets_.push_back(static_cast<std::int32_t>(v.source_entry_positions_.size()));
+  }
+  v.context_source_indices_.resize(p.entries.size(), -1);
+  v.prepared_routes_.reserve(p.split_contexts.size());
+  std::vector<EdgeId> withdrawn;
+  for (const auto& context : p.split_contexts) {
+    auto plan = context.prepared_route;
+    if (v.black_holes != nullptr && !local_repair.empty()) {
+      withdrawn.clear();
+      const auto members = std::span<const EdgeId>(plan->forwarding_edges);
+      for (std::size_t n = 0; n < plan->topological_order.size(); ++n) {
+        if (!std::binary_search(local_repair.begin(), local_repair.end(), plan->topological_order[n])) continue;
+        const auto first = static_cast<std::size_t>(plan->outgoing_begin[n]);
+        const auto last = static_cast<std::size_t>(plan->outgoing_end[n]);
+        const auto group = members.subspan(first, last - first);
+        if (std::all_of(group.begin(), group.end(), is_down)) continue;
+        for (EdgeId e : group) if (is_down(e)) withdrawn.push_back(e);
+      }
+      if (!withdrawn.empty()) {
+        std::sort(withdrawn.begin(), withdrawn.end());
+        plan = std::make_shared<const PreparedRoute>(withdraw_prepared_members(graph, *plan, withdrawn));
+      }
+    }
+    v.prepared_routes_.push_back(std::move(plan));
+    for (std::size_t i = 0; i < context.source_entry_positions.size(); ++i) {
+      const auto e = static_cast<std::size_t>(context.source_entry_positions[i]);
+      v.context_source_indices_[e] = static_cast<std::int32_t>(i);
+    }
+  }
+  return r;
+}
+
+Counter128 replay_count(Amount x) noexcept { return {0, static_cast<std::uint64_t>(x)}; }
+
+void merge_edge_amounts(std::vector<std::pair<EdgeId, Amount>>& pairs) {
+  sort_pairs(pairs);
+  std::size_t size = 0;
+  for (const auto& [edge, amount] : pairs) {
+    if (size != 0 && pairs[size - 1].first == edge) pairs[size - 1].second += amount;
+    else pairs[size++] = {edge, amount};
+  }
+  pairs.resize(size);
+}
+
+ForwardingDelivery delivery_result(const ReplayView& replay, const ProgramFlow& flow) {
+  ForwardingDelivery out;
+  out.delivered = flow.delivered;
+  out.by_source.resize(replay.sources.size());
+  for (std::size_t h = 0; h < replay.sources.size(); ++h) {
+    auto& row = out.by_source[h];
+    row.source = replay.sources[h];
+    row.admitted = replay_count(replay.offered[h]);
+    row.offered = row.admitted;
+  }
+  const auto& p = *replay.view.data;
+  out.by_tunnel.reserve(p.tunnels.size());
+  for (std::size_t e = 0; e < flow.entries.size(); ++e) {
+    const auto& entry = p.entries[e];
+    const auto& f = flow.entries[e];
+    const auto h = replay.source_of_entry[e];
+    Amount dropped = 0;
+    for (const auto& [edge, amount] : f.edge_drops) dropped += amount;
+    if (h != replay.sources.size()) {
+      out.by_source[h].delivered += f.delivered;
+      out.by_source[h].total_edge_drops.add(dropped);
+    }
+    if (entry.tunnel_position >= 0) {
+      const auto& t = p.tunnels[static_cast<std::size_t>(entry.tunnel_position)];
+      out.by_tunnel.push_back({t.entry_id, t.head, replay.view.status(e), replay_count(f.assigned), f.delivered,
+                               replay_count(dropped)});
+    }
+    out.edge_flows.insert(out.edge_flows.end(), f.edge_flows.begin(), f.edge_flows.end());
+    out.edge_drops.insert(out.edge_drops.end(), f.edge_drops.begin(), f.edge_drops.end());
+  }
+  for (std::size_t h = 0; h < replay.sources.size(); ++h) {
+    auto& row = out.by_source[h];
+    const Amount lost = replay.offered[h] - row.delivered - static_cast<Amount>(row.total_edge_drops.lo);
+    row.source_drops = replay_count(lost);
+    out.source_drops += lost;
+  }
+  merge_edge_amounts(out.edge_flows);
+  merge_edge_amounts(out.edge_drops);
+  return out;
+}
+
+struct MeshPiece {
+  Tunnel tunnel;
+  NodeId source;
+  Amount offer;
+};
+
+struct MeshReplay {
+  std::vector<std::vector<MeshPiece>> pieces;
+  std::vector<std::vector<Amount>> offers;
+};
+
+// Redistribute each saved set's original physical-source entitlements. In
+// particular, the quantities attributed to a slot before failure are not
+// that slot's weights after failure.
+MeshReplay distribute_sets(const PriorityCapture& capture, const Eligibility* down,
+                           std::span<const NodeId> switches) {
+  MeshReplay result {std::vector<std::vector<MeshPiece>>(capture.rows.size()),
+                     std::vector<std::vector<Amount>>(capture.rows.size())};
+  for (std::size_t row = 0; row < capture.rows.size(); ++row) result.offers[row].resize(capture.rows[row].sources.size());
+  for (const auto& set : capture.sets) {
+    const auto slots = set.program->tunnels();
+    std::vector<TunnelStatus> status;
+    std::vector<std::pair<std::pair<NodeId, NodeId>, std::size_t>> order;
+    order.reserve(slots.size());
+    for (std::size_t i = 0; i < slots.size(); ++i) {
+      const auto& t = slots[i];
+      const auto source = set.slots[i].physical_source;
+      auto state = t.status;
+      if (state == TunnelStatus::Up && down && std::ranges::any_of(path_of(t), [&](EdgeId e) { return !down->allows_edge(e); })) {
+        state = std::binary_search(switches.begin(), switches.end(), source) ? TunnelStatus::Failed : TunnelStatus::Blackholed;
+      }
+      status.push_back(state);
+      order.push_back({{t.head, source}, i});
+    }
+    std::sort(order.begin(), order.end());
+    std::vector<std::vector<Amount>> assigned(slots.size());
+    for (std::size_t i = 0; i < order.size();) {
+      std::size_t end = i + 1;
+      while (end < order.size() && order[end].first == order[i].first) ++end;
+      std::vector<Amount> remaining(capture.rows.size(), 0), weights, amounts, row_share(capture.rows.size());
+      std::vector<std::size_t> live;
+      Amount total = 0;
+      for (std::size_t j = i; j < end; ++j) {
+        const auto s = order[j].second;
+        const auto source = set.slots[s].physical_source;
+        for (const auto& m : set.slots[s].members) {
+          if (m.amount == 0) continue;
+          const auto pos = source_position(capture.rows[m.row].sources, source);
+          if (pos == capture.rows[m.row].sources.size()) throw std::logic_error("capture: slot source is not bound to its claim");
+          remaining[m.row] += m.amount;
+          result.offers[m.row][pos] += m.amount;
+          total += m.amount;
+        }
+        if (status[s] == TunnelStatus::Up || status[s] == TunnelStatus::Blackholed) {
+          live.push_back(s);
+          weights.push_back(slots[s].weight);
+        }
+      }
+      amounts.resize(live.size());
+      if (!live.empty() && total > 0) highest_averages(total, weights, amounts);
+      for (std::size_t j = 0; j < live.size(); ++j) {
+        if (amounts[j] == 0) continue;
+        const auto s = live[j];
+        highest_averages(amounts[j], remaining, row_share);
+        assigned[s].reserve(set.slots[s].members.size());
+        Amount projected = 0;
+        for (const auto& member : set.slots[s].members) {
+          const auto x = row_share[member.row];
+          assigned[s].push_back(x);
+          remaining[member.row] -= x;
+          projected += x;
+        }
+        if (projected != amounts[j]) throw std::logic_error("capture: slot attribution does not cover its load");
+      }
+      i = end;
+    }
+    for (std::size_t s = 0; s < slots.size(); ++s) {
+      const auto& slot = set.slots[s];
+      for (std::size_t j = 0; j < slot.members.size(); ++j) {
+        const auto& member = slot.members[j];
+        Tunnel t = slots[s];
+        t.status = status[s];
+        t.entry_id = member.entry;
+        result.pieces[member.row].push_back({std::move(t), slot.physical_source, assigned[s].empty() ? 0 : assigned[s][j]});
+      }
+    }
+  }
+  return result;
+}
+
+ReplayView make_mesh_view(const Graph& graph, std::span<const NodeId> sources, std::vector<Amount> injected,
+                          std::vector<MeshPiece> pieces, const Eligibility* down, bool& through_tail) {
+  ProgramData data;
+  data.graph_uid = graph.uid();
+  std::vector<NodeId> targets;
+  for (const auto& p : pieces) if (p.offer != 0 && p.tunnel.destination) targets.push_back(*p.tunnel.destination);
+  std::sort(targets.begin(), targets.end());
+  targets.erase(std::unique(targets.begin(), targets.end()), targets.end());
+  const auto far = graph.edge_destinations();
+  ReplayView result;
+  result.sources.assign(sources.begin(), sources.end());
+  result.offered = std::move(injected);
+  result.injections = result.offered;
+  auto& v = result.view;
+  for (auto& p : pieces) {
+    auto& t = p.tunnel;
+    const auto h = source_position(sources, p.source);
+    if (h == sources.size()) {
+      // The physical head of a down synthetic slot is unknown. Its row still
+      // publishes the saved entry status, with a zero share.
+      if (p.offer != 0 || sources.empty()) throw std::logic_error("capture: mesh source is not bound");
+      p.source = sources.front();
+    }
+    const auto path = path_of(t);
+    if (targets.size() > 1 && p.offer != 0 && path.size() > 1) {
+      through_tail |= std::any_of(path.begin(), path.end() - 1, [&](EdgeId e) {
+        return std::binary_search(targets.begin(), targets.end(), far[static_cast<std::size_t>(e)]);
+      });
+    }
+    ProgramEntry entry;
+    entry.entry_id = t.entry_id;
+    entry.head = p.source;
+    entry.weight = p.offer != 0 ? 1 : 0;
+    entry.tunnel_position = static_cast<std::int32_t>(data.tunnels.size());
+    data.tunnels.push_back(std::move(t));
+    data.entries.push_back(std::move(entry));
+    v.fixed_entry_supply_.push_back(p.offer);
+    result.source_of_entry.push_back(source_position(sources, p.source));
+    v.status_.push_back(data.tunnels.back().status);
+  }
+  data.initialize_storage(sources, targets, sources);
+  v.program = ProgramAccess::make(std::move(data));
+  v.data = &ProgramAccess::data(*v.program);
+  v.black_holes = has_black_holes(down) ? down : nullptr;
+  v.source_entry_offsets_.assign(v.data->source_entry_offsets.begin(), v.data->source_entry_offsets.end());
+  v.source_entry_positions_.assign(v.data->source_entry_positions.begin(), v.data->source_entry_positions.end());
+  for (std::size_t h = 0; h < sources.size(); ++h) {
+    v.source_indices_.push_back(static_cast<std::int32_t>(h));
+    v.blackholed_sources_.push_back(down && !down->allows_node(sources[h]) ? 1 : 0);
+  }
+  return result;
+}
+
+std::vector<ForwardingDelivery> deliver_views(std::span<const ReplayView> prepared,
+    std::span<const Amount> capacities, const std::vector<std::uint8_t>& through_tail = {}) {
+  if (prepared.empty()) return {};
+  std::vector<ForwardingDemand> demands;
+  demands.reserve(prepared.size());
+  for (const auto& r : prepared) demands.push_back({&r.view, r.injections});
+  const auto flows = lossy(demands, [capacities](std::span<const EdgeId> edges, std::span<Amount> out) {
+    for (std::size_t i = 0; i < edges.size(); ++i) out[i] = capacities[static_cast<std::size_t>(edges[i])];
+  });
+  if (std::ranges::find(through_tail, std::uint8_t {1}) != through_tail.end()) {
+    std::vector<std::size_t> first(capacities.size(), prepared.size());
+    std::vector<std::uint8_t> shared(capacities.size(), 0), dropped(capacities.size(), 0), crossing(capacities.size(), 0);
+    for (std::size_t row = 0; row < flows.size(); ++row) {
+      auto add = [&](EdgeId e, bool drop) {
+        const auto id = static_cast<std::size_t>(e);
+        if (first[id] == prepared.size()) first[id] = row;
+        else if (first[id] != row) shared[id] = 1;
+        if (drop) dropped[id] = 1;
+        if (through_tail[row] != 0) crossing[id] = 1;
+      };
+      for (const auto& entry : flows[row].entries) {
+        for (const auto& [e, x] : entry.edge_flows) if (x != 0) add(e, false);
+        for (const auto& [e, x] : entry.edge_drops) if (x != 0) add(e, true);
+      }
+    }
+    for (std::size_t e = 0; e < shared.size(); ++e) {
+      if (shared[e] != 0 && dropped[e] != 0 && crossing[e] != 0) {
+        throw std::invalid_argument("contended through-tail replay is not supported");
+      }
+    }
+  }
+  std::vector<ForwardingDelivery> out;
+  out.reserve(prepared.size());
+  for (std::size_t i = 0; i < prepared.size(); ++i) out.push_back(delivery_result(prepared[i], flows[i]));
+  return out;
+}
+
+} // namespace
 } // namespace netgraph::core::detail
+
+namespace netgraph::core {
+
+std::vector<ForwardingDelivery> replay_forwarding(const Graph& graph, std::span<const ForwardingReplay> replays,
+                                                  const Eligibility* down, std::span<const NodeId> local_repair,
+                                                  std::span<const NodeId> switchover, std::span<const Amount> capacities) {
+  if (down != nullptr && down->graph_uid() != graph.uid()) throw std::invalid_argument("down belongs to another graph");
+  const auto repair = local_repair.empty() ? std::vector<NodeId> {} : detail::node_set(local_repair, graph.num_nodes(), "local_repair");
+  const auto switch_heads = switchover.empty() ? std::vector<NodeId> {} : detail::node_set(switchover, graph.num_nodes(), "switchover");
+  const auto installed = graph.edge_capacity_units();
+  if (capacities.empty()) {
+    capacities = installed;
+  } else {
+    if (capacities.size() != installed.size()) throw std::invalid_argument("capacities must have one amount per graph edge");
+    for (std::size_t i = 0; i < capacities.size(); ++i) {
+      if (capacities[i] < 0 || capacities[i] > installed[i]) {
+        throw std::invalid_argument("capacities[" + std::to_string(i) + "] is outside [0, installed capacity]");
+      }
+    }
+  }
+  if (replays.empty()) return {};
+  std::vector<detail::ReplayView> prepared;
+  prepared.reserve(replays.size());
+  for (const auto& replay : replays) prepared.push_back(detail::make_replay_view(graph, replay, down, repair, switch_heads));
+  return detail::deliver_views(prepared, capacities);
+}
+
+std::vector<ForwardingDelivery> replay_forwarding(const Graph& graph, const PriorityPlacement& placement,
+    const Eligibility* down, std::span<const NodeId> local_repair, std::span<const NodeId> switchover,
+    std::span<const Amount> capacities) {
+  if (!placement.graph_ || graph.uid() != placement.graph_->uid()) throw std::invalid_argument("priority belongs to another graph");
+  if (!placement.capture_) throw std::invalid_argument("priority was not captured");
+  // Use the ordinary replay's shared input validation, even for an empty
+  // priority. The normalized switch lists drive both replay kinds.
+  (void)replay_forwarding(graph, std::span<const ForwardingReplay> {}, down, local_repair, switchover, capacities);
+  if (capacities.empty()) capacities = graph.edge_capacity_units();
+  const auto repair = local_repair.empty() ? std::vector<NodeId> {} : detail::node_set(local_repair, graph.num_nodes(), "local_repair");
+  const auto switches = switchover.empty() ? std::vector<NodeId> {} : detail::node_set(switchover, graph.num_nodes(), "switchover");
+  const auto& capture = *placement.capture_;
+  auto rendered = detail::distribute_sets(capture, down, switches);
+  std::vector<detail::ReplayView> prepared;
+  prepared.reserve(capture.rows.size());
+  std::vector<std::uint8_t> crossing(capture.rows.size(), 0);
+  for (std::size_t i = 0; i < capture.rows.size(); ++i) {
+    const auto& row = capture.rows[i];
+    if (row.ordinary) prepared.push_back(detail::make_replay_view(graph, *row.ordinary, down, repair, switches));
+    else {
+      bool through = false;
+      prepared.push_back(detail::make_mesh_view(graph, row.sources, std::move(rendered.offers[i]),
+                                                  std::move(rendered.pieces[i]), down, through));
+      crossing[i] = through;
+    }
+  }
+  return detail::deliver_views(prepared, capacities, crossing);
+}
+
+} // namespace netgraph::core

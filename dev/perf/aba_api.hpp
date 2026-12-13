@@ -351,17 +351,14 @@ struct Ledger {
     const auto a = axes(k);
     const nc::NodeId s[1] = {src};
     const nc::NodeId t[1] = {dst};
-    nc::FlowPolicyConfig cfg;
-    cfg.admission = a.admission;
-    if (k == Kernel::Optimized) {
-      cfg.routing = centralized(nc::SourceAllocation::Optimized, dag.dag);
-    } else {
+    const auto routing = [&]() -> nc::Routing {
+      if (k == Kernel::Optimized) return centralized(nc::SourceAllocation::Optimized, dag.dag);
       nc::RouteOptions options;
       options.allocation = a.allocation;
       const nc::RouteDefinition routes[1] = {nc::RouteDefinition {src, dag.dag, 1}};
-      cfg.routing = nc::Pinned {nc::ForwardingProgram::from_routes(*fg.graph(), s, t, routes, options), nullptr};
-    }
-    nc::FlowPolicy policy(fg, s, t, std::move(cfg));
+      return nc::Pinned {nc::ForwardingProgram::from_routes(*fg.graph(), s, t, routes, options), nullptr};
+    };
+    nc::FlowPolicy policy(fg, s, t, nc::FlowPolicyConfig {routing(), a.admission});
     const auto r = policy.place(nc::to_units(amount, kResolution), completed_outputs());
     return nc::as_float(r.call_delivered, kResolution);
   }
@@ -376,7 +373,7 @@ inline double shortest_paths_capacity(const Graph& g, int src, int dst, Kernel k
 }
 
 inline nc::FlowPolicyConfig global_config() {
-  return nc::FlowPolicyConfig {.routing = centralized(nc::SourceAllocation::Optimized)};
+  return nc::FlowPolicyConfig {centralized(nc::SourceAllocation::Optimized)};
 }
 
 // Exact maximum flow: evaluate_demand() with CentralizedTE (optimized source allocation), totals only
@@ -553,10 +550,7 @@ inline std::shared_ptr<Ring> ring_fixture() {
   ring->program_ledger = std::make_unique<nc::FlowLedger>(ring->g);
   ring->list_ledger = std::make_unique<nc::FlowLedger>(ring->g);
   auto pinned = [](std::shared_ptr<const nc::ForwardingProgram> prog) {
-    nc::FlowPolicyConfig cfg;
-    cfg.routing = nc::Pinned {std::move(prog), nullptr};
-    cfg.admission = nc::Admission::Lossy;
-    return cfg;
+    return nc::FlowPolicyConfig {nc::Pinned {std::move(prog), nullptr}, nc::Admission::Lossy};
   };
   ring->program = std::make_unique<nc::FlowPolicy>(*ring->program_ledger, heads, sink, pinned(nc::ForwardingProgram::from_routes(*ring->g, heads, sink, all)));
   for (int i = 0; i < n; ++i) {
@@ -629,8 +623,8 @@ inline std::uint64_t pooled_pinned_place(const Graph& g, const std::vector<std::
     const auto& [srcs, dst] = demands[i];
     const std::vector<nc::NodeId> sv(srcs.begin(), srcs.end());
     const nc::NodeId tv[1] = {dst};
-    const nc::FlowPolicyConfig cfg {.routing = nc::Pinned {programs[i], nullptr},
-                                    .admission = lossy ? nc::Admission::Lossy : nc::Admission::Lossless};
+    const nc::FlowPolicyConfig cfg {nc::Pinned {programs[i], nullptr},
+                                    lossy ? nc::Admission::Lossy : nc::Admission::Lossless};
     policies.push_back(std::make_unique<nc::FlowPolicy>(fg, sv, tv, cfg));
     const auto r = policies.back()->place(units, completed_outputs());
     d.add_i(r.call_delivered);
@@ -732,9 +726,7 @@ inline std::uint64_t pinned_failures(const Graph& g, const Program& prog, const 
   const auto units = nc::to_units(offer, kResolution);
   for (const auto& st : states) {
     nc::FlowLedger fg(g.g);
-    nc::FlowPolicyConfig cfg;
-    cfg.routing = nc::Pinned {prog.p, stale ? st : nullptr};
-    cfg.admission = nc::Admission::Lossy;
+    nc::FlowPolicyConfig cfg {nc::Pinned {prog.p, stale ? st : nullptr}, nc::Admission::Lossy};
     nc::FlowPolicy policy(fg, prog.srcs, tv, std::move(cfg), stale ? nullptr : st.get());
     add_rows(d, policy.replace(units, std::nullopt, completed_outputs()));
   }
@@ -776,7 +768,7 @@ struct PooledSpec {
   Graph graph;
   std::vector<nc::NodeId> sources, destinations;
   std::vector<nc::Amount> baseline;
-  nc::FlowPolicyConfig config;
+  nc::FlowPolicyConfig config {nc::ShortestPaths {}};
   std::shared_ptr<const nc::PredecessorDAG> dag;
   nc::RouteOptions options;
   nc::Amount offer {0};
@@ -1076,7 +1068,7 @@ inline std::uint64_t entry_joint(const Graph& graph, Observe observe = {}) {
 
 // The equal-source-allocation CentralizedTE configuration (every roster source sends its round-robin share).
 inline nc::FlowPolicyConfig global_equal_config() {
-  return nc::FlowPolicyConfig {.routing = centralized(nc::SourceAllocation::Equal)};
+  return nc::FlowPolicyConfig {centralized(nc::SourceAllocation::Equal)};
 }
 
 // evaluate_demand() of equal-source-allocation CentralizedTE from several sources to one destination. The digest folds the
@@ -1163,7 +1155,7 @@ struct T1Fabric {
   std::vector<std::unique_ptr<nc::FlowPolicy>> policies;
   T1Fabric(const Graph& g, const std::vector<std::pair<int, int>>& pairs, int tunnels, nc::Admission admission)
       : fg(g.g) {
-    const nc::FlowPolicyConfig cfg {.routing = nc::DistributedTE {nc::TunnelCount {tunnels}}, .admission = admission};
+    const nc::FlowPolicyConfig cfg {nc::DistributedTE {nc::TunnelCount {tunnels}}, admission};
     for (auto [s, t] : pairs) {
       const nc::NodeId sv[1] = {s};
       const nc::NodeId tv[1] = {t};
@@ -1218,7 +1210,7 @@ inline nc::FlowPolicyConfig t2_config(int count, bool up_to, bool headroom) {
   auto t2 = centralized(nc::SourceAllocation::Equal);
   t2.tunnel_count = nc::TunnelCount {count, up_to};
   t2.prefer_headroom = headroom;
-  return {.routing = std::move(t2)};
+  return {std::move(t2)};
 }
 
 // The digest of a T2 call: its delivery, the chosen count, U, u, F, the route cost and the
@@ -1350,7 +1342,7 @@ struct TinyCalls {
   TinyCalls()
       : graph(std::make_shared<const nc::Graph>(2, std::vector<nc::NodeId>{0}, std::vector<nc::NodeId>{1},
             std::vector<nc::Amount>{16}, std::vector<nc::Cost>{3}, 1.0)),
-        ledger(graph), policy(ledger, std::vector<nc::NodeId>{0}, std::vector<nc::NodeId>{1}, {}) {
+        ledger(graph), policy(ledger, std::vector<nc::NodeId>{0}, std::vector<nc::NodeId>{1}, {nc::ShortestPaths {}}) {
     const auto r = policy.replace(4, std::nullopt, completed_outputs());
     if (r.delivered != 4 || !r.program || source_rows(r).size() != 1 || source_rows(r)[0].delivered != 4 ||
         ledger.residual() != std::vector<nc::Amount>{12}) throw std::runtime_error("tiny fixture preparation failed");
@@ -1396,7 +1388,7 @@ struct ParallelLedgers {
     for (int i = 0; i < 32; ++i) { heads.push_back(i); targets.push_back(352 + i); }
     for (std::size_t i = 0; i < 2; ++i) {
       ledgers[i] = std::make_unique<nc::FlowLedger>(graph);
-      policies[i] = std::make_unique<nc::FlowPolicy>(*ledgers[i], heads, targets, nc::FlowPolicyConfig{});
+      policies[i] = std::make_unique<nc::FlowPolicy>(*ledgers[i], heads, targets, nc::FlowPolicyConfig{nc::ShortestPaths{}});
       const auto r = policies[i]->replace(32, std::nullopt, completed_outputs());
       if (r.delivered != 32 || source_rows(r).size() != 32) throw std::runtime_error("parallel fixture preparation failed");
       for (const auto& row : source_rows(r)) if (row.delivered != 1) throw std::runtime_error("parallel fixture source delivery differs");

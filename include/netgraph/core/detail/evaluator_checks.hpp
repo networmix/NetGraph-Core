@@ -55,10 +55,9 @@ std::optional<TunnelRoster> check_demand_arguments(const Graph& graph, std::span
 std::optional<TunnelRoster> check_edge_failure_arguments(const Graph& graph, std::span<const NodeId> sources,
     std::span<const NodeId> destinations, const EvaluationOptions& options, std::int32_t workers, ArgumentWork search = nullptr);
 
-// The evaluators' default worker count from the environment (NGRAPH_CORE_BATCH_THREADS for
-// evaluate_pairs, NGRAPH_CORE_SENSITIVITY_THREADS for evaluate_edge_failures): an integer in [1, 4096],
-// else 1. An explicit workers >= 1 is always honoured; the environment supplies defaults only.
-std::int32_t default_workers(bool edge_failures) noexcept;
+// Parse a worker-count environment variable: an integer in [1, 4096], or 1 for nullptr
+// (unset). An invalid value raises std::invalid_argument naming the variable.
+std::int32_t parse_worker_count(const char* name, const char* value);
 
 // The evaluators inside a public call, after all argument/immutable checks above and with the
 // supplied cache's lease held: as evaluate_demand, evaluate_pairs and evaluate_edge_failures, with a

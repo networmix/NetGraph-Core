@@ -160,6 +160,8 @@ def test_native_phase_allows_heartbeat():
         + """
 import time
 assert getattr(sys, "_is_gil_enabled", lambda: True)()
+from copy import copy
+
 sys.setswitchinterval(0.000001)
 network = ngc.Graph(2, [0]*3000, [1]*3000, [1000]*3000, [1]*3000, 1.0)
 ledger = ngc.FlowLedger(network)
@@ -214,9 +216,7 @@ held = [policy(ngc.FlowLedger(network))]
 def destroy():
     held.clear()
 cases = [
-    ('uid', bare.uid, 'ledger_acquired'),
     ('graph_read', bare.graph, 'ledger_acquired'),
-    ('capacities', bare.edge_capacity_units, 'ledger_acquired'),
     ('residual', bare.residual, 'ledger_acquired'),
     ('carried', bare.carried, 'ledger_acquired'),
     ('reserved', bare.reserved, 'ledger_acquired'),
@@ -225,7 +225,7 @@ cases = [
     ('ledger_record', lambda: active_ledger.record(record_id), 'ledger_acquired'),
     ('saturated_boundary', lambda: bare.saturated_boundary_edges(0), 'ledger_acquired'),
     ('reset', bare.reset, 'ledger_acquired'),
-    ('copy', bare.copy, 'ledger_acquired'),
+    ('copy', lambda: copy(bare), 'ledger_acquired'),
     ('program_read', lambda: owner.program, 'ledger_acquired'),
     ('delivered_read', owner.delivered, 'ledger_acquired'),
     ('policy_records', owner.records, 'ledger_acquired'),
@@ -396,13 +396,21 @@ assert ledger.carried().tolist() == [5]
 
 def test_every_ledger_reader_waits_without_gil():
     run("""
+from copy import copy
+
 p.place(1, outputs=ngc.OutputOptions(program=True))
 flow_id = p.records()[0].flow_id
-readers = [ledger.uid, ledger.graph, ledger.edge_capacity_units, ledger.residual,
+def copy_ledger():
+    return copy(ledger)
+
+def reset_ledger():
+    ledger.reset()
+
+readers = [ledger.graph, ledger.residual,
            ledger.carried, ledger.reserved, ledger.unreserved, ledger.records,
            lambda: ledger.record(flow_id), lambda: ledger.saturated_boundary_edges([0]),
            p.delivered, p.records, lambda: p.record(flow_id), lambda: p.program,
-           ledger.copy, lambda: ledger.reset(), p.remove]
+           copy_ledger, reset_ledger, p.remove]
 early = []
 for index, read in enumerate(readers):
     holder, waiter = Probe(pause='ledger_acquired'), Probe()
@@ -415,7 +423,7 @@ for index, read in enumerate(readers):
         print('CHILD: reader', index, 'did not wait', flush=True)
     holder.release()
     finish(a)
-    if index in (14, 15):
+    if read in (copy_ledger, reset_ledger):
         with pytest.raises(ValueError, match='bound'):
             finish(b)
     else:
@@ -755,11 +763,13 @@ assert ledger._state()['next_flow_id'] == 0
 
 def test_bind_copy_reset_races():
     run("""
+from copy import copy
+
 del p
 holder, waiter = Probe(pause='ledger_acquired'), Probe()
 a = start(lambda: policy(ledger), holder)
 assert holder.wait('ledger_acquired')
-b = start(ledger.copy, waiter)
+b = start(lambda: copy(ledger), waiter)
 assert waiter.wait('ledger_wait')
 holder.release()
 q = finish(a)
@@ -770,7 +780,7 @@ with pytest.raises(ValueError, match='bound'):
 del q, a
 gc.collect()
 ledger.reset()
-assert ledger.copy().residual().tolist() == [10]
+assert copy(ledger).residual().tolist() == [10]
 """)
 
 

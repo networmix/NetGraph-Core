@@ -716,36 +716,65 @@ def test_pinned_in_the_new_shape():
         assert (r.offered, r.source_drops) == (2, want[2])
 
 
-def test_equal_source_increments_beyond_64_bits():
-    # Three equal sources, LOSSY increments: each source's cumulative offer is RR(X) of the
-    # cumulative total X, X // 3 plus one for the first X % 3 sources, also once X passes 2^64;
-    # the same through a ShortestPaths policy and a Pinned policy over its program. The last offer,
-    # 4, after the crossing, is no multiple of 3, so a rule that ignored X's high word would fail.
+def assert_source_offers(result, expected):
+    rows = result.by_source
+    assert all(type(row.source) is int and type(row.offered) is int for row in rows)
+    assert [row.source for row in rows] == list(range(len(expected)))
+    assert [row.offered for row in rows] == expected
+
+
+@pytest.mark.parametrize(
+    "offer, expected",
+    [(10, [4, 3, 3]), (0, [0, 0, 0]), (2, [1, 1, 0]), (3, [1, 1, 1]), (7, [7])],
+)
+def test_equal_source_turns_follow_node_order(offer, expected):
+    k = len(expected)
+    _, _, policy = fresh(
+        [(i, k, 100, 1) for i in range(k)],
+        list(reversed(range(k))),
+        k,
+        shortest_paths(admission=A.LOSSY),
+    )
+    result = policy.place(offer, outputs=ngc.OutputOptions(by_source=True))
+    assert_source_offers(result, expected)
+
+
+@pytest.mark.parametrize(
+    "offers, final_total",
+    [
+        ([1, 4] + [2**62 - 1] * 5 + [4], 23058430092136939524),
+        ([5, 1] + [2**62 - 1] * 5 + [4, 1], 23058430092136939526),
+    ],
+)
+def test_equal_source_increments_beyond_64_bits(offers, final_total):
+    # Five units give [2, 2, 1]. The sixth goes to source 2. After crossing
+    # 2^64, dropping the high word would also change whose turn comes next.
     g = ngc.Graph(4, [0, 1, 2], [3, 3, 3], [1, 1, 1], [1, 2, 3], 1.0)
     lossy = ngc.FlowPolicyConfig(routing=ngc.ShortestPaths(), admission=A.LOSSY)
-    sp = ngc.FlowPolicy(ngc.FlowLedger(g), [0, 1, 2], 3, lossy)
+    sources = [2, 0, 1]
+    sp = ngc.FlowPolicy(ngc.FlowLedger(g), sources, 3, lossy)
     program = sp.replace(
         0, outputs=ngc.OutputOptions(program=True, by_source=True)
     ).program
     pinned = ngc.FlowPolicy(
         ngc.FlowLedger(g),
-        [0, 1, 2],
+        sources,
         3,
         ngc.FlowPolicyConfig(routing=ngc.Pinned(program), admission=A.LOSSY),
     )
     total = 0
-    for offer in [1, 4] + [2**62 - 1] * 5 + [4]:
+    for offer in offers:
         total += offer
-        expected = [total // 3 + (1 if i < total % 3 else 0) for i in range(3)]
+        expected = rr(total, 3)
         for policy in (sp, pinned):
             r = policy.place(
                 offer, outputs=ngc.OutputOptions(program=True, by_source=True)
             )
-            assert r.offered == total
-            assert [row.offered for row in r.by_source] == expected
+            assert type(r.offered) is int and r.offered == total
+            assert_source_offers(r, expected)
             assert r.delivered == sum(min(x, 1) for x in expected)  # 1-unit links
             assert r.source_drops == 0
-    assert total == 23058430092136939524 > 2**64
+    assert total == final_total > 2**64
 
 
 def test_terminations():

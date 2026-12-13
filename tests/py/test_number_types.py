@@ -179,7 +179,10 @@ def test_a_resolution_of_a_number_type_is_taken(name, q):
     ids=["large-float", "negative-large-float", "large-numpy-float"],
 )
 def test_ints_beyond_64_bits_beside_floats_are_values(x):
-    with pytest.raises(ValueError, match=exact(OBJECT)) as error:
+    index = next(i for i, v in enumerate(x) if abs(v) >= 2**64)
+    with pytest.raises(
+        ValueError, match=exact(f"to_units: x[{index}]: {OBJECT}")
+    ) as error:
         ngc.to_units(x, 1.0)
     assert error.type is ValueError
 
@@ -188,7 +191,7 @@ def test_ints_beyond_64_bits_beside_floats_are_values(x):
     "x", [[True, False], (np.True_, np.False_)], ids=["bool-list", "bool-tuple"]
 )
 def test_bools_alone_keep_their_dtype_text(x):
-    with pytest.raises(TypeError, match=exact(BOOL)):
+    with pytest.raises(TypeError, match=exact(f"to_units: x[0]: {BOOL}")):
         ngc.to_units(x, 1.0)
 
 
@@ -382,7 +385,10 @@ def test_a_cold_conversion_raises_memory_error():
 )
 def test_an_int_beyond_64_bits_beside_another_type_is_a_wrong_type(x):
     # NumPy's object dtype from another class is a TypeError, wherever the wide int stands.
-    with pytest.raises(TypeError, match=exact(OBJECT)) as error:
+    index = next(i for i, v in enumerate(x) if isinstance(v, Decimal))
+    with pytest.raises(
+        TypeError, match=exact(f"to_units: x[{index}]: {OBJECT}")
+    ) as error:
         ngc.to_units(x, 1.0)
     assert error.type is TypeError
 
@@ -416,7 +422,10 @@ def test_a_sequence_of_other_types_keeps_numpys_text():
     # Already refused before: the text NumPy's reading gives, whatever the sequence.
     for x in (["a"], UserList(["a"]), ("a",)):
         with pytest.raises(
-            TypeError, match=exact("to_units takes physical numbers (got dtype <U1)")
+            TypeError,
+            match=exact(
+                "to_units: x[0]: to_units takes physical numbers (got dtype <U1)"
+            ),
         ):
             ngc.to_units(x, 1.0)
     with pytest.raises(
@@ -432,7 +441,7 @@ def test_a_sequence_of_other_types_keeps_numpys_text():
 )
 def test_numpys_dtype_comes_before_the_bool_rule(x):
     # NumPy reads an int beyond 64 bits beside a bool as an object: its text, a wrong type.
-    with pytest.raises(TypeError, match=exact(OBJECT)) as error:
+    with pytest.raises(TypeError, match=exact(f"to_units: x[0]: {OBJECT}")) as error:
         ngc.to_units(x, 1.0)
     assert error.type is TypeError
 
@@ -492,36 +501,61 @@ def contract_outcome(x, q):
     if isinstance(x, (bool, np.bool_, str, bytes)):
         return "TypeError", NOT_PHYSICAL
     raw = np.asarray(x)
+    vector = isinstance(x, (list, tuple))
+    invalid_types = (
+        [
+            i
+            for i, v in enumerate(x)
+            if not number(v) and not isinstance(v, (bool, np.bool_))
+        ]
+        if vector
+        else []
+    )
+    bools = (
+        [i for i, v in enumerate(x) if isinstance(v, (bool, np.bool_))]
+        if vector
+        else []
+    )
+    wides = (
+        [i for i, v in enumerate(x) if isinstance(v, int) and not -(2**63) <= v < 2**64]
+        if vector
+        else []
+    )
+
+    def located(message, index):
+        return f"to_units: x[{index}]: {message}" if index is not None else message
+
     if raw.dtype.kind not in "fiu":
-        accepted = (
-            all(number(v) for v in x) if isinstance(x, (list, tuple)) else number(x)
-        )
+        accepted = all(number(v) for v in x) if vector else number(x)
         cause = "ValueError" if raw.dtype.kind == "O" and accepted else "TypeError"
-        return cause, f"to_units takes physical numbers (got dtype {raw.dtype})"
+        invalid = invalid_types or sorted(bools + wides)
+        return cause, located(
+            f"to_units takes physical numbers (got dtype {raw.dtype})",
+            invalid[0] if invalid else None,
+        )
     if raw.ndim > 1:
-        return "TypeError", RANK
-    if isinstance(x, (list, tuple)) and any(isinstance(v, (bool, np.bool_)) for v in x):
-        return "TypeError", NOT_PHYSICAL
+        return "TypeError", located(RANK, invalid_types[0] if invalid_types else None)
+    if bools:
+        return "TypeError", located(NOT_PHYSICAL, bools[0])
     units = []
-    for v in raw.astype(np.float64).reshape(-1):
+    for i, v in enumerate(raw.astype(np.float64).reshape(-1)):
         v = float(v)
         if math.isnan(v):
-            return "ValueError", "to_units: NaN has no unit value"
-        if math.isinf(v):
-            return (
-                "ValueError",
-                "to_units: an infinite amount is not finite and has no unit value",
+            reason = "NaN has no unit value"
+        elif math.isinf(v):
+            reason = "an infinite amount is not finite and has no unit value"
+        elif v < 0:
+            reason = "a negative amount has no unit value"
+        elif 0 < v < q:
+            reason = "a positive amount below one unit has no unit value"
+        elif v / q >= 2**62:
+            reason = (
+                "the amount is at or above the bound of the units domain (2^62 units)"
             )
-        if v < 0:
-            return "ValueError", "to_units: a negative amount has no unit value"
-        y = v / q
-        rounded = math.floor(y) + (y - math.floor(y) >= 0.5)
-        if rounded >= 2**62:
-            return (
-                "ValueError",
-                "to_units: the amount is at or above the bound of the units domain (2^62 units)",
-            )
-        units.append(rounded)
+        else:
+            units.append(math.floor(v / q))
+            continue
+        return "ValueError", located(reason, i) if raw.ndim else f"to_units: {reason}"
     return "valid", units[0] if raw.ndim == 0 else units
 
 

@@ -493,7 +493,7 @@ TEST(LedgerFaults, EveryAllocationOfAResetFailsAtomically) {
       // with its holds.
       (void)RoutePolicy(*fg, c.src, c.dst, split_route(*fg, c.src, c.dst, dag, RouteAllocation::Equal, Admission::Lossless))
           .place(2, OutputOptions {.program = true, .by_source = true});
-      (void)FlowPolicy(*fg, v({c.src}), v({c.dst}), FlowPolicyConfig {.routing = DistributedTE {TunnelCount {1}}}).replace(0, 1, OutputOptions {.program = true, .by_source = true});
+      (void)FlowPolicy(*fg, v({c.src}), v({c.dst}), FlowPolicyConfig {DistributedTE {TunnelCount {1}}}).replace(0, 1, OutputOptions {.program = true, .by_source = true});
       return fg;
     };
     const std::vector<Amount> half = [&] {
@@ -620,7 +620,7 @@ TEST(LedgerFaults, EveryAllocationOfALedgerCopyOrMoveFailsWithoutALeak) {
       (void)first.place(1);
       RoutePolicy second(fg, c.src, c.dst, split_route(fg, c.src, c.dst, dag, RouteAllocation::Weighted, Admission::Lossy));
       (void)second.place(2);
-      FlowPolicy holds(fg, v({c.src}), v({c.dst}), FlowPolicyConfig {.routing = DistributedTE {TunnelCount {1}}});
+      FlowPolicy holds(fg, v({c.src}), v({c.dst}), FlowPolicyConfig {DistributedTE {TunnelCount {1}}});
       (void)holds.replace(0, 1);
     }  // three orphans (one with holds): a copy may only be taken of a ledger without bound policies
     const LedgerState source = ledger_state(fg);

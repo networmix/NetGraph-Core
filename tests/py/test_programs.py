@@ -1458,22 +1458,29 @@ def test_cycles():
     g = cyc(1, 1)
     r, got = lossy_rows(g, [4], [5], [(4, CYC_T0, 1), (4, CYC_T1, 1)], 2)
     assert got == [(1, 1, 0), (1, 0, 1)] and r.call_edge_drops == [(3, 1)]
-    # Period two.
+
+
+def test_forwarding_convergence_error_for_period_two():
     g = cyc(1, 2)
     ledger = ngc.FlowLedger(g)
     p = pinned(
         g, tunnels(g, [4], [5], [(4, CYC_T0, 1), (4, CYC_T1, 2)]), LOSSY, ledger=ledger
     )
     before = (ledger.residual().tolist(), len(p.records()))
+    assert issubclass(ngc.ForwardingConvergenceError, ValueError)
     with pytest.raises(
-        ValueError, match=exact("lossy forwarding iteration entered a period-2 cycle")
+        ngc.ForwardingConvergenceError,
+        match=exact("lossy forwarding iteration entered a period-2 cycle"),
     ):
         p.replace(3)
     assert (
         ledger.residual().tolist(),
         len(p.records()),
     ) == before and p.program is None
-    # The round limit (64 * 3 rounds for three barriers).
+
+
+def test_forwarding_convergence_error_at_round_limit():
+    # Three barriers allow 64 * 3 rounds.
     lim = graph(
         8,
         [
@@ -1492,13 +1499,17 @@ def test_cycles():
     prog = tunnels(
         lim, [6], [7], [(6, [8, 0, 1, 5, 6, 2, 4], 2), (6, [9, 2, 3, 0, 1, 5, 7], 3)]
     )
+    policy = pinned(lim, prog, LOSSY)
     with pytest.raises(
-        ValueError,
+        ngc.ForwardingConvergenceError,
         match=exact(
             "lossy forwarding iteration did not reach a fixed point within the round limit"
         ),
     ):
-        pinned(lim, prog, LOSSY).replace(3)
+        policy.replace(3)
+    with pytest.raises(ValueError) as invalid:
+        policy.replace(-1)
+    assert type(invalid.value) is ValueError
 
 
 def test_zero_share_tunnel_adds_no_wait():

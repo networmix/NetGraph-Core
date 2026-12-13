@@ -5,6 +5,8 @@ records, imported programs and the bottleneck report."""
 
 from __future__ import annotations
 
+from copy import copy
+
 import numpy as np
 import pytest
 from helpers import (
@@ -142,18 +144,18 @@ def test_orphans_reset_and_copy():
     p = t1(fg, 0, 1, 1)
     p.replace(4, design_demand=6)
     with pytest.raises(ValueError, match="cannot be copied"):
-        fg.copy()
+        copy(fg)
     with pytest.raises(ValueError, match="rejected while a policy is bound"):
         fg.reset()
     del p
     assert fg.reserved().tolist() == [6]
     assert [r.edge_reservations for r in fg.records()] == [[(0, 6)]]
-    copy = fg.copy()
-    assert copy.uid() != fg.uid()
-    assert ledger_state(copy) == ledger_state(fg)
+    cloned = copy(fg)
+    assert cloned.records()[0].flow_id[0] != fg.records()[0].flow_id[0]
+    assert ledger_state(cloned) == ledger_state(fg)
     fg.reset()
     assert (fg.reserved().tolist(), fg.records()) == ([0], [])
-    assert copy.reserved().tolist() == [6]
+    assert cloned.reserved().tolist() == [6]
     fg.reset(reservation_baseline=[3])
     assert (fg.unreserved().tolist(), fg.residual().tolist()) == ([3], [10])
     fg.reset([7])

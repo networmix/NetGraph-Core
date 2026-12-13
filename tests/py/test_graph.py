@@ -12,6 +12,59 @@ from helpers import L62, build, by_input, exact
 
 import netgraph_core as ngc
 
+
+@pytest.mark.parametrize(
+    "marks, bad",
+    [
+        ([-1], -1),
+        ([0, 1], 1),
+        ([2**100], 2**100),
+        (np.array([2**63], dtype=np.uint64), 2**63),
+    ],
+)
+def test_headroom_exempt_input_position_range(marks, bad):
+    args = (2, [0], [1], [1], [1], 1)
+    with pytest.raises(
+        ValueError,
+        match=exact(
+            f"headroom-exempt input position {bad} out of edge input range [0, 1)"
+        ),
+    ):
+        ngc.Graph(*args, headroom_exempt_input_positions=marks)
+    g = ngc.Graph(*args, headroom_exempt_input_positions=np.array([0], dtype=np.uint32))
+    assert g.eligibility().edge_allowed().tolist() == [True]
+
+
+def test_headroom_exempt_input_position_type_and_validation_order():
+    args = (2, [0], [1], [1], [1], 1)
+    with pytest.raises(
+        TypeError,
+        match=exact("headroom_exempt_input_positions[0] must be an integer (got bool)"),
+    ):
+        ngc.Graph(*args, headroom_exempt_input_positions=[True])
+    with pytest.raises(
+        TypeError,
+        match=exact(
+            "headroom_exempt_input_positions must be a 1-D array (got 2 dimensions)"
+        ),
+    ):
+        ngc.Graph(*args, headroom_exempt_input_positions=np.array([[0]]))
+    with pytest.raises(
+        ValueError,
+        match=exact("headroom-exempt input position 0 out of edge input range [0, 0)"),
+    ):
+        ngc.Graph(0, [], [], [], [], 1, headroom_exempt_input_positions=[0])
+    with pytest.raises(
+        ValueError,
+        match=exact("edge_costs[0] = 0: costs must be positive (edge_costs >= 1)"),
+    ):
+        ngc.Graph(2, [0], [1], [1], [0], 1, headroom_exempt_input_positions=[True])
+    assert (
+        ngc.Graph(0, [], [], [], [], 1, headroom_exempt_input_positions=[]).num_edges()
+        == 0
+    )
+
+
 # (u, v, capacity in units, cost) in input order.
 EDGES = [
     (2, 0, 5, 3),
@@ -244,7 +297,7 @@ def test_bounds_just_below_are_accepted():
 def test_eligibility():
     g = build(4, [(0, 1, 1, 1), (1, 2, 1, 1), (2, 3, 1, 1), (1, 1, 1, 2), (3, 0, 1, 1)])
     every = g.eligibility()
-    assert every.uid() == 0 and every.graph_uid() == g.uid()
+    assert every.uid() == 0
     assert every.node_allowed().tolist() == [True] * 4
     el = g.eligibility(excluded_nodes=[1, 1])
     assert el.uid() not in (0, every.uid())

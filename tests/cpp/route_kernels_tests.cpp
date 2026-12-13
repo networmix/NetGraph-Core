@@ -1,6 +1,7 @@
 // Apportionment and the placement kernels in units: the closed-form
 // highest averages against the sequential definition, house monotonicity and the Hamilton hole
-// control, the round-robin callback form, the lower-quota division on both sides of 2^64; the
+// control, round robin against unit turns and cumulative shares, the callback form,
+// the lower-quota division on both sides of 2^64; the
 // kernel check (the first defect in order, the combination rule alone); plans (membership by
 // kernel and tie score, split-graph pruning, the walk definition for every kernel), alloc(T) at
 // every split, exact T_max against an independent per-node reference, the Lossless steps of
@@ -35,6 +36,13 @@ namespace {
 std::vector<Amount> rr(Amount total, std::size_t k) {
   std::vector<Amount> out(k);
   round_robin(total, out);
+  return out;
+}
+
+std::vector<Amount> rr_increments(UInt128 previous, Amount offer, std::size_t k) {
+  const Counter128 total {static_cast<std::uint64_t>(previous >> 64), static_cast<std::uint64_t>(previous)};
+  std::vector<Amount> out(k, -1);
+  round_robin_increments(total, offer, out);
   return out;
 }
 
@@ -82,22 +90,28 @@ std::vector<Amount> ha_by_rank(Amount total, const std::vector<Amount>& w) {
   return out;
 }
 
+std::vector<std::size_t> next_hops(NodeId u, const std::vector<std::pair<NodeId, NodeId>>& arcs,
+                                   std::span<const std::int32_t> input) {
+  std::vector<std::size_t> out;
+  for (std::size_t i = 0; i < arcs.size(); ++i) if (arcs[i].first == u) out.push_back(i);
+  auto key = [&](std::size_t i) { return std::pair(arcs[i].second, input.empty() ? i : static_cast<std::size_t>(input[i])); };
+  std::sort(out.begin(), out.end(), [&](std::size_t a, std::size_t b) { return key(a) < key(b); });
+  return out;
+}
+
 // The per-node reference of alloc(T) on a DAG whose node ids are a topological order,
 // independent of the library: `total` enters at node `src`; node by node in id order, each node's
-// inflow is split over its arcs in the given order by the sequential definition with the arcs'
+// inflow is split over its arcs in next-device and input order by the sequential definition with the arcs'
 // weights. Returns each arc's amount.
 std::vector<Amount> per_node_reference(int n, const std::vector<std::pair<NodeId, NodeId>>& arcs,
-                                       const std::vector<Amount>& weights, Amount total, NodeId src = 0, bool by_rank = false) {
+                                       const std::vector<Amount>& weights, Amount total, NodeId src = 0, bool by_rank = false,
+                                       std::span<const std::int32_t> input = {}) {
   std::vector<Amount> inflow(static_cast<std::size_t>(n), 0), out(arcs.size(), 0);
   inflow[static_cast<std::size_t>(src)] = total;
   for (NodeId u = 0; u < n; ++u) {
-    std::vector<std::size_t> mine;
+    const auto mine = next_hops(u, arcs, input);
     std::vector<Amount> w;
-    for (std::size_t i = 0; i < arcs.size(); ++i) {
-      if (arcs[i].first != u) continue;
-      mine.push_back(i);
-      w.push_back(weights[i]);
-    }
+    for (auto i : mine) w.push_back(weights[i]);
     if (mine.empty()) continue;
     const auto parts = by_rank ? ha_by_rank(inflow[static_cast<std::size_t>(u)], w)
                                : ha_slow(inflow[static_cast<std::size_t>(u)], w);
@@ -124,19 +138,16 @@ struct LossyReference {
 };
 LossyReference lossy_reference(int n, const std::vector<std::pair<NodeId, NodeId>>& arcs,
                                const std::vector<Amount>& weights, const std::vector<Amount>& residual, bool weighted,
-                               std::optional<Amount> offer, NodeId src, const std::vector<NodeId>& dsts) {
+                               std::optional<Amount> offer, NodeId src, const std::vector<NodeId>& dsts,
+                               std::span<const std::int32_t> input) {
   LossyReference out {std::vector<Amount>(arcs.size(), 0), std::vector<Amount>(arcs.size(), 0)};
   std::vector<Amount> inflow(static_cast<std::size_t>(n), 0);
   inflow[static_cast<std::size_t>(src)] = offer.value_or(0);
   for (NodeId u = 0; u < n; ++u) {
     if (std::find(dsts.begin(), dsts.end(), u) != dsts.end()) continue;
-    std::vector<std::size_t> mine;
+    const auto mine = next_hops(u, arcs, input);
     std::vector<Amount> w;
-    for (std::size_t i = 0; i < arcs.size(); ++i) {
-      if (arcs[i].first != u) continue;
-      mine.push_back(i);
-      w.push_back(weights[i]);
-    }
+    for (auto i : mine) w.push_back(weights[i]);
     if (mine.empty()) continue;
     std::vector<Amount> share(mine.size(), 0);
     if (u == src && !offer.has_value()) {
@@ -372,31 +383,92 @@ TEST(Apportion, RoundRobinCallbackFormEqualsSpanFormAndStopsEarly) {
   EXPECT_EQ(round_robin(7, 3, [](std::size_t, Amount) { return false; }), 0u);
 }
 
-// The round-robin increments of a cumulative total X growing by v: RR(X + v) - RR(X) per
-// recipient. 2^64 = 3q + 1, so RR(2^64) = (q + 1, q, q) and RR(2^64 + 4) = (q + 2, q + 2, q + 1):
-// (1, 2, 1). A small X checks against the definition of round robin (total // k, one more for the
-// first total % k) on both totals; one recipient takes v; v = 0 gives zeros; no recipient,
-// nothing.
-TEST(Apportion, RoundRobinIncrementsOfACumulativeTotal) {
-  std::vector<Amount> out(3, -7);
-  round_robin_increments(Counter128 {1, 0}, 4, out);
-  EXPECT_EQ(out, (std::vector<Amount> {1, 2, 1}));
-  round_robin_increments(Counter128 {1, 0}, 0, out);
-  EXPECT_EQ(out, (std::vector<Amount> {0, 0, 0}));
-  for (Amount x = 0; x < 12; ++x) {
-    for (Amount v = 0; v < 8; ++v) {
-      std::vector<Amount> inc(4);
-      round_robin_increments(Counter128 {0, static_cast<std::uint64_t>(x)}, v, inc);
-      auto share = [](Amount total, Amount i) { return total / 4 + (i < total % 4 ? 1 : 0); };
-      for (Amount i = 0; i < 4; ++i) {
-        EXPECT_EQ(inc[static_cast<std::size_t>(i)], share(x + v, i) - share(x, i)) << x << " + " << v;
+// Deal the two offers one unit at a time, keeping the next recipient across calls.
+TEST(Apportion, RoundRobinMatchesUnitTurns) {
+  std::mt19937 rng(1729);
+  for (int trial = 0; trial < 2000; ++trial) {
+    const std::size_t k = 1 + rng() % 64;
+    const Amount first = rng() % 1024;
+    const Amount next = rng() % 1024;
+    SCOPED_TRACE(testing::Message() << first << " + " << next << " over " << k);
+    std::vector<Amount> dealt(k);
+    std::size_t turn = 0;
+    auto deal = [&](Amount units) {
+      for (Amount u = 0; u < units; ++u) {
+        ++dealt[turn];
+        if (++turn == k) turn = 0;
       }
+    };
+    deal(first);
+    const auto before = rr(first, k);
+    ASSERT_EQ(before, dealt);
+    deal(next);
+    const auto after = rr(first + next, k);
+    ASSERT_EQ(after, dealt);
+    ASSERT_EQ(std::accumulate(after.begin(), after.end(), Amount {0}), first + next);
+    const auto inc = rr_increments(first, next, k);
+    for (std::size_t i = 0; i < k; ++i) {
+      ASSERT_GE(after[i], before[i]);
+      ASSERT_EQ(inc[i], after[i] - before[i]) << i;
     }
   }
-  std::vector<Amount> one(1);
-  round_robin_increments(Counter128 {5, 9}, 11, one);
-  EXPECT_EQ(one, (std::vector<Amount> {11}));
+}
+
+TEST(Apportion, RoundRobinIncrementsOfACumulativeTotal) {
+  EXPECT_EQ(rr_increments(5, 1, 3), (std::vector<Amount> {0, 0, 1}));
+  EXPECT_EQ(rr_increments(5, 0, 3), (std::vector<Amount> {0, 0, 0}));
+  EXPECT_EQ(rr_increments(2, 2, 3), (std::vector<Amount> {1, 0, 1}));
+  // The next recipient is 256, the first position that needs more than eight bits.
+  std::vector<Amount> expected(257, 0);
+  expected.back() = 1;
+  EXPECT_EQ(rr_increments(256, 1, 257), expected);
+  // Both 2^64 mod 3 and (2^127 - 1) mod 7 are 1. Only the arithmetic kernel can
+  // take the last example: publishing the new total would exceed the policy limit.
+  const UInt128 wide = UInt128 {1} << 64;
+  EXPECT_EQ(rr_increments(wide, 2, 3), (std::vector<Amount> {0, 1, 1}));
+  EXPECT_EQ(rr_increments(wide, 4, 3), (std::vector<Amount> {1, 2, 1}));
+  EXPECT_EQ(rr_increments(wide, 0, 3), (std::vector<Amount> {0, 0, 0}));
+  EXPECT_EQ(rr_increments((UInt128 {1} << 127) - 1, 9, 7), (std::vector<Amount> {1, 2, 2, 1, 1, 1, 1}));
+  EXPECT_EQ(rr_increments(5 * wide + 9, 11, 1), (std::vector<Amount> {11}));
+  // An empty output must return before taking the remainder modulo its size.
   round_robin_increments(Counter128 {5, 9}, 11, std::span<Amount> {});
+}
+
+// Divide both full totals in the tests' own 128-bit arithmetic. Complete rounds
+// cancel in their difference, so starting with just the remainder must also work.
+TEST(Apportion, RoundRobinWideIncrementsMatchFullTotals) {
+  auto check = [](UInt128 previous, Amount offer, std::size_t k) {
+    SCOPED_TRACE(testing::Message() << static_cast<std::uint64_t>(previous >> 64) << ":"
+                 << static_cast<std::uint64_t>(previous) << " + " << offer << " over " << k);
+    const auto inc = rr_increments(previous, offer, k);
+    ASSERT_EQ(inc, rr_increments(previous % k, offer, k));
+    const auto single = rr(offer, k);
+    for (std::size_t i = 0; i < k; ++i) {
+      // Member i gets units i+1, i+1+k, ... . Shift those positions to multiples of k.
+      auto count = [=](UInt128 units) { return (units + (k - 1 - i)) / k; };
+      ASSERT_EQ(single[i], static_cast<Amount>(count(offer))) << i;
+      ASSERT_GE(inc[i], 0);
+      ASSERT_LE(inc[i], offer);
+      ASSERT_EQ(inc[i], static_cast<Amount>(count(previous + offer) - count(previous))) << i;
+    }
+    ASSERT_EQ(std::accumulate(inc.begin(), inc.end(), Amount {0}), offer);
+  };
+  for (Amount x = 0; x < 12; ++x) {
+    for (Amount v = 0; v < 8; ++v) check(x, v, 4);
+  }
+  const UInt128 wide = UInt128 {1} << 64;
+  for (UInt128 previous : {UInt128 {0}, UInt128 {2}, wide - 1, wide, wide + 1, (UInt128 {1} << 127) - 1}) {
+    for (Amount offer : {Amount {0}, Amount {1}, kDomainLimit - 2, kDomainLimit - 1}) {
+      for (std::size_t k : {1, 3, 7, 64}) check(previous, offer, k);
+    }
+  }
+  std::mt19937_64 rng(20261213);
+  for (int trial = 0; trial < 2000; ++trial) {
+    const UInt128 hi = rng() >> 1;
+    const UInt128 previous = (hi << 64) | rng();
+    const Amount offer = rng() % kDomainLimit;
+    check(previous, offer, 1 + rng() % 64);
+  }
 }
 
 TEST(Apportion, ClosedFormEqualsSequentialAndIsHouseMonotone) {
@@ -799,9 +871,11 @@ TEST(Plans, SplitGraphEqualsTheWalkDefinition) {
       if (kernel == RouteAllocation::Optimized) continue;
       std::vector<std::pair<NodeId, NodeId>> arcs;
       std::vector<Amount> weights;
+      std::vector<std::int32_t> input;
       for (EdgeId e : restricted.forwarding_edges) {
         arcs.emplace_back(edge_sources[static_cast<std::size_t>(e)], edge_destinations[static_cast<std::size_t>(e)]);
         weights.push_back(kernel == RouteAllocation::Weighted ? capacity[static_cast<std::size_t>(e)] : 1);
+        input.push_back(g.input_positions()[static_cast<std::size_t>(e)]);
       }
       std::vector<Amount> a(restricted.forwarding_edges.size());
       for (Amount t : {Amount {1}, Amount {7}, Amount {50}}) {
@@ -813,7 +887,7 @@ TEST(Plans, SplitGraphEqualsTheWalkDefinition) {
           }
         }
         EXPECT_EQ(delivered, t) << "trial " << trial;
-        EXPECT_EQ(a, per_node_reference(n, arcs, weights, t, src)) << "trial " << trial << " T " << t;
+        EXPECT_EQ(a, per_node_reference(n, arcs, weights, t, src, false, input)) << "trial " << trial << " T " << t;
       }
       // What the single-destination tests below do not reach: a split at some node, with two
       // destinations or a source other than node 0.
@@ -1140,16 +1214,18 @@ TEST(LossyKernel, RandomStepsEqualThePerNodeReference) {
     ASSERT_EQ(plan.forwarding_edges, walk_members(g, usable, 0, dsts)) << "trial " << trial;
     std::vector<std::pair<NodeId, NodeId>> arcs;
     std::vector<Amount> weights, residual;
+    std::vector<std::int32_t> input;
     for (EdgeId e : plan.forwarding_edges) {
       const auto k = static_cast<std::size_t>(e);
       arcs.emplace_back(g.edge_sources()[k], g.edge_destinations()[k]);
       weights.push_back(g.edge_capacity_units()[k]);
       residual.push_back(static_cast<Amount>(rng() % static_cast<std::uint64_t>(g.edge_capacity_units()[k] + 1)));
+      input.push_back(g.input_positions()[k]);
     }
     const std::optional<Amount> offer =
         rng() % 4 == 0 ? std::nullopt : std::optional<Amount>(static_cast<Amount>(rng() % 25));
     const auto s = lossy_step(plan, offer, residual);
-    const auto want = lossy_reference(n, arcs, weights, residual, weighted, offer, 0, dsts);
+    const auto want = lossy_reference(n, arcs, weights, residual, weighted, offer, 0, dsts, input);
     const std::string where = "trial " + std::to_string(trial);
     EXPECT_EQ(s.edge_flows, want.carried) << where;
     EXPECT_EQ(s.edge_drops, want.drops) << where;

@@ -118,12 +118,6 @@ const std::shared_ptr<const Graph>& FlowLedger::graph() const {
   return graph_;
 }
 
-std::span<const Amount> FlowLedger::edge_capacity_units() const {
-  const auto guard = detail::LedgerAccess::lock(*this);
-  check_usable();
-  return graph_->edge_capacity_units();
-}
-
 std::vector<Amount> FlowLedger::residual() const {
   const auto guard = detail::LedgerAccess::lock(*this);
   check_usable();

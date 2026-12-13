@@ -6,7 +6,6 @@ from __future__ import annotations
 
 from fractions import Fraction
 
-import numpy as np
 import pytest
 from helpers import (
     CHAIN,
@@ -135,8 +134,10 @@ def test_order_and_ceilings():
     assert [c for c, _ in got] == [3, 4, 4]
     assert all(isinstance(p, ngc.Path) and p.cost() == c for c, p in got)
     assert got[0][1].hops() == [[0], [2], [4]]
-    assert [c for c, _ in ksp(g, 0, 3, 8, cost_ceiling=ngc.CostStretch(1.0))] == [3]
-    assert [c for c, _ in ksp(g, 0, 3, 8, cost_ceiling=ngc.CostStretch(1.5))] == [
+    assert [c for c, _ in ksp(g, 0, 3, 8, cost_ceiling=ngc.CostStretch(1))] == [3]
+    assert [
+        c for c, _ in ksp(g, 0, 3, 8, cost_ceiling=ngc.CostStretch(Fraction(3, 2)))
+    ] == [
         3,
         4,
         4,
@@ -146,7 +147,7 @@ def test_order_and_ceilings():
     assert len(ksp(g, 0, 3, 2)) == 2
     # The CostStretch baseline is static: gating the middle edge drops the cost-3 path only.
     residual = [1, 1, 0, 1, 1]
-    assert ksp(g, 0, 3, 8, cost_ceiling=ngc.CostStretch(1.0), residual=residual) == []
+    assert ksp(g, 0, 3, 8, cost_ceiling=ngc.CostStretch(1), residual=residual) == []
     assert [c for c, _ in ksp(g, 0, 3, 8, residual=residual)] == [4, 4]
     excluded = g.eligibility([0], [])
     assert ksp(g, 0, 3, 8, eligibility=excluded) == []
@@ -233,7 +234,7 @@ def test_ksp_validation_order():
     with pytest.raises(ValueError, match=exact(absolute)):
         ksp(g, 0, 2, 1, cost_ceiling=ngc.AbsoluteCost(-1))
     with pytest.raises(ValueError, match=exact(stretch.format("1/2"))):
-        ksp(g, 0, 2, 1, cost_ceiling=ngc.CostStretch(0.5))
+        ksp(g, 0, 2, 1, cost_ceiling=ngc.CostStretch(Fraction(1, 2)))
     with pytest.raises(
         TypeError,
         match=exact("cost_ceiling must be AbsoluteCost, CostStretch or None"),
@@ -413,9 +414,8 @@ def test_tie_order():
 
 def test_stretch_examples():
     # KSP-stretch-boundary / -below: links of costs 5 (residual 0, so gated) and 6; the static
-    # baseline is 5. 1.2 is exactly 6/5 and admits cost 6 at equality; 11/10 does not.
-    # KSP-stretch-numpy / -numpy-equal: base 10^8 and np.float32(1.2), also exactly 6/5, reject
-    # 120000001 and admit 120000000 (the float's binary value would not separate them).
+    # baseline is 5. The factor 6/5 admits cost 6 at equality; 11/10 does not.
+    # At base 10^8 the same fraction rejects 120000001 and admits 120000000.
     def paths(cost0, cost1, factor):
         g = build(2, [(0, 1, 0, cost0), (0, 1, 10, cost1)])
         options = ngc.KspOptions(
@@ -423,10 +423,10 @@ def test_stretch_examples():
         )
         return [(c, [h[0] for h in p.hops()]) for c, p in ngc.ksp(g, 0, 1, options)]
 
-    assert paths(5, 6, 1.2) == [(6, [1])]
+    assert paths(5, 6, Fraction(6, 5)) == [(6, [1])]
     assert paths(5, 6, Fraction(11, 10)) == []
-    assert paths(10**8, 120000001, np.float32(1.2)) == []
-    assert paths(10**8, 120000000, np.float32(1.2)) == [(120000000, [1])]
+    assert paths(10**8, 120000001, Fraction(6, 5)) == []
+    assert paths(10**8, 120000000, Fraction(6, 5)) == [(120000000, [1])]
 
 
 def test_stretch_below_one():
@@ -442,7 +442,9 @@ def test_stretch_below_one():
             with pytest.raises(ValueError, match=exact(text)):
                 ngc.ksp(g, 0, 1, options)
     with pytest.raises(ValueError, match=exact("k must be >= 1 (got 0)")):
-        ngc.ksp(g, 0, 1, ngc.KspOptions(0, cost_ceiling=ngc.CostStretch(0.5)))
+        ngc.ksp(
+            g, 0, 1, ngc.KspOptions(0, cost_ceiling=ngc.CostStretch(Fraction(1, 2)))
+        )
 
 
 def test_stretch_wide_products():

@@ -125,16 +125,28 @@ def exported(g, cfg=None, sources=0):
     )
 
 
-def operation(cfg_of, method, sources=0, prepare="place", **kw):
-    """A call of `method` (offer 6, ALL_OUT, keywords kw of the graph) on a policy whose
-    configuration is cfg_of(g), after a `prepare(2)` in the same epoch; the snapshot adds the
+def operation(
+    cfg_of,
+    method,
+    sources=0,
+    prepare="place",
+    make_graph=graph,
+    destination=4,
+    offer=6,
+    **kw,
+):
+    """A call of `method` (offer, ALL_OUT, keywords kw of the graph) on a policy whose
+    configuration is cfg_of(g), after `prepare(2)` when supplied; the snapshot adds the
     installed program."""
 
     def make():
-        g = graph()
+        g = make_graph()
         ledger = ngc.FlowLedger(g)
-        policy = ngc.FlowPolicy(ledger, sources, 4, cfg_of(g))
-        getattr(policy, prepare)(2)
+        policy = ngc.FlowPolicy(ledger, sources, destination, cfg_of(g))
+        if callable(prepare):
+            prepare(policy)
+        elif prepare is not None:
+            getattr(policy, prepare)(2)
         extra = {name: value(g) for name, value in kw.items()}
         outputs = result_outputs(ALL_OUT, program=True, by_source=True)
 
@@ -155,7 +167,7 @@ def operation(cfg_of, method, sources=0, prepare="place", **kw):
                 plain(policy.program),
             ]
 
-        return call, (6,), snap
+        return call, (offer,), snap
 
     return make
 
@@ -331,7 +343,108 @@ def tunnel_pairs(g, model):
     )
 
 
+def marked_model(g):
+    marks = g.eligibility(excluded_edges=list(range(g.num_edges())))
+    return ngc.FlowPolicyConfig(
+        routing=ngc.CentralizedTE(
+            source_allocation=ngc.SourceAllocation.OPTIMIZED, last_resort=marks
+        )
+    )
+
+
+def marked_fallback_model(g, distributed):
+    # The cheap two-hop bypasses for T1, or the cheap last hop for T2.
+    positions = {3, 4} if distributed else {1}
+    marks = g.eligibility(
+        excluded_edges=[
+            e for e, pos in enumerate(g.input_positions()) if int(pos) in positions
+        ]
+    )
+    count = ngc.TunnelCount(2)
+    routing = (
+        ngc.DistributedTE(count, last_resort=marks)
+        if distributed
+        else ngc.CentralizedTE(
+            source_allocation=ngc.SourceAllocation.OPTIMIZED,
+            tunnel_count=count,
+            last_resort=marks,
+        )
+    )
+    return ngc.FlowPolicyConfig(routing=routing)
+
+
+def priority_args(g):
+    route = ngc.CentralizedTE(source_allocation=ngc.SourceAllocation.OPTIMIZED)
+    claims = {0: ngc.Claim(0, 4, 6, route), 2: ngc.Claim(1, 4, 5, route)}
+    opts = ngc.OutputOptions(program=True, by_source=True, edge_flows=True)
+
+    def captured(graph, entries):
+        return ngc.place_priority(graph, entries, outputs=opts)
+
+    return captured, (g, claims)
+
+
+def priority_replay_args(g):
+    run, args = priority_args(g)
+    p = run(*args)
+    return ngc.replay_forwarding, (g, p)
+
+
+def priority_mesh_args(g):
+    free = ngc.CentralizedTE(source_allocation=ngc.SourceAllocation.OPTIMIZED)
+    reserving = ngc.DistributedTE(ngc.TunnelCount(2))
+    counted = ngc.CentralizedTE(
+        source_allocation=ngc.SourceAllocation.EQUAL, tunnel_count=ngc.TunnelCount(1)
+    )
+    claims = {0: ngc.Claim(0, [3, 4], 4, free, lsp_sets={0: [1, 2]})}
+    sets = {1: ngc.LspSet(0, 3, reserving), 2: ngc.LspSet(0, 4, counted)}
+    opts = ngc.OutputOptions(program=True, by_source=True)
+
+    def captured(graph, entries):
+        return ngc.place_priority(graph, entries, lsp_sets=sets, outputs=opts)
+
+    return captured, (g, claims)
+
+
 SCENARIOS = {
+    "place_priority.capture": stateless(priority_args),
+    "place_priority.mesh_capture": stateless(priority_mesh_args),
+    "replay_forwarding.priority": stateless(priority_replay_args),
+    "replace.next_hop_order": operation(
+        lambda g: ngc.FlowPolicyConfig(
+            routing=ngc.ShortestPaths(allocation=ngc.RouteAllocation.WEIGHTED)
+        ),
+        "replace",
+        # Both routes cost three, but the first hop to the lower node id costs
+        # more. Preparation allocates a different split order from EdgeId order.
+        make_graph=lambda: build(
+            4, [(0, 1, 10, 2), (0, 2, 10, 1), (1, 3, 10, 1), (2, 3, 10, 2)]
+        ),
+        destination=3,
+        prepare=None,
+        offer=1,
+    ),
+    "replace.marked_global": operation(marked_model, "replace"),
+    "replace.marked_t1": operation(
+        lambda g: marked_fallback_model(g, True),
+        "replace",
+        # A first admitted unit uses the marked layout and makes real holds. The
+        # swept replacement starts on that state and must select the ordinary layout.
+        prepare=lambda p: p.replace(1, design_demand=2),
+        make_graph=lambda: build(
+            4, [(0, 1, 1, 1), (1, 2, 1, 1), (2, 3, 1, 1), (0, 2, 1, 1), (1, 3, 1, 1)]
+        ),
+        destination=3,
+        offer=2,
+    ),
+    "replace.marked_t2": operation(
+        lambda g: marked_fallback_model(g, False),
+        "replace",
+        prepare=None,
+        make_graph=lambda: build(3, [(0, 1, 5, 1), (1, 2, 5, 1), (1, 2, 4, 2)]),
+        destination=2,
+        offer=5,
+    ),
     "evaluate_pairs.t1": stateless(lambda g: tunnel_pairs(g, "t1")),
     "evaluate_pairs.t2": stateless(lambda g: tunnel_pairs(g, "t2")),
     "evaluate_pairs.t2_support": stateless(lambda g: tunnel_pairs(g, "t2_support")),

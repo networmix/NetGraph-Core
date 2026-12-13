@@ -7,11 +7,11 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <exception>
 #include <limits>
 #include <memory>
 #include <optional>
-#include <string>
 #include <utility>
 #include <vector>
 
@@ -48,7 +48,7 @@ struct PyEvaluationOptions {
 };
 
 // workers: an explicit integer is passed through (validated by the evaluator); None takes the
-// environment default (detail::default_workers), and 1 whenever a cache is supplied (a building
+// environment default, and 1 whenever a cache is supplied (a building
 // cache has one writer; a frozen one is shared only when the caller asks for workers).
 std::int32_t workers_of(const py::object& workers, bool edge_failures, bool cache_given) {
   if (!workers.is_none()) {
@@ -56,7 +56,8 @@ std::int32_t workers_of(const py::object& workers, bool edge_failures, bool cach
                                                    std::numeric_limits<std::int32_t>::max(), "workers"));
   }
   if (cache_given) return 1;
-  return detail::default_workers(edge_failures);
+  const char* name = edge_failures ? "NGRAPH_CORE_SENSITIVITY_THREADS" : "NGRAPH_CORE_BATCH_THREADS";
+  return detail::parse_worker_count(name, std::getenv(name));
 }
 
 } // namespace
@@ -220,8 +221,9 @@ void register_evaluators(py::module_& m) {
       "evaluate_demand() for each (sources, destinations) pair, results in pair order. Pair i uses\n"
       "options.eligibility "
       "intersected with per_pair_eligibility[i] (None entries allowed; a given sequence has one entry per pair,\n"
-      "also when empty). workers >= 1; None: NGRAPH_CORE_BATCH_THREADS or 1, and 1 when a cache is\n"
-      "supplied. All checks finish before evaluation workers start: the arguments first, then each pair\n"
+      "also when empty). workers >= 1; None uses 1 with a supplied cache or an unset\n"
+      "NGRAPH_CORE_BATCH_THREADS. Otherwise the variable must specify an integer in [1, 4096].\n"
+      "All checks finish before evaluation workers start: the arguments first, then each pair\n"
       "completely in pair order, so the error of the lowest failing pair is raised. First-pass tunnel\n"
       "searches run in parallel under one GIL release, before any lease or gate. Pinned is rejected\n"
       "(`evaluate_pairs does not accept Pinned`: a program has fixed endpoints);\n"

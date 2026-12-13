@@ -1,7 +1,7 @@
 """NetGraph-Core: graph, flow and placement models on exact integer units.
 
-Every public name is re-exported from the compiled ``_netgraph_core`` module, so users
-import everything from here. Type checkers read the generated stub ``__init__.pyi`` next
+Import the public API from this package. ``import_files()`` identifies the loaded
+package and extension. Type checkers read the generated stub ``__init__.pyi`` next
 to this file (``py.typed`` marks the package as typed).
 
 - The graph on integer units: ``Graph``, ``Eligibility``, ``to_units``, ``as_float``.
@@ -12,12 +12,15 @@ to this file (``py.typed`` marks the package as typed).
 - Forwarding programs: ``ForwardingProgram`` (with its ``Tunnel`` entries,
   ``ForwardingProgram.from_routes`` over ``RouteDefinition`` values and
   ``ForwardingProgram.from_dag``), ``TunnelStatus``.
+- Installed forwarding through failures: ``replay_forwarding`` over
+  ``ForwardingReplay`` rows, returning ``ForwardingDelivery`` rows.
 - The policy engine: ``FlowPolicy``, ``FlowPolicyConfig``, the routings ``ShortestPaths``,
   ``DistributedTE`` (T1, with ``TunnelCount``), ``CentralizedTE`` (with ``tunnel_count``: T2), ``Pinned``, and
   ``PlacementResult`` (with its ``SourceFlow`` and ``TunnelFlow`` rows and its ``TunnelPlan``),
   ``OutputOptions``, ``Termination``.
 - Several policies in one operation: ``apply_actions`` over ``Place``, ``Replace`` and ``Forward``
   actions, in a ``BatchMode`` (ORDERED or SIMULTANEOUS).
+- ``ForwardingConvergenceError`` is raised when lossy forwarding cycles or exhausts its round limit.
 - The shortest-path cache: ``ShortestPathCache`` (building and frozen modes), ``ShortestPathCacheMiss``.
 - The evaluators: ``evaluate_demand``, ``evaluate_pairs``, ``evaluate_edge_failures``.
 - The searches: ``spf`` (``Direction``, ``SpfOptions``, ``SpfResult``, ``UNREACHABLE``),
@@ -34,13 +37,16 @@ when the call raised ``ShortestPathCacheMiss``. docs/semantics.md states every r
 """
 
 from importlib.metadata import version as _version
+from pathlib import Path as _Path
 
+import _netgraph_core as _native
 from _netgraph_core import (
     UNREACHABLE,
     AbsoluteCost,
     Admission,
     BatchMode,
     CentralizedTE,
+    Claim,
     CostStretch,
     Direction,
     DistributedTE,
@@ -51,15 +57,20 @@ from _netgraph_core import (
     FlowPolicyConfig,
     FlowRecord,
     Forward,
+    ForwardingConvergenceError,
+    ForwardingDelivery,
     ForwardingProgram,
+    ForwardingReplay,
     Graph,
     KspOptions,
+    LspSet,
     OutputOptions,
     Path,
     Pinned,
     Place,
     PlacementResult,
     PredecessorDAG,
+    PriorityPlacement,
     Replace,
     RouteAllocation,
     RouteDefinition,
@@ -87,6 +98,8 @@ from _netgraph_core import (
     evaluate_edge_failures,
     evaluate_pairs,
     ksp,
+    place_priority,
+    replay_forwarding,
     resolve_to_paths,
     spf,
     to_units,
@@ -94,8 +107,17 @@ from _netgraph_core import (
 
 __version__ = _version("netgraph-core")
 
+_import_files = (_Path(__file__).absolute(), _Path(_native.__file__).absolute())
+
+
+def import_files() -> tuple[_Path, ...]:
+    """Absolute origin paths of the loaded package and native extension, in that order."""
+    return _import_files
+
+
 __all__ = [
     "__version__",
+    "import_files",
     "Graph",
     "Eligibility",
     "to_units",
@@ -113,6 +135,14 @@ __all__ = [
     "Tunnel",
     "RouteDefinition",
     "ForwardingProgram",
+    "ForwardingConvergenceError",
+    "ForwardingReplay",
+    "ForwardingDelivery",
+    "replay_forwarding",
+    "Claim",
+    "LspSet",
+    "PriorityPlacement",
+    "place_priority",
     "AbsoluteCost",
     "CostStretch",
     "TunnelCount",

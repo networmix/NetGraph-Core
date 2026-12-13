@@ -60,6 +60,7 @@ REQUIRED = [
     "ng.spf(g, 0, ng.KspOptions(1))",
     "ng.SpfOptions(ng.Direction.FORWARD, multipath=None)",
     'ng.CostStretch("1.2")',
+    "ng.CostStretch(1.2)",
     "ng.evaluate_demand(g, 0, 1, cfg)",
     'ng.EvaluationOptions(cfg, offer="4")',
     "ng.DistributedTE(guard, cost_ceiling=guard)",

@@ -1495,7 +1495,7 @@ def run_number_types(cases):
     def resolution(q):
         outcomes = {
             number_outcome(lambda: ngc.Graph(2, [0], [1], [1], [1], q)),
-            number_outcome(lambda: ngc.to_units(1.0, q)),
+            number_outcome(lambda: ngc.to_units(q, q)),
             number_outcome(lambda: ngc.as_float(1, q)),
         }
         assert len(outcomes) == 1, outcomes
@@ -2126,8 +2126,8 @@ EXAMPLES = [
     {
         "id": "R3-member-order",
         "oracle": "member_order",
-        "input": {"amount": 1, "order": [1, 0]},
-        "expected": [0, 1],
+        "input": {"amount": 1, "order": [0, 1]},
+        "expected": [1, 0],
     },
     {
         "id": "B-pooled",
@@ -2828,7 +2828,7 @@ EXAMPLES = [
             "design_demand": 1,
             "per_head": 1,
             "offer": 1,
-            "stretch": 1.2,
+            "stretch": Fraction(6, 5),
         },
         "expected": {
             "status": ["UP"],
@@ -5058,22 +5058,22 @@ EXAMPLES = [
                 ["str", "1.2"],
             ],
             "equal_pairs": [
-                [["float", 1.5], ["fraction", 3, 2]],
-                [["float", 1.2], ["fraction", 6, 5]],
-                [["float", 1.2], ["fraction", 5404319552844595, 4503599627370496]],
+                [["fraction", 6, 4], ["fraction", 3, 2]],
+                [["fraction", 12, 10], ["fraction", 6, 5]],
+                [["fraction", 6, 5], ["fraction", 5404319552844595, 4503599627370496]],
             ],
         },
         "expected": {
             "values": [
-                "6/5",
-                "11/10",
-                "3/2",
-                "7500000000000001/25000000000000000",
+                "TypeError",
+                "TypeError",
+                "TypeError",
+                "TypeError",
                 "6/5",
                 "4/1",
                 "2/1",
-                "CostStretch factor must be finite (got inf)",
-                "CostStretch fraction numerator must be in [-2^63, 2^63)",
+                "TypeError",
+                "TypeError",
                 "CostStretch fraction denominator must be in [1, 2^63)",
                 "TypeError",
                 "3/1",
@@ -5097,28 +5097,25 @@ EXAMPLES = [
                 ["numpy", "float64", 1e19],
                 ["numpy", "bool_", True],
             ],
-            "equal_pairs": [
-                [["numpy", "float32", 1.2], ["fraction", 6, 5]],
-                [["numpy", "float64", 1.2], ["float", 1.2]],
-            ],
+            "equal_pairs": [[["numpy", "int64", 2], ["int", 2]]],
         },
         "expected": {
             "values": [
-                "6/5",
-                "6/5",
-                "6/5",
-                "3/10",
+                "TypeError",
+                "TypeError",
+                "TypeError",
+                "TypeError",
                 "2/1",
-                "CostStretch factor must be finite (got nan)",
-                "CostStretch factor must be finite (got inf)",
-                "CostStretch fraction numerator must be in [-2^63, 2^63)",
+                "TypeError",
+                "TypeError",
+                "TypeError",
                 "TypeError",
             ],
-            "equal": [True, True],
+            "equal": [True],
         },
     },
     {
-        "id": "KSP-stretch-numpy",
+        "id": "KSP-stretch-large-cost",
         "oracle": "search",
         "input": {
             "edges": [[0, 1, 0, 100000000], [0, 1, 10, 120000001]],
@@ -5126,12 +5123,12 @@ EXAMPLES = [
             "destinations": 1,
             "k": 2,
             "residual": [0, 10],
-            "stretch": ["numpy", "float32", 1.2],
+            "stretch": ["fraction", 6, 5],
         },
         "expected": {"paths": []},
     },
     {
-        "id": "KSP-stretch-numpy-equal",
+        "id": "KSP-stretch-large-cost-equal",
         "oracle": "search",
         "input": {
             "edges": [[0, 1, 0, 100000000], [0, 1, 10, 120000000]],
@@ -5139,7 +5136,7 @@ EXAMPLES = [
             "destinations": 1,
             "k": 2,
             "residual": [0, 10],
-            "stretch": ["numpy", "float32", 1.2],
+            "stretch": ["fraction", 6, 5],
         },
         "expected": {"paths": [[120000000, [1]]]},
     },
@@ -5152,7 +5149,7 @@ EXAMPLES = [
             "destinations": 1,
             "k": 2,
             "residual": [0, 10],
-            "stretch": ["float", 1.2],
+            "stretch": ["fraction", 6, 5],
         },
         "expected": {"paths": [[6, [1]]]},
     },
@@ -5600,25 +5597,25 @@ EXAMPLES = [
         },
         "expected": [
             [
-                "ValueError: to_units takes physical numbers (got dtype object)",
-                "TypeError: to_units takes physical numbers (got dtype object)",
-                "TypeError: to_units takes physical numbers (got dtype object)",
-                "TypeError: to_units takes physical numbers (got dtype object)",
-                "TypeError: to_units takes physical numbers (got dtype object)",
-                "TypeError: to_units takes physical numbers (got dtype object)",
-                "ValueError: to_units takes physical numbers (got dtype object)",
-                "TypeError: to_units takes physical numbers (a float or an array of floats)",
-                "TypeError: to_units takes physical numbers (got dtype bool)",
-                "TypeError: to_units takes a float or a 1-D array of floats",
-                "ValueError: to_units: the amount is at or above the bound of the units domain (2^62 units)",
-                "ValueError: to_units: a negative amount has no unit value",
-                "ValueError: to_units: NaN has no unit value",
-                "valid [1, 3, 0]",
+                "ValueError: to_units: x[0]: to_units takes physical numbers (got dtype object)",
+                "TypeError: to_units: x[0]: to_units takes physical numbers (got dtype object)",
+                "TypeError: to_units: x[0]: to_units takes physical numbers (got dtype object)",
+                "TypeError: to_units: x[0]: to_units takes physical numbers (got dtype object)",
+                "TypeError: to_units: x[0]: to_units takes physical numbers (got dtype object)",
+                "TypeError: to_units: x[0]: to_units takes physical numbers (got dtype object)",
+                "ValueError: to_units: x[1]: to_units takes physical numbers (got dtype object)",
+                "TypeError: to_units: x[0]: to_units takes physical numbers (a float or an array of floats)",
+                "TypeError: to_units: x[0]: to_units takes physical numbers (got dtype bool)",
+                "TypeError: to_units: x[0]: to_units takes a float or a 1-D array of floats",
+                "ValueError: to_units: x[0]: the amount is at or above the bound of the units domain (2^62 units)",
+                "ValueError: to_units: x[0]: a negative amount has no unit value",
+                "ValueError: to_units: x[0]: NaN has no unit value",
+                "ValueError: to_units: x[2]: a positive amount below one unit has no unit value",
                 "valid []",
             ],
             [
-                "valid [2, 5]",
-                "TypeError: to_units takes physical numbers (got dtype object)",
+                "valid [2, 4]",
+                "TypeError: to_units: x[0]: to_units takes physical numbers (got dtype object)",
             ],
             ["TypeError: pybind11 conversion", "TypeError: pybind11 conversion"],
             [
@@ -5688,8 +5685,8 @@ EXAMPLES = [
                 "ValueError: to_units: the amount is at or above the bound of the units domain (2^62 units)",
                 "ValueError: to_units: the amount is at or above the bound of the units domain (2^62 units)",
                 "valid 9007199254740992",
-                "valid 3",
-                "valid 1",
+                "valid 2",
+                "ValueError: to_units: a positive amount below one unit has no unit value",
             ],
             [
                 "valid",
@@ -5752,15 +5749,15 @@ EXAMPLES = [
                 "ValueError: resolution must be a power of two in [2^-32, 2^32]",
             ],
             [
-                "valid [2, 3]",
+                "valid [1, 2]",
                 "TypeError: to_units takes physical numbers (got dtype object)",
                 "TypeError: to_units takes physical numbers (got dtype bool)",
-                "TypeError: to_units takes physical numbers (a float or an array of floats)",
-                "TypeError: to_units takes physical numbers (got dtype bool)",
+                "TypeError: to_units: x[0]: to_units takes physical numbers (a float or an array of floats)",
+                "TypeError: to_units: x[0]: to_units takes physical numbers (got dtype bool)",
                 "TypeError: to_units takes a float or a 1-D array of floats",
-                "valid 3",
-                "valid 3",
-                "ValueError: to_units: the amount is at or above the bound of the units domain (2^62 units)",
+                "valid 2",
+                "valid 2",
+                "ValueError: to_units: x[0]: the amount is at or above the bound of the units domain (2^62 units)",
             ],
         ],
     },
@@ -6604,8 +6601,9 @@ ANALOGUES = {
 
 
 def reference_ha(n, weights):
-    """H(n, w) as docs/semantics.md defines it ("Terms"), in exact integers: the floor of each
-    share, then each remaining unit to the largest w / (assigned + 1), ties to the earlier member."""
+    """H(n, w) from docs/semantics.md ("Splitting whole units"), in exact integers.
+    Start with each share's floor, then give remaining units to the largest
+    w / (assigned + 1), breaking ties in member order."""
     total = sum(weights)
     if not total:
         return [0] * len(weights)

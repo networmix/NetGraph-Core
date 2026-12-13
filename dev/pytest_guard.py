@@ -52,6 +52,7 @@ EXPECTED_OFF_SKIPS = [
         "tests/py/test_flow_policy_fixtures.py::test_an_expected_value_of_another_type_fails[integer as float]"
     ),
     "tests/py/test_flow_policy_fixtures.py::test_every_other_replay_clause_reports_its_operation",
+    "tests/py/test_forwarding_replay.py::test_replay_allocation_failure_publishes_no_partial_result",
     "tests/py/test_getter_allocation.py::test_every_read_survives_python_allocation_failures",
     "tests/py/test_getter_allocation.py::test_every_number_read_raises_memory_error",
     "tests/py/test_getter_allocation.py::test_a_failed_integer_read_raises_memory_error",
@@ -62,6 +63,10 @@ EXPECTED_OFF_SKIPS = [
     "tests/py/test_number_types.py::test_a_cold_conversion_raises_memory_error",
     "tests/py/test_native_allocation.py::test_allocation_hooks_preserve_exception_identity",
     "tests/py/test_native_allocation.py::test_python_allocation_hook_runs_the_call_untraced",
+    "tests/py/test_native_allocation.py::test_native_allocation_failure_raises_and_changes_nothing[place_priority.mesh_capture]",
+    "tests/py/test_native_allocation.py::test_native_allocation_failure_raises_and_changes_nothing[place_priority.capture]",
+    "tests/py/test_native_allocation.py::test_native_allocation_failure_raises_and_changes_nothing[replay_forwarding.priority]",
+    "tests/py/test_native_allocation.py::test_native_allocation_failure_raises_and_changes_nothing[replace.next_hop_order]",
     "tests/py/test_native_allocation.py::test_native_allocation_failure_raises_and_changes_nothing[evaluate_pairs.t1]",
     "tests/py/test_native_allocation.py::test_native_allocation_failure_raises_and_changes_nothing[evaluate_pairs.t2]",
     "tests/py/test_native_allocation.py::test_native_allocation_failure_raises_and_changes_nothing[evaluate_pairs.t2_support]",
@@ -86,6 +91,9 @@ EXPECTED_OFF_SKIPS = [
     (
         "tests/py/test_native_allocation.py::test_native_allocation_failure_raises_and_changes_nothing[capacity.frozen_cache]"
     ),
+    "tests/py/test_native_allocation.py::test_native_allocation_failure_raises_and_changes_nothing[replace.marked_global]",
+    "tests/py/test_native_allocation.py::test_native_allocation_failure_raises_and_changes_nothing[replace.marked_t1]",
+    "tests/py/test_native_allocation.py::test_native_allocation_failure_raises_and_changes_nothing[replace.marked_t2]",
     (
         "tests/py/test_native_allocation.py::test_native_allocation_failure_raises_and_changes_nothing[capacity.global]"
     ),

@@ -117,6 +117,9 @@ struct PolicyAccess {
 };
 
 // The configuration checks of FlowPolicy, shared with the evaluators' argument checks, in
+// Validate the TE mark mask at public boundaries, including an empty batch.
+void check_last_resort(const Graph& graph, const FlowPolicyConfig& config);
+
 // FlowPolicyConfig's order (flow_policy.hpp): the enumeration values, the model matrix with a
 // supplied ShortestPathCache last (`cache` says whether one is supplied), the tunnel models'
 // parameters, edge_weights against num_edges and source_weights against num_nodes. With num_sources (the

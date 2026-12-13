@@ -7,6 +7,7 @@
 #include <memory>
 #include <optional>
 #include <span>
+#include <stdexcept>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -29,10 +30,18 @@ struct PolicyAccess;
 class FrozenCacheHitTally;
 } // namespace detail
 
+// Lossy forwarding stopped at a period-2 cycle or exhausted its round limit.
+class ForwardingConvergenceError : public std::invalid_argument {
+public:
+  using std::invalid_argument::invalid_argument;
+  ~ForwardingConvergenceError() override;
+};
+
 // The tunnel count of the tunnel models, per head: `per_head` in [1, 10000] (checked where a policy
 // or an evaluator uses it); `up_to` (T2 only; T1 rejects it): one common count k in 1..per_head for
-// every head, the smallest whose program carries the live heads' design shares (else the largest
-// live-share score, then the smallest count; no promise of whole-demand lossless delivery).
+// every head, chosen by largest ordinary live-share score (capped by the live design share),
+// then fewest marked planned units if supplied, then smallest count. No promise of whole-demand
+// lossless delivery.
 struct TunnelCount {
   std::int64_t per_head {1};
   bool up_to {false};
@@ -79,10 +88,10 @@ struct TunnelCount {
 //   bandwidth: first the largest common size U (quota flows of K = a k path units, a live heads),
 //   then for a finite design D the working size u = min(U, max(1, max live ceil(RR(D, H, i) / k)))
 //   (unlimited: U), then the cheapest routes (the route-cost sum J), then with prefer_headroom
-//   the smallest headroom penalty (each tunnel on a link pays floor(2^32 (B - V + j u) / B) for its
-//   slot j, B the static capacity), then one fixed unit-by-unit augmentation (fewest arcs, then the
-//   smallest arc keys). k = tunnel_count.per_head, or with up_to the smallest count in 1..per_head whose
-//   program carries the live part of D (else the best, then the smallest count). U = 0 with live
+//   the smallest headroom penalty (each tunnel on a nonexempt link pays floor(2^32 (B - V + j u) / B)
+//   for its slot j, B the static capacity), then one fixed unit-by-unit augmentation (fewest arcs, then the
+//   smallest arc keys). With last_resort, first minimize marked edge-slots at u. The count follows
+//   TunnelCount above. U = 0 with live
 //   heads, or no live head, gives a program without tunnels that keeps the roster. Forwarding is
 //   the program's: round robin over the heads, then over a head's tunnels. Its program: the
 //   tunnels (index j * H + i, weight 1, planned u); the plan names U, u, s* and the objectives.
@@ -106,6 +115,8 @@ struct DistributedTE {
   Amount min_unreserved_bandwidth {0};
   RouteTieBreak tie_break {RouteTieBreak::FewerHops};
   bool parallel_edges {true};
+  // An edge-only Eligibility, used as a cost priority rather than as an exclusion.
+  std::shared_ptr<const Eligibility> last_resort {};
 };
 // CentralizedTE requires its source allocation: there is no default constructor.
 struct CentralizedTE {
@@ -117,13 +128,15 @@ struct CentralizedTE {
   std::shared_ptr<const std::vector<Amount>> source_weights {};
   std::shared_ptr<const PredecessorDAG> support {};
   std::optional<TunnelCount> tunnel_count {};
+  std::shared_ptr<const Eligibility> last_resort {};  // as in DistributedTE
   friend bool operator==(const CentralizedTE&, const CentralizedTE&) = default;
 };
 struct Pinned {
   std::shared_ptr<const ForwardingProgram> program {};
   std::shared_ptr<const Eligibility> black_holes {};
 };
-using Routing = std::variant<ShortestPaths, DistributedTE, CentralizedTE, Pinned>;
+// CentralizedTE has no default constructor, so a Routing always names a model.
+using Routing = std::variant<CentralizedTE, ShortestPaths, DistributedTE, Pinned>;
 
 // One demand's settings: the routing model, which holds every option it reads, and the admission.
 // A policy or an evaluator checks the configuration when it uses it (the fields remain
@@ -154,8 +167,11 @@ using Routing = std::variant<ShortestPaths, DistributedTE, CentralizedTE, Pinned
 // before any Eligibility) and multipath = false requires tie_break = FewerHops. The tunnel limit
 // (T1, T2): roster heads times the tunnel count (the largest count for up_to) at most 2^30 - 1.
 struct FlowPolicyConfig {
-  Routing routing {ShortestPaths {}};
-  Admission admission {Admission::Lossless};
+  FlowPolicyConfig(Routing routing, Admission admission = Admission::Lossless)
+      : routing(std::move(routing)), admission(admission) {}
+
+  Routing routing;
+  Admission admission;
 };
 
 // Optional outputs of a placement (absent unless requested): edge_flows (this policy's own
@@ -261,8 +277,9 @@ struct TunnelPlan {
 // is not recomputed (forward, Pinned, ShortestPaths increments) sets none of them; a controller's
 // re-solve that changes a path's amount is a weight change; an identical replace sets none.
 // State: program (when requested: the installed program after the call; evaluate: the computed one;
-// null without the output flag or before the epoch's first preparation), plan (T1 and T2: the setup of that program; nullopt for every
-// other model, Pinned over a tunnel program too), requested (the sum of the requests;
+// null without the output flag or before the epoch's first preparation), plan (T1 and T2: the
+// setup of that program; in a captured priority row: the plan of its single bound set, if any;
+// nullopt otherwise), requested (the sum of the requests;
 // nullopt after +inf), offered (Lossy only: the traffic actually sent; the first-hop injection of a
 // Lossy +inf), admitted (Lossless: the total carried; Lossy: offered), delivered, unadmitted
 // (Lossless: requested - delivered, nullopt after +inf; Lossy: 0), source_drops and edge_drops
@@ -453,7 +470,7 @@ using Action = std::variant<Place, Replace, Forward>;
 // Several policies of one ledger in one operation, validated whole, then computed, then published
 // once (one atomic exchange of every policy's records, then their epochs): an exception leaves the
 // ledger and every policy unchanged. Results in list order, each the scalar call's fields for its
-// policy.
+// policy. Normal shortfalls, lost traffic and down tunnels are still valid results.
 //
 // Ordered: each action runs in list order on a private working state (the ledger's carried loads and
 // holds as the earlier actions left them) exactly as its scalar call would; its outputs (residual,
@@ -472,7 +489,7 @@ using Action = std::variant<Place, Replace, Forward>;
 //
 // Validation has two passes in the order below: arguments/immutable objects first, then mutable
 // state under the gate. Nothing computes before both passes finish. The ledger (a moved-from one:
-// std::logic_error), `mode` a BatchMode value (`mode: <v> is not a value of BatchMode`); then each
+// std::logic_error), `mode` a BatchMode value (`mode: <v> is not a value of BatchMode`), then each
 // action's argument checks in list order: `list policy belongs to another
 // ledger`; `duplicate policy in list` (at the second occurrence); Simultaneous only, in this order,
 // `SIMULTANEOUS does not accept Place`, `SIMULTANEOUS Replace requires ShortestPaths EQUAL or WEIGHTED,

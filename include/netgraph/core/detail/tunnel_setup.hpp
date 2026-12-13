@@ -9,6 +9,7 @@
 #include <span>
 #include <vector>
 
+#include "netgraph/core/detail/int128.hpp"
 #include "netgraph/core/detail/program_data.hpp"
 #include "netgraph/core/eligibility.hpp"
 #include "netgraph/core/flow_policy.hpp"
@@ -17,6 +18,13 @@
 #include "netgraph/core/types.hpp"
 
 namespace netgraph::core::detail {
+
+struct PolicyEngine;
+
+// An individual CSPF slot. The caller owns the setup view and any debit.
+[[nodiscard]] TunnelSetupResult setup_t1_slot(const Graph& graph, const Eligibility* eligibility,
+    NodeId head, std::span<const NodeId> destinations, const DistributedTE& routing, Cost baseline,
+    Amount width, std::span<const Amount> unreserved, const Eligibility* marks);
 
 // T1's setup for the design volume D (< 2^62) over the roster's H heads (ascending)
 // with N = ca.tunnel_count.per_head tunnels each: head i's share RR(D, H, i), its tunnel j's request
@@ -29,9 +37,12 @@ namespace netgraph::core::detail {
 // costs toward the allowed `destinations` (its scores read U); then the ceiling:
 // AbsoluteCost(c) inclusive, CostStretch(f) as cost <= f * c0 exactly (`c0`: the pool baseline, read only
 // for CostStretch). Up: the request is subtracted from U on every edge of the path (U is consumed).
-// The tunnels come in round order (index = position: round * H + slot).
+// With last_resort, choose by marked edges before the ordinary cost and ties, keeping the
+// reservation and the ordinary ceiling. Null builds the ordinary setup. The tunnels come
+// in round order (index = position: round * H + slot).
 [[nodiscard]] std::vector<TunnelSetupResult> setup_distributed_te_tunnels(const Graph& graph, const Eligibility* eligibility, std::span<const NodeId> reachable_sources,
-                                                std::span<const NodeId> destinations, const DistributedTE& ca, Cost c0, Amount D, std::vector<Amount> U);
+                                                std::span<const NodeId> destinations, const DistributedTE& ca, Cost c0, Amount D, std::vector<Amount> U,
+                                                const Eligibility* last_resort);
 
 // T2's layout on V (dense, E entries: the free capacity with this policy's own
 // traffic released) for the roster's H heads (ascending) toward the allowed `destinations`
@@ -56,12 +67,13 @@ struct T2Layout {
 };
 [[nodiscard]] T2Layout t2_layout(const Graph& g, const Eligibility* eligibility, std::span<const NodeId> roster,
                                  std::span<const NodeId> destinations, const TunnelCount& tunnels, bool headroom,
-                                 std::optional<Amount> design, std::span<const Amount> V);
+                                 std::optional<U128> design, std::span<const Amount> V,
+                                 const Eligibility* last_resort = nullptr);
 
 // T2's objectives of a count vector x over `edges` (x[i] tunnels on edges[i]) at size u >= 1
 // on V (dense, E entries): the route cost J = sum cost x and, with `headroom`, the headroom penalty
-// Phi = the sum over links of capacity B > 0 of floor(2^32 (B - V + j u) / B) for j = 1..x (each
-// link's sum in closed form). Exact 128-bit: J < K (cost sum) < 2^92; Phi <= 2^32 sum x, where
+// Phi = the sum over nonexempt links of capacity B > 0 of floor(2^32 (B - V + j u) / B) for
+// j = 1..x (each link's sum in closed form). Exact 128-bit: J < K (cost sum) < 2^92; Phi <= 2^32 sum x, where
 // sum x counts every link of every tunnel (sum x < 2^62; Phi itself can pass 2^64 for valid
 // inputs), so Phi < 2^94. With `headroom`, a link of capacity B > 0 requires V <= B and x u <= V
 // (std::logic_error otherwise).
@@ -74,5 +86,9 @@ struct T2Objectives {
 
 // The heads' design shares RR(D, H, i) as (head, share) in roster order (TunnelPlan::design_by_head).
 [[nodiscard]] std::vector<std::pair<NodeId, Amount>> design_by_head(std::span<const NodeId> reachable_sources, Amount D);
+
+[[nodiscard]] TunnelPlan distributed_te_plan(const PolicyEngine& pe, Amount design, const ForwardingProgram* program);
+[[nodiscard]] TunnelPlan t2_plan(const PolicyEngine& pe, std::optional<Amount> design, const T2Layout& layout,
+                                 std::size_t tunnel_count, Amount max_lossless_offer);
 
 } // namespace netgraph::core::detail

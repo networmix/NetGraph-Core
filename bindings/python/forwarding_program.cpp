@@ -62,9 +62,9 @@ void register_program(py::module_& m) {
                           "A tunnel's state. UP; INSUFFICIENT_BANDWIDTH and COST_CEILING_EXCEEDED: T1's setup left it down (no path\n"
                           "passes the bandwidth filter, or the cheapest exceeds the cost ceiling): no path, weight 0, and it\n"
                           "stays down in every forwarding of its program; and in one forwarding only (a by_tunnel row)\n"
-                          "FAILED: its path touches a node or an edge the forwarding policy's Eligibility excludes, so it\n"
-                          "gets nothing and its head splits over its other entries (replay), and BLACKHOLED: up, but its\n"
-                          "path reaches a black hole of stale forwarding, where its traffic is dropped.")
+                          "FAILED: withdrawn by its head's switchover or by a Pinned policy's Eligibility, so it gets\n"
+                          "nothing; BLACKHOLED: kept in the split, but its path reaches a down or black-holed element,\n"
+                          "where traffic is dropped at the first break.")
       .value("UP", TunnelStatus::Up)
       .value("INSUFFICIENT_BANDWIDTH", TunnelStatus::InsufficientBandwidth)
       .value("COST_CEILING_EXCEEDED", TunnelStatus::CostCeilingExceeded)
