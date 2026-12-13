@@ -264,14 +264,12 @@ def test_path_cost_hops_and_to_dag():
     dag = p.to_dag()
     assert list(dag.parent_offsets()) == [0, 0, 2, 3]
     assert list(dag.via_edges()) == [0, 1, 3]
-    assert p.graph_uid() == g.uid()
     assert ngc.Path(g, [[1, 0], [3]]) == p
     assert ngc.Path(g, [[0, 1], [3]]) != p
     assert hash(ngc.Path(g, [[1, 0], [3]])) == hash(p)
     # Equality includes the graph: the same hops on a twin graph (the same arrays, another uid).
     twin = build(3, G_EDGES)
     there = ngc.Path(twin, [[1, 0], [3]])
-    assert there.graph_uid() == twin.uid() != g.uid()
     assert there.hops() == p.hops() and there.cost() == p.cost()
     assert there != p and not there == p
 

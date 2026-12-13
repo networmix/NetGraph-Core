@@ -27,7 +27,7 @@
 
   Routes at u: count vectors x with x[e] <= b[e] = min(K, floor(V[e] / u)); minimum
   J = sum cost * x, then (prefer_headroom) minimum Phi = sum over slots of floor(2^32 (B - V + j u) / B)
-  (B: static capacity; j u <= V, so a slot price is an integer in [0, 2^32]), then the canonical
+  (B: static capacity; j u <= V, so a slot price is an integer in [0, 2^32]; exempt edges pay zero), then the canonical
   unit augmentation: K units from zero flow, each on the residual root-to-sink path of minimum
   (J, Phi) price, then fewest arcs, then the smallest sequence of arc keys ((0, EdgeId, direction)
   for links, (1, head, direction) for root arcs, (2, destination, direction) for sink arcs). One
@@ -39,8 +39,8 @@
   (reduced prices stay non-negative: a negative one is an internal error). Per link at most two
   residual arcs: forward at slot x + 1 (x < b), reverse at slot x (x > 0); reverse root and sink
   arcs never lie on a simple root-to-sink path and are not kept. J < K * (cost sum) < 2^92 and
-  Phi <= 2^32 * sum x < 2^94 (sum x counts every link of every tunnel, so Phi can pass 2^64): 128-bit,
-  each link's slot prices summed in closed form (t2_objectives).
+  Phi <= 2^32 * sum x < 2^94 (the sum counts only charged links, and Phi can pass 2^64): 128-bit,
+  each charged link's slot prices summed in closed form (t2_objectives).
 
   Program: x cut into unit paths per live head in ascending NodeId, each the walk along the
   smallest positive EdgeId (decompose(), the controllers' cut, its paths expanded into units);
@@ -54,8 +54,9 @@
   [M U, M (U + 1)); unlimited D: G(F'(k))) lies between G(min(D, M U)) and G(min(D, M (U + 1) - 1)):
   a lower bound equal to G(D) selects k without its program, an upper bound at most the
   incumbent's skips k; nothing else is skipped. The smallest k reaching G(D) wins, else the
-  largest score, then the smallest k; it is then laid out at its own u. F'(k), M (U + 1) and the
-  bounds reach 2^92 (dead heads make M larger than K): 128-bit.
+  largest score, then the smallest k. With marks, score the ordinary layout as before, then among
+  the best scores minimize marked slots times each count's working size u before the smallest k.
+  F'(k), M (U + 1) and the bounds reach 2^92 (dead heads make M larger than K): 128-bit.
 */
 #include <algorithm>
 #include <bit>
@@ -67,6 +68,7 @@
 #include <tuple>
 #include <utility>
 
+#include "netgraph/core/detail/graph_access.hpp"
 #include "netgraph/core/detail/min_cost_flow.hpp"
 #include "netgraph/core/detail/int128.hpp"
 #include "netgraph/core/detail/tunnel_setup.hpp"
@@ -351,7 +353,8 @@ struct Key {
 
 // The count vector of the canonical augmentation (aligned with q.edges) for k tunnels per live
 // head at size u.
-std::vector<Amount> canonical(const Base& b, const Quota& q, std::int64_t k, Amount u, bool headroom) {
+std::vector<Amount> canonical(const Base& b, const Quota& q, std::int64_t k, Amount u, bool headroom,
+                              const Eligibility* last_resort) {
   const auto& g = b.g;
   const Amount K = static_cast<Amount>(q.live.size()) * k;
   const auto src = g.edge_sources();
@@ -374,6 +377,7 @@ std::vector<Amount> canonical(const Base& b, const Quota& q, std::int64_t k, Amo
     EdgeId e {0};
     std::int32_t tail {0};
     std::int32_t head {0};
+    bool charge_headroom {false};
     Amount slots {0};
     Amount x {0};
     Pair fwd {};  // the price of slot x + 1
@@ -385,7 +389,9 @@ std::vector<Amount> canonical(const Base& b, const Quota& q, std::int64_t k, Amo
     const Amount s = std::min(K, q.cap_v[i] / u);
     if (s == 0) continue;
     const auto e = static_cast<std::size_t>(q.edges[i]);
-    links.push_back(Link {i, q.edges[i], add_node(src[e]), add_node(dst[e]), s});
+    const I128 price = route_price(cost[e], last_resort != nullptr && !last_resort->allows_edge(q.edges[i]));
+    links.push_back(Link {i, q.edges[i], add_node(src[e]), add_node(dst[e]),
+                          headroom && !GraphAccess::headroom_exempt(g, e), s, 0, {price, 0}, {I128 {} - price, 0}});
   }
   const auto L = static_cast<std::int32_t>(node_of.size());
   const std::int32_t root = L;
@@ -396,14 +402,12 @@ std::vector<Amount> canonical(const Base& b, const Quota& q, std::int64_t k, Amo
     const auto s = local[static_cast<std::size_t>(d)];
     if (s >= 0) is_dst[static_cast<std::size_t>(s)] = 1;
   }
-  auto price = [&](const Link& l, Amount j) -> Pair {
-    const auto ei = static_cast<std::size_t>(l.e);
-    const Amount B = cap[ei];
-    return {I128(cost[ei]), I128(headroom && B > 0 ? slot_price(B, b.V[ei], j, u) : 0)};
-  };
   auto reprice = [&](Link& l) {
-    if (l.x < l.slots) l.fwd = price(l, l.x + 1);
-    if (l.x > 0) l.rev = Pair {} - price(l, l.x);
+    if (!l.charge_headroom) return;
+    const auto ei = static_cast<std::size_t>(l.e);
+    const Amount B = cap[ei];  // a slot at u >= 1 implies B >= V >= u
+    if (l.x < l.slots) l.fwd.p = slot_price(B, b.V[ei], l.x + 1, u);
+    if (l.x > 0) l.rev.p = -slot_price(B, b.V[ei], l.x, u);
   };
   for (auto& l : links) reprice(l);
   // Per local node its forward links (by tail) and reverse links (by head), CSR.
@@ -587,11 +591,21 @@ struct Laid {
   std::vector<TunnelSetupResult> tunnels {};
   Counter128 route_cost {};
   Counter128 headroom_penalty {};
+  U128 marked_units {};
 };
 
-Laid lay(const Base& b, const Quota& q, std::int64_t k, Amount u, bool headroom) {
+Laid lay(const Base& b, const Quota& q, std::int64_t k, Amount u, bool headroom, const Eligibility* last_resort = nullptr) {
   const auto& g = b.g;
-  const auto x = canonical(b, q, k, u, headroom);
+  const auto x = canonical(b, q, k, u, headroom, last_resort);
+  Laid out;
+  if (last_resort != nullptr) {
+    // Each marked direction contributes its occupied slots times their common planned size.
+    for (std::size_t i = 0; i < q.edges.size(); ++i) {
+      if (!last_resort->allows_edge(q.edges[i])) {
+        out.marked_units = add(out.marked_units, mul_u64(static_cast<std::uint64_t>(x[i]), static_cast<std::uint64_t>(u)));
+      }
+    }
+  }
   std::vector<Amount> dense(static_cast<std::size_t>(g.num_edges()), 0);
   for (std::size_t i = 0; i < q.edges.size(); ++i) dense[static_cast<std::size_t>(q.edges[i])] = x[i];
   const auto objectives = t2_objectives(g, q.edges, x, b.V, u, headroom);
@@ -607,7 +621,6 @@ Laid lay(const Base& b, const Quota& q, std::int64_t k, Amount u, bool headroom)
     if (static_cast<std::int64_t>(rows.size()) != k) internal("a live head's paths are not k");
     std::sort(rows.begin(), rows.end());
   }
-  Laid out;
   out.route_cost = objectives.route_cost;
   out.headroom_penalty = objectives.headroom_penalty;
   out.tunnels.reserve(q.live.size() * static_cast<std::size_t>(k));
@@ -627,8 +640,9 @@ Laid lay(const Base& b, const Quota& q, std::int64_t k, Amount u, bool headroom)
 
 // G(z): the live heads' part of a round-robin total z over the H roster positions.
 U128 live_part(const Quota& q, std::int64_t H, U128 z) noexcept {
-  const auto [per, rest] = divmod(z, static_cast<std::uint64_t>(H));
-  U128 g = mul_u64(per, q.live.size());
+  const auto [per, rest] = divmod_wide(z, static_cast<std::uint64_t>(H));
+  U128 g = mul_u64(per.lo, q.live.size());
+  g.hi += per.hi * q.live.size();  // live heads are a subset, so their total is at most z
   for (std::int64_t i : q.live_pos) {
     if (static_cast<std::uint64_t>(i) < rest) g = add(g, u128(1));
   }
@@ -675,18 +689,22 @@ U128 live_budget(const Base& b, const std::vector<TunnelSetupResult>& tunnels, s
 
 // The working size of a finite design D at count k: the largest live design share per tunnel,
 // at least 1, at most U.
-Amount working_size(const Quota& q, std::int64_t H, std::int64_t k, Amount U, std::optional<Amount> design) {
+Amount working_size(const Quota& q, std::int64_t H, std::int64_t k, Amount U, std::optional<U128> design) {
   if (!design.has_value()) return U;
-  Amount need = 1;
-  for (std::int64_t i : q.live_pos) need = std::max(need, (round_robin_share(*design, H, i) + k - 1) / k);
-  return std::min(U, need);
+  const auto [per, rest] = divmod_wide(*design, static_cast<std::uint64_t>(H));
+  const auto first_live = static_cast<std::uint64_t>(*std::min_element(q.live_pos.begin(), q.live_pos.end()));
+  const U128 share = first_live < rest ? add(per, u128(1)) : per;
+  const auto count = static_cast<std::uint64_t>(k);
+  if (!(share < mul_u64(static_cast<std::uint64_t>(U), count))) return U;
+  const auto [size, tail] = divmod_wide(share, count);
+  return std::max(Amount {1}, static_cast<Amount>(size.lo + (tail != 0 ? 1 : 0)));
 }
 
 } // namespace
 
 T2Layout t2_layout(const Graph& g, const Eligibility* elig, std::span<const NodeId> roster,
-                   std::span<const NodeId> dests, const TunnelCount& tunnels, bool headroom, std::optional<Amount> design,
-                   std::span<const Amount> V) {
+                   std::span<const NodeId> dests, const TunnelCount& tunnels, bool headroom, std::optional<U128> design,
+                   std::span<const Amount> V, const Eligibility* last_resort) {
   const Base b = make_base(g, elig, roster, dests, V);
   const Quota q = make_quota(b);
   const auto H = static_cast<std::int64_t>(roster.size());
@@ -696,15 +714,15 @@ T2Layout t2_layout(const Graph& g, const Eligibility* elig, std::span<const Node
   if (q.live.empty()) return out;
   std::int64_t k = tunnels.per_head;
   Amount U = 0;
-  std::optional<Laid> cached;  // the chosen count's program at U(k), when "up to" built it
+  const auto* mark = last_resort != nullptr && last_resort->uid() != 0 ? last_resort : nullptr;
+  // At U(k) for ordinary scoring, or at the final working size for marked count selection.
+  std::optional<Laid> cached;
   if (!tunnels.up_to) {
     U = Sizing(b, q, k).common(q.max_v);
   } else {
     // Scores are live parts of totals (below 2^63); `target` is G(D) for a finite design.
-    const std::optional<U128> D = design.has_value() ? std::optional<U128>(u128(static_cast<std::uint64_t>(*design)))
-                                                     : std::nullopt;
-    const std::optional<U128> target = D.has_value() ? std::optional<U128>(live_part(q, H, *D)) : std::nullopt;
-    auto capped = [&](U128 z) { return D.has_value() && *D < z ? *D : z; };
+    const std::optional<U128> target = design.has_value() ? std::optional<U128>(live_part(q, H, *design)) : std::nullopt;
+    auto capped = [&](U128 z) { return design.has_value() && *design < z ? *design : z; };
     k = 1;
     U128 best {};
     Amount limit = q.max_v;
@@ -717,22 +735,37 @@ T2Layout t2_layout(const Graph& g, const Eligibility* elig, std::span<const Node
       const auto M = static_cast<std::uint64_t>(H * c);
       const U128 lower = live_part(q, H, capped(mul_u64(M, static_cast<std::uint64_t>(Uc))));
       const U128 upper = live_part(q, H, capped(sub(mul_u64(M, static_cast<std::uint64_t>(Uc) + 1), u128(1))));
-      if (target.has_value() && lower == *target) {
+      const bool reaches_design = target.has_value() && lower == *target;
+      if (mark == nullptr && reaches_design) {
         k = c;
         U = Uc;
         cached.reset();
         break;
       }
-      if (!(best < upper)) continue;
-      Laid at_u = lay(b, q, c, Uc, headroom);
-      const U128 score = live_part(q, H, capped(live_budget(b, at_u.tunnels, H, c, Uc)));
-      if (best < score) {
-        best = score;
-        k = c;
-        U = Uc;
+      if (upper < best || (mark == nullptr && upper == best)) continue;
+      // Preserve the ordinary admission score. Marks only rank layouts at the same score.
+      std::optional<Laid> at_u;
+      U128 score = lower;
+      if (!reaches_design) {
+        at_u = lay(b, q, c, Uc, headroom);
+        score = live_part(q, H, capped(live_budget(b, at_u->tunnels, H, c, Uc)));
+      }
+      if (score < best) continue;
+      if (mark != nullptr) {
+        if (score == best && cached && cached->marked_units == U128 {}) continue;
+        const Amount planned = working_size(q, H, c, Uc, design);
+        auto candidate = lay(b, q, c, planned, headroom, mark);
+        // Ascending counts already give the smallest count for equal marked units.
+        if (score == best && cached && !(candidate.marked_units < cached->marked_units)) continue;
+        cached = std::move(candidate);
+      } else {
+        if (!(best < score)) continue;
         cached = std::move(at_u);
       }
-      if (target.has_value() && score == *target) break;
+      best = score;
+      k = c;
+      U = Uc;
+      if (target.has_value() && score == *target && (mark == nullptr || cached->marked_units == U128 {})) break;
     }
   }
   out.count = k;
@@ -744,7 +777,8 @@ T2Layout t2_layout(const Graph& g, const Eligibility* elig, std::span<const Node
   }
   std::tie(out.fluid_num, out.fluid_den) = Sizing(b, q, k).fluid(U);
   out.planned = working_size(q, H, k, U, design);
-  Laid laid = cached.has_value() && out.planned == U ? std::move(*cached) : lay(b, q, k, out.planned, headroom);
+  Laid laid = cached.has_value() && (mark != nullptr || out.planned == U)
+                  ? std::move(*cached) : lay(b, q, k, out.planned, headroom, mark);
   out.tunnels = std::move(laid.tunnels);
   out.route_cost = laid.route_cost;
   out.headroom_penalty = laid.headroom_penalty;
@@ -763,7 +797,7 @@ T2Objectives t2_objectives(const Graph& g, std::span<const EdgeId> edges, std::s
     J = add(J, mul_u64(static_cast<std::uint64_t>(cost[e]), static_cast<std::uint64_t>(x[i])));
     if (!headroom || cap[e] == 0) continue;
     if (V[e] > cap[e] || x[i] > V[e] / u) internal("a link's slots exceed its free capacity");
-    Phi = add(Phi, slot_price_sum(cap[e], V[e], u, x[i]));
+    if (!GraphAccess::headroom_exempt(g, e)) Phi = add(Phi, slot_price_sum(cap[e], V[e], u, x[i]));
   }
   return {Counter128 {J.hi, J.lo}, Counter128 {Phi.hi, Phi.lo}};
 }

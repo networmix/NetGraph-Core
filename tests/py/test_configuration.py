@@ -625,11 +625,11 @@ def _stub_bool_parameters():
 
 
 def _bool_parameters():
-    # Every bool parameter of the API (the configuration values and the search options), with
-    # how to read the value back; test_bools_are_strict checks the list against the stub.
+    # Every bool parameter of the API and how to observe its value.
     g = build(2, [(0, 1, 1, 1), (0, 1, 1, 1)])
     dag = ngc.PredecessorDAG.from_csr(g, [0, 0, 2], [0, 0], [0, 1])
     S = ngc.SourceAllocation.EQUAL
+
     params = [
         (
             "ShortestPaths.__init__:multipath",

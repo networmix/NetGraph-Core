@@ -174,22 +174,22 @@ Pol make(const std::shared_ptr<const Graph>& g, const std::vector<NodeId>& s, co
 }
 
 FlowPolicyConfig shortest_paths_policy(RouteAllocation placement = EB, Admission admission = LOSSLESS) {
-  return FlowPolicyConfig {.routing = netgraph::core::test::shortest_paths(placement), .admission = admission};
+  return FlowPolicyConfig {netgraph::core::test::shortest_paths(placement), admission};
 }
 FlowPolicyConfig weighted(Admission admission, WeightBasis basis, std::vector<Amount> edge_weights = {}) {
   ShortestPaths sp = netgraph::core::test::shortest_paths(W);
   sp.weight_basis = basis;
   if (basis == WeightBasis::Explicit) sp.edge_weights = std::make_shared<const std::vector<Amount>>(std::move(edge_weights));
-  return FlowPolicyConfig {.routing = sp, .admission = admission};
+  return FlowPolicyConfig {sp, admission};
 }
 FlowPolicyConfig global(std::optional<SourceAllocation> source_allocation = std::nullopt, std::shared_ptr<const PredecessorDAG> support = nullptr) {
-  return FlowPolicyConfig {.routing = centralized(source_allocation.value_or(SourceAllocation::Optimized), std::move(support))};
+  return FlowPolicyConfig {centralized(source_allocation.value_or(SourceAllocation::Optimized), std::move(support))};
 }
 FlowPolicyConfig pinned_config(std::shared_ptr<const ForwardingProgram> prog, Admission admission = LOSSLESS,
                                std::shared_ptr<const Eligibility> black_holes = nullptr) {
-  return FlowPolicyConfig {.routing = Pinned {std::move(prog), std::move(black_holes)}, .admission = admission};
+  return FlowPolicyConfig {Pinned {std::move(prog), std::move(black_holes)}, admission};
 }
-FlowPolicyConfig capacity_aware() { return FlowPolicyConfig {.routing = DistributedTE {TunnelCount {1}}}; }
+FlowPolicyConfig capacity_aware() { return FlowPolicyConfig {DistributedTE {TunnelCount {1}}}; }
 
 Pol pinned(const std::shared_ptr<const Graph>& g, const std::shared_ptr<const ForwardingProgram>& prog,
            Admission admission = LOSSLESS, std::shared_ptr<const Eligibility> elig = nullptr,
@@ -561,7 +561,7 @@ TEST(WeightBases, WeightedWithHeadroom) {
   ShortestPaths headroom = netgraph::core::test::shortest_paths(W);
   headroom.tie_break = RouteTieBreak::HigherHeadroom;
   headroom.multipath = false;
-  const FlowPolicyConfig cfg {.routing = headroom};
+  const FlowPolicyConfig cfg {headroom};
   auto p = make(g, {0}, {1}, cfg, nullptr, std::make_shared<FlowLedger>(g, Amounts {2, 10}));
   EXPECT_EQ(p->place(12).call_delivered, 10);
 }
@@ -736,7 +736,7 @@ TEST(FromRoutes, CheckedPlansAreSharedAndOwned) {
     ASSERT_FALSE(retained.expired());  // before any read through a borrowed plan
     {
       FlowLedger ledger(g);
-      FlowPolicy p(ledger, sources, destinations, {.routing = Pinned {prog, nullptr}});
+      FlowPolicy p(ledger, sources, destinations, {Pinned {prog, nullptr}});
       const auto result = p.place(4);
       EXPECT_EQ(result.call_delivered, k == 4 ? 0 : 4);
       EXPECT_EQ(ledger.carried(), expected_carried[k]);
@@ -1035,6 +1035,7 @@ TEST(ProgramCycles, PeriodTwo) {
   const auto ledger = ledger_state(*p.ledger);
   const auto before = epoch(*p.p);
   EXPECT_EQ(error_of([&] { (void)p->replace(3); }), kPeriodTwo);
+  EXPECT_THROW((void)p->replace(3), ForwardingConvergenceError);
 #if NETGRAPH_CORE_PRIVATE_HOOKS
   // The error comes at round 3, the first round whose state equals the one two rounds before.
   EXPECT_EQ(detail::thread_lossy_counters().groups, 1);
@@ -1054,6 +1055,7 @@ TEST(ProgramCycles, RoundLimit) {
   const auto prog = tunnels(*lim, {6}, {7}, {{6, {8, 0, 1, 5, 6, 2, 4}, 2}, {6, {9, 2, 3, 0, 1, 5, 7}, 3}});
   auto p = pinned(lim, prog, LOSSY);
   EXPECT_EQ(error_of([&] { (void)p->replace(3); }), kRoundLimit);
+  EXPECT_THROW((void)p->replace(3), ForwardingConvergenceError);
 #if NETGRAPH_CORE_PRIVATE_HOOKS
   EXPECT_EQ(detail::thread_lossy_counters().rounds, 192);
 #endif
@@ -2349,15 +2351,17 @@ TEST(SharedPreparation, PooledProgramsOwnOneBasisAndNoSourceDag) {
   const auto g = std::make_shared<const Graph>(make_graph(6, {
       {0, 2, 100, 1}, {1, 2, 100, 3}, {2, 3, 5, 2}, {2, 4, 6, 1}, {4, 3, 6, 1}, {5, 3, 7, 1}}));
   // Both shared continuations cost2; source costs are1+2=3 and3+2=5. Source5's edge is outside U.
-  // The two continuation capacities sum11; their 6/5 split admits11, with source shares6/5.
+  // The lower next device is the five-unit branch. Equal fits 5/5, but 6/5 would
+  // overload it. Weighted and Optimized can use the full 5/6.
   for (const auto allocation : {EB, W, MF}) {
+    const Amount want = allocation == EB ? 10 : 11;
     std::shared_ptr<const ForwardingProgram> retained;
     std::weak_ptr<const PredecessorDAG> record_route;
     {
       FlowLedger ledger(g);
       FlowPolicy policy(ledger, v({0, 1}), v({3}), shortest_paths_policy(allocation));
       const auto first = policy.replace(21, std::nullopt, OutputOptions {.program = true});
-      EXPECT_EQ(first.delivered, 11);
+      EXPECT_EQ(first.delivered, want);
       retained = first.program;
       const auto& data = detail::ProgramAccess::data(*retained);
       ASSERT_TRUE(data.common_replay_support);
@@ -2383,8 +2387,8 @@ TEST(SharedPreparation, PooledProgramsOwnOneBasisAndNoSourceDag) {
     // Keeping the program must not keep any source's record DAG alive.
     EXPECT_TRUE(record_route.expired());
     FlowLedger replay_ledger(g);
-    FlowPolicy replay(replay_ledger, v({0, 1}), v({3}), {.routing = Pinned {retained, nullptr}});
-    EXPECT_EQ(replay.replace(21, std::nullopt, OutputOptions {.program = true}).delivered, 11);
+    FlowPolicy replay(replay_ledger, v({0, 1}), v({3}), {Pinned {retained, nullptr}});
+    EXPECT_EQ(replay.replace(21, std::nullopt, OutputOptions {.program = true}).delivered, want);
   }
 }
 
@@ -2651,7 +2655,7 @@ TEST(FromDag, EqualsShortestPaths) {
     const auto program = from_dag(*g, {0, 1, 2, 3}, o);
     for (const Amount offer : {1, 2, 3, 4, 5}) {
       auto a = make(g, v({0, 1}), v({3}), shortest_paths_policy(k, LOSSY), mask);
-      auto b = make(g, v({0, 1}), v({3}), FlowPolicyConfig {.routing = Pinned {program, nullptr}, .admission = LOSSY}, mask);
+      auto b = make(g, v({0, 1}), v({3}), FlowPolicyConfig {Pinned {program, nullptr}, LOSSY}, mask);
       const auto x = a->place(offer, OutputOptions {.by_source = true});
       const auto y = b->place(offer, OutputOptions {.by_source = true});
       EXPECT_EQ(x.call_delivered, y.call_delivered) << offer;
@@ -2663,7 +2667,7 @@ TEST(FromDag, EqualsShortestPaths) {
       }
     }
     auto a = make(g, v({0, 1}), v({3}), shortest_paths_policy(k), mask);
-    auto b = make(g, v({0, 1}), v({3}), FlowPolicyConfig {.routing = Pinned {program, nullptr}}, mask);
+    auto b = make(g, v({0, 1}), v({3}), FlowPolicyConfig {Pinned {program, nullptr}}, mask);
     const Amount bound = a->place(INF, OutputOptions {.by_source = true}).call_delivered;
     EXPECT_EQ(bound, b->place(INF, OutputOptions {.by_source = true}).call_delivered);
     return bound;
@@ -2813,7 +2817,7 @@ TEST(Program, SparseMemberAmountsPreserveOrderAndOwnTheirStorage) {
 TEST(DerivedEntries, LosslessCallsKeepNoSourceDataAndOnlyReadsAttribute) {
   const auto g = shared(make_graph(4, {{0, 2, 20, 1}, {1, 2, 20, 1}, {2, 3, 9, 1}}));
   FlowLedger ledger(g);
-  FlowPolicy p(ledger, v({0, 1}), v({3}), {.routing = ShortestPaths {}});
+  FlowPolicy p(ledger, v({0, 1}), v({3}), {ShortestPaths {}});
 #if NETGRAPH_CORE_PRIVATE_HOOKS
   detail::thread_entry_work() = {};
 #endif
@@ -2850,7 +2854,7 @@ TEST(DerivedEntries, LosslessCallsKeepNoSourceDataAndOnlyReadsAttribute) {
 TEST(DerivedEntries, LossyRowsUseEachCallsOnePassAndShareEarlierHistory) {
   const auto g = shared(make_graph(4, {{0, 2, 20, 1}, {1, 2, 20, 1}, {2, 3, 9, 1}}));
   FlowLedger ledger(g);
-  FlowPolicy p(ledger, v({0, 1}), v({3}), {.routing = ShortestPaths {}, .admission = LOSSY});
+  FlowPolicy p(ledger, v({0, 1}), v({3}), {ShortestPaths {}, LOSSY});
 #if NETGRAPH_CORE_PRIVATE_HOOKS
   detail::thread_entry_work() = {};
 #endif
@@ -2899,7 +2903,7 @@ TEST(DerivedEntries, SingleHistoryAttributionKeepsOrderedSparseRecordsForBothAdm
   const auto g = shared(make_graph(5, {{1, 3, 20, 1}, {2, 3, 20, 1}, {3, 4, 9, 1}}));
   for (Admission admission : {Admission::Lossless, Admission::Lossy}) {
     FlowLedger ledger(g);
-    FlowPolicy p(ledger, v({1, 2}), v({4}), {.routing = ShortestPaths {}, .admission = admission});
+    FlowPolicy p(ledger, v({1, 2}), v({4}), {ShortestPaths {}, admission});
     (void)p.place(12);
     const auto records = p.records();
     ASSERT_EQ(records.size(), 2U);
@@ -2924,7 +2928,7 @@ TEST(DerivedEntries, SingleHistoryAttributionKeepsOrderedSparseRecordsForBothAdm
 TEST(DerivedEntries, BlackholedComputingHeadHasNoDerivedEdgeDrops) {
   const auto g = shared(make_graph(4, {{0, 2, 10, 1}, {1, 2, 10, 1}, {2, 3, 10, 1}}));
   FlowLedger ledger(g);
-  FlowPolicy p(ledger, v({0, 1}), v({3}), {.routing = ShortestPaths {}, .admission = LOSSY});
+  FlowPolicy p(ledger, v({0, 1}), v({3}), {ShortestPaths {}, LOSSY});
   (void)p.place(4);
   const auto holes = g->eligibility(v({0}), {});
   (void)p.forward(4, &holes);
@@ -2944,10 +2948,10 @@ TEST(DerivedEntries, BlackholedComputingHeadHasNoDerivedEdgeDrops) {
 TEST(DerivedEntries, MaskedReplayRecordPrunesTheDeadEndAndBuildsItsRouteOnRead) {
   const auto g = shared(make_graph(4, {{0, 1, 10, 1}, {0, 2, 10, 1}, {1, 3, 10, 1}, {2, 3, 10, 1}}));
   FlowLedger ledger(g);
-  FlowPolicy sp(ledger, v({0}), v({3}), {.routing = ShortestPaths {}});
+  FlowPolicy sp(ledger, v({0}), v({3}), {ShortestPaths {}});
   (void)sp.place(2);
   const auto mask = g->eligibility({}, v({3}));
-  FlowPolicy replay(ledger, v({0}), v({3}), {.routing = Pinned {sp.program(), nullptr}}, &mask);
+  FlowPolicy replay(ledger, v({0}), v({3}), {Pinned {sp.program(), nullptr}}, &mask);
   (void)replay.place(1);
   const auto r = replay.records().front();
   const auto again = replay.records().front();
@@ -2961,7 +2965,7 @@ TEST(DerivedEntries, MaskedReplayRecordPrunesTheDeadEndAndBuildsItsRouteOnRead) 
 TEST(DerivedEntries, SingleHeadFoldsStaleForwardThenPlaceWithoutHistory) {
   const auto g = shared(make_graph(2, {{0, 1, 9, 1}}));
   FlowLedger ledger(g);
-  FlowPolicy p(ledger, v({0}), v({1}), {.routing = ShortestPaths {}, .admission = LOSSY});
+  FlowPolicy p(ledger, v({0}), v({1}), {ShortestPaths {}, LOSSY});
   (void)p.replace(3, std::nullopt, OutputOptions {.by_source = true});
   const auto dark = g->eligibility(v({0}));
   (void)p.forward(2, &dark, OutputOptions {.by_source = true});
@@ -2985,7 +2989,7 @@ TEST(DerivedEntries, OrphanCopyOwnsProgramPlanMaskBitsAndUnusedDestinations) {
     auto program = ForwardingProgram::from_dag(*g, v({0, 1}), v({3, 4}), all_edges(*g));
     program_owner = program;
     const auto mask = g->eligibility(v({4}), v({0}));
-    FlowPolicy p(original, v({0, 1}), v({3, 4}), {.routing = Pinned {program, nullptr}, .admission = LOSSY}, &mask);
+    FlowPolicy p(original, v({0, 1}), v({3, 4}), {Pinned {program, nullptr}, LOSSY}, &mask);
     (void)p.replace(4);
     identity_owner = detail::LedgerAccess::entry(original, detail::PolicyAccess::engine(p).policy_id)->derived->inputs;
   }
@@ -3032,7 +3036,7 @@ TEST(DerivedEntries, StaleHeadBitsBelongToEachForwarding) {
 TEST(DerivedEntries, LongInfiniteEpochRetiresWithoutRecursiveHistoryDestruction) {
   const auto g = shared(make_graph(4, {{0, 2, 0, 1}, {1, 2, 0, 1}, {2, 3, 0, 1}}));
   FlowLedger ledger(g);
-  FlowPolicy p(ledger, v({0, 1}), v({3}), {.routing = ShortestPaths {}, .admission = LOSSY});
+  FlowPolicy p(ledger, v({0, 1}), v({3}), {ShortestPaths {}, LOSSY});
   for (int call = 0; call < 100000; ++call) EXPECT_EQ(p.place(INF).delivered, 0);
   p.remove();
   EXPECT_TRUE(ledger.records().empty());

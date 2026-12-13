@@ -136,6 +136,7 @@ class PooledReference:
     ):
         self.n = g.num_nodes()
         self.src, self.dst, self.cost, self.cap = _graph_lists(g)
+        self.link_rank = list(map(int, g.input_positions()))
         self.m = len(self.src)
         self.node_allowed = [v not in set(excluded_nodes) for v in range(self.n)]
         self.edge_allowed = [e not in set(excluded_edges) for e in range(self.m)]
@@ -218,7 +219,10 @@ class PooledReference:
         else:
             members = {u: list(tight[u]) for u in union_nodes if u in tight}
             self.weight = None
-        self.members = members
+        self.members = {
+            u: sorted(edges, key=lambda e: (self.dst[e], self.link_rank[e]))
+            for u, edges in members.items()
+        }
         self.order = sorted(
             (u for u in union_nodes if u not in self.dests),
             key=lambda x: -self.dist[x],

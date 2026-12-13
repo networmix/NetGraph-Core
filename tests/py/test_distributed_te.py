@@ -169,11 +169,11 @@ EXAMPLES = {
         [(0, 2, 0, 1), (1, 2, 8, 3)], [0, 1], 2, 4, 1,
         {"cost_ceiling": ngc.CostStretch(2)}, [2, 2], [[], []], [NB, CC], 0, [0, 0],
         0, None, None, None, None),
-    # A-X8-Stretch-exact: 1.2 is exactly 6/5, so c0 = 5 admits the cost-6 path at equality;
+    # A-X8-Stretch-exact: the factor is 6/5, so c0 = 5 admits the cost-6 path at equality;
     # A-X8-Stretch-cost7: a cost-7 path exceeds the ceiling.
-    "CostStretch(1.2) admits the next path at equality": (
+    "A factor of 6/5 admits the next path at equality": (
         [(0, 1, 0, 5), (0, 1, 1, 6)], [0], 1, 1, 1,
-        {"cost_ceiling": ngc.CostStretch(1.2)}, [1], [[1]], [UP], 1, [0, 1], 1,
+        {"cost_ceiling": ngc.CostStretch(Fraction(6, 5))}, [1], [[1]], [UP], 1, [0, 1], 1,
         1, [1], 1, 0),
     "CostStretch(6/5) below a path of cost 7": (
         [(0, 1, 0, 5), (0, 1, 1, 7)], [0], 1, 1, 1,
@@ -385,7 +385,10 @@ def test_parameters():
         ValueError, match=exact("cost_ceiling AbsoluteCost cost must be >= 0 (got -1)")
     ):
         policy(None, 0, 1, 1, ledger=fg, cost_ceiling=ngc.AbsoluteCost(-1))
-    for factor, shown in ((0.5, "1/2"), (Fraction(-(2**63)), "-9223372036854775808/1")):
+    for factor, shown in (
+        (Fraction(1, 2), "1/2"),
+        (Fraction(-(2**63)), "-9223372036854775808/1"),
+    ):
         with pytest.raises(
             ValueError,
             match=exact(f"cost_ceiling CostStretch factor must be >= 1 (got {shown})"),
@@ -1493,7 +1496,7 @@ def test_property():
                 None,
                 None,
                 ("abs", rng.randint(1, 6)),
-                ("str", rng.choice([1.0, 1.2, 1.5, 2.0])),
+                ("stretch", rng.choice([1, Fraction(6, 5), Fraction(3, 2), 2])),
             ]
         )
         kw = {"min_unreserved_bandwidth": minimum}
@@ -1651,7 +1654,7 @@ fid = p.records()[0].flow_id
 ca = cfg.routing
 t0 = r.program.tunnels[0]
 abs3 = ngc.DistributedTE(ngc.TunnelCount(2), cost_ceiling=ngc.AbsoluteCost(3))
-st2 = ngc.DistributedTE(ngc.TunnelCount(2), cost_ceiling=ngc.CostStretch(2.0))
+st2 = ngc.DistributedTE(ngc.TunnelCount(2), cost_ceiling=ngc.CostStretch(2))
 sp = ngc.ShortestPaths(tie_break=ngc.RouteTieBreak.HIGHER_HEADROOM, multipath=False)
 fn = lambda: {getter}
 expected = repr(fn())  # the getter reads its value first: a missing name fails here
@@ -1713,11 +1716,11 @@ def test_t1_getters_survive_python_allocation_failures(getter):
 
 def test_stretch_exact():
     # A-X8-Stretch-exact / -cost7: links of costs 5 (capacity 0) and 6 or 7, D = 1, N = 1. c0 = 5
-    # counts the zero-capacity link; 1.2 is exactly 6/5, so cost 6 is admitted at equality (up on
+    # counts the zero-capacity link; the factor is 6/5, so cost 6 is admitted at equality (up on
     # e1, 1 delivered, Lossless bound 1) and cost 7 is not (the share lost at the source).
     for cost, status, route, delivered in ((6, UP, [1], 1), (7, CC, [], 0)):
         g = graph([(0, 1, 0, 5), (0, 1, 1, cost)])
-        factor = 1.2 if cost == 6 else Fraction(6, 5)
+        factor = Fraction(6, 5)
         lossy = policy(g, 0, 1, 1, LOSSY, cost_ceiling=ngc.CostStretch(factor))
         r = lossy.replace(1, design_demand=1, outputs=ngc.OutputOptions(program=True))
         assert (statuses(r), routes(r)) == ([status], [route]), cost
@@ -1742,7 +1745,7 @@ def test_stretch_below_one():
         with pytest.raises(ValueError, match=exact(text)):
             policy(g, 0, 1, 1, cost_ceiling=ngc.CostStretch(factor))
     with pytest.raises(ValueError, match=exact("tunnel count must be in [1, 10000]")):
-        policy(g, 0, 1, 0, cost_ceiling=ngc.CostStretch(0.5))
+        policy(g, 0, 1, 0, cost_ceiling=ngc.CostStretch(Fraction(1, 2)))
 
 
 def test_stretch_wide_products():

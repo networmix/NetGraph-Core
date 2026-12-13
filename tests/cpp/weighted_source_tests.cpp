@@ -22,7 +22,7 @@ FlowPolicyConfig weighted(std::vector<Amount> w, std::shared_ptr<const Predecess
   CentralizedTE model(SourceAllocation::Weighted);
   model.source_weights = std::make_shared<const std::vector<Amount>>(std::move(w));
   model.support = std::move(support);
-  return {.routing = std::move(model)};
+  return {std::move(model)};
 }
 std::shared_ptr<const Graph> witness(bool coarse = false) {
   const Amount q = coarse ? 1 : 8;
@@ -94,7 +94,7 @@ TEST(WeightedSources, WitnessAndDeclaredReplayOnDenseAndSupportPaths) {
     EXPECT_FALSE(detail::PolicyAccess::engine(p).kept_program);
     for (Admission admission : {Admission::Lossless, Admission::Lossy}) {
       FlowLedger replay(g);
-      FlowPolicy q(replay, v({0,1}), v({5}), {.routing=Pinned{r.program}, .admission=admission});
+      FlowPolicy q(replay, v({0,1}), v({5}), {Pinned{r.program}, admission});
       const auto at15 = q.replace(15, {}, result_outputs(all, true, true));
       EXPECT_EQ(sources(at15), (std::vector<Amount>{10,5}));
       EXPECT_EQ(at15.edge_flows, (std::optional<std::vector<Amount>>{{10,0,5,3,7,8,7}}));
@@ -123,7 +123,7 @@ TEST(WeightedSources, CoarsePositiveWeightWithoutAPathKeepsItsShare) {
   for (const auto& t : r.program->tunnels()) { EXPECT_EQ(t.head,0); EXPECT_EQ(t.weight,1); }
   for (Admission admission : {Admission::Lossless, Admission::Lossy}) {
     FlowLedger replay(g);
-    FlowPolicy q(replay, v({0,1}), v({5}), {.routing=Pinned{r.program}, .admission=admission});
+    FlowPolicy q(replay, v({0,1}), v({5}), {Pinned{r.program}, admission});
     const auto at3 = q.replace(3, std::nullopt, result_outputs(OutputOptions {.program = true}, true, true));
     EXPECT_EQ(at3.delivered, 2);
     EXPECT_EQ(at3.source_drops, (Counter128{0,admission==Admission::Lossy ? 1U : 0U}));
@@ -158,7 +158,7 @@ TEST(WeightedSources, RosterZeroWeightsAndEmptyReplayKeepDifferentOutcomes) {
     EXPECT_EQ(p.forward(6, nullptr, result_outputs(OutputOptions {.program = true}, true, true)).termination,empty ? Termination::NoRoute : Termination::Exhausted);
     for (Admission admission : {Admission::Lossless,Admission::Lossy}) {
       FlowLedger replay(g);
-      FlowPolicy q(replay,v({0,1,2}),v({3}),{.routing=Pinned{r.program},.admission=admission},&mask);
+      FlowPolicy q(replay,v({0,1,2}),v({3}),{Pinned{r.program},admission},&mask);
       EXPECT_EQ(q.replace(0, std::nullopt, result_outputs(OutputOptions {.program = true}, true, true)).termination,Termination::Complete);
       EXPECT_EQ(q.evaluate(6, std::nullopt, result_outputs(OutputOptions {.program = true}, true, true)).termination,empty ? Termination::NoRoute : admission==Admission::Lossy ? Termination::Complete : Termination::Exhausted);
       const auto at6=q.place(6, result_outputs(OutputOptions {.program = true}, true, true));
@@ -188,7 +188,7 @@ TEST(WeightedSources, RefusalReliefUsesDeliveredRatherThanRequestedInScalarAndOr
   const auto g=std::make_shared<const Graph>(make_graph(4,{{0,2,10,1},{1,2,10,1},{2,3,10,1}}));
   for(bool ordered:{false,true}) {
     FlowLedger ledger(g);
-    FlowPolicy other(ledger,v({2}),v({3}),{}),p(ledger,v({0,1}),v({3}),weighted({2,1,0,0}));
+    FlowPolicy other(ledger,v({2}),v({3}),{ShortestPaths{}}),p(ledger,v({0,1}),v({3}),weighted({2,1,0,0}));
     (void)other.replace(8, std::nullopt, OutputOptions {.by_source = true});
     const auto call=[&](Amount offer) {
       if(!ordered)return p.place(offer, result_outputs(all, false, true));
@@ -216,8 +216,8 @@ TEST(WeightedSources, SimultaneousAwardsFollowCreationOrderInBothActionOrders) {
   const auto program=evaluate_demand(*g,v({0}),v({1}), result_outputs(EvaluationOptions{weighted({1,0})}, true, false)).program;
   for(bool reverse:{false,true}) for(bool reverse_creation:{false,true}) {
     FlowLedger ledger(g);
-    FlowPolicy first(ledger,v({0}),v({1}),{.routing=Pinned{program},.admission=Admission::Lossy});
-    FlowPolicy second(ledger,v({0}),v({1}),{.routing=Pinned{program},.admission=Admission::Lossy});
+    FlowPolicy first(ledger,v({0}),v({1}),{Pinned{program},Admission::Lossy});
+    FlowPolicy second(ledger,v({0}),v({1}),{Pinned{program},Admission::Lossy});
     FlowPolicy* a=reverse_creation ? &second : &first;
     FlowPolicy* b=reverse_creation ? &first : &second;
     if(reverse)std::swap(a,b);
@@ -361,7 +361,7 @@ TEST(WeightedSources, WideApportionmentHasExactQuotientOrderAndIncrementCarries)
       if(count==5&&unequal&&x.hi>1)EXPECT_EQ(delta,(std::vector<Amount>{4,3,3,4,3}));
     }
     FlowLedger ledger(g);
-    FlowPolicy p(ledger,heads,v({count}),{.routing=Pinned{program},.admission=Admission::Lossy});
+    FlowPolicy p(ledger,heads,v({count}),{Pinned{program},Admission::Lossy});
     UInt128 total=0;
     for(Amount offer:{kDomainLimit-1,kDomainLimit-1,kDomainLimit-1,Amount{7},kDomainLimit-1,Amount{5},Amount{17}}) {
       const auto r=p.place(offer, OutputOptions {.program = true, .by_source = true});
@@ -401,8 +401,8 @@ TEST(WeightedSources, MasksChangeTheRosterButBlackHolesKeepDeclaredShares) {
   const auto program=evaluate_demand(*g,v({0,1}),v({2}), result_outputs(EvaluationOptions{weighted({2,1,0}),nullptr,nullptr,{}, {},Amount{3}}, true, true)).program;
   const auto mask=g->eligibility(v({0}),{});
   FlowLedger a(g),b(g);
-  FlowPolicy repaired(a,v({0,1}),v({2}),{.routing=Pinned{program},.admission=Admission::Lossy},&mask);
-  FlowPolicy stale(b,v({0,1}),v({2}),{.routing=Pinned{program,std::make_shared<const Eligibility>(mask)},.admission=Admission::Lossy});
+  FlowPolicy repaired(a,v({0,1}),v({2}),{Pinned{program},Admission::Lossy},&mask);
+  FlowPolicy stale(b,v({0,1}),v({2}),{Pinned{program,std::make_shared<const Eligibility>(mask)},Admission::Lossy});
   EXPECT_EQ(sources(repaired.replace(3, std::nullopt, result_outputs(OutputOptions {.program = true}, true, true))),(std::vector<Amount>{0,3}));
   const auto r=stale.replace(3, std::nullopt, result_outputs(OutputOptions {.program = true}, true, true));
   EXPECT_EQ(sources(r),(std::vector<Amount>{0,1}));
@@ -424,7 +424,7 @@ TEST(WeightedSources, ZeroInjectionChangesNoOtherLossOrForwardingStructure) {
   for(const auto& model:models)for(Amount zero_offer:{Amount{0},Amount{7}}) {
     FlowLedger ledger(g);
     FlowPolicy p(ledger,v({0,1}),v({5}),FlowPolicyConfig{model,Admission::Lossy});
-    FlowPolicy zero(ledger,v({0,1}),v({5}),{.routing=Pinned{empty},.admission=Admission::Lossy});
+    FlowPolicy zero(ledger,v({0,1}),v({5}),{Pinned{empty},Admission::Lossy});
     const std::vector<Action> baseline{Replace{p,19}};
     const auto want=apply_actions(ledger,baseline,BatchMode::Simultaneous, result_outputs(all, true, true)).front();
 #if NETGRAPH_CORE_PRIVATE_HOOKS
@@ -502,7 +502,7 @@ TEST(WeightedSources, RemainingZeroCapturedWeightsWithAProgramPathHaveNoActiveWe
   ASSERT_EQ(program->tunnels().size(),1U);
   const auto mask=g->eligibility(v({0}),{});
   for(Admission admission:{Admission::Lossy,Admission::Lossless}) {
-    FlowLedger ledger(g);FlowPolicy p(ledger,v({0,1}),v({2}),{.routing=Pinned{program},.admission=admission},&mask);
+    FlowLedger ledger(g);FlowPolicy p(ledger,v({0,1}),v({2}),{Pinned{program},admission},&mask);
     for(int operation=0;operation<3;++operation) {
       p.remove();
       const auto r=operation==0 ? p.replace(4,{}, result_outputs(all, true, true)) : operation==1 ? p.evaluate(4,{}, result_outputs(all, true, true)) : p.place(4, result_outputs(all, true, true));

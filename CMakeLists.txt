@@ -76,6 +76,9 @@ add_library(netgraph_core STATIC
   src/flow_ledger.cpp
   src/shortest_path_cache.cpp
   src/flow_policy.cpp
+  src/priority_placement.cpp
+  src/priority_flow.cpp
+  src/priority_lsp.cpp
   src/evaluators.cpp
   src/forwarding_program.cpp
   src/forwarding.cpp
@@ -107,6 +110,8 @@ pybind11_add_module(_netgraph_core
   bindings/python/routing_models.cpp
   bindings/python/flow_policy_config.cpp
   bindings/python/placement_result.cpp
+  bindings/python/priority_placement.cpp
+  bindings/python/forwarding_replay.cpp
   bindings/python/shortest_path_cache.cpp
   bindings/python/flow_policy.cpp
   bindings/python/apply_actions.cpp
@@ -164,12 +169,14 @@ if(NETGRAPH_CORE_BUILD_TESTS)
     tests/cpp/flow_ledger_header_tests.cpp
     tests/cpp/flow_policy_fixture_tests.cpp
     tests/cpp/flow_policy_tests.cpp
+    tests/cpp/priority_placement_tests.cpp
     tests/cpp/epoch_static_tests.cpp
     tests/cpp/weighted_source_tests.cpp
     tests/cpp/zero_capacity_tests.cpp
     tests/cpp/pooled_source_allocation_tests.cpp
     tests/cpp/program_tests.cpp
     tests/cpp/joint_forwarding_tests.cpp
+    tests/cpp/forwarding_replay_tests.cpp
     tests/cpp/apply_actions_tests.cpp
     tests/cpp/distributed_te_tests.cpp
     tests/cpp/centralized_te_tunnels_tests.cpp
@@ -183,6 +190,7 @@ if(NETGRAPH_CORE_BUILD_TESTS)
     tests/cpp/flow_ledger_fault_tests.cpp
     tests/cpp/flow_policy_fault_tests.cpp
     tests/cpp/apply_actions_fault_tests.cpp
+    tests/cpp/forwarding_replay_fault_tests.cpp
     tests/cpp/min_cost_flow_deletion_fault_tests.cpp
     tests/cpp/search_fault_tests.cpp
     tests/cpp/graph_fault_tests.cpp

@@ -1,0 +1,186 @@
+"""Next-hop tie order is separate from cost-sorted EdgeIds."""
+
+import pytest
+from test_programs import dag
+
+import netgraph_core as ngc
+
+OUTPUTS = ngc.OutputOptions(edge_flows=True, by_source=True, program=True)
+
+
+def graph(nodes, links, input_order):
+    columns = zip(*(links[name] for name in input_order), strict=True)
+    g = ngc.Graph(nodes, *columns, 1.0)
+    ids = {input_order[pos]: e for e, pos in enumerate(g.input_positions())}
+    return g, ids
+
+
+def dense(ids, by_edge):
+    return {link: by_edge[e] for link, e in ids.items()}
+
+
+def sparse(ids, pairs):
+    by_edge = dict(pairs)
+    return {link: by_edge.get(e, 0) for link, e in ids.items()}
+
+
+def install(g, targets, routing, admission, offer, *, sources=0, **kwargs):
+    ledger = ngc.FlowLedger(g)
+    cfg = ngc.FlowPolicyConfig(routing=routing, admission=admission)
+    p = ngc.FlowPolicy(ledger, sources, targets, cfg, **kwargs)
+    return p.replace(offer, outputs=OUTPUTS)
+
+
+@pytest.mark.parametrize("admission", [ngc.Admission.LOSSLESS, ngc.Admission.LOSSY])
+@pytest.mark.parametrize("swap_metrics", [False, True])
+@pytest.mark.parametrize("reverse_nodes", [False, True])
+@pytest.mark.parametrize("reverse_links", [False, True])
+def test_equal_cost_paths(admission, swap_metrics, reverse_nodes, reverse_links):
+    # Map counted model addresses by numeric suffix, not by their lexical spelling.
+    # Reversing the *node ranks* intentionally changes which peer wins. Link input
+    # order only changes the winner among parallel members of the same peer.
+    early, late = (2, 1) if reverse_nodes else (1, 2)  # x[2], x[10]
+    x, y = (1, 2) if swap_metrics else (2, 1)
+    links = {
+        "early-a": (0, early, 10, x),
+        "early-b": (0, early, 10, x),
+        "late": (0, late, 10, y),
+        "early-tail": (early, 3, 10, y),
+        "late-tail": (late, 3, 10, x),
+    }
+    names = list(links)
+    g, ids = graph(4, links, list(reversed(names)) if reverse_links else names)
+    a, b = ("early-b", "early-a") if reverse_links else ("early-a", "early-b")
+    slots = ["late", a, b] if reverse_nodes else [a, b, "late"]
+    for offer in (1, 2, 3, 4):
+        # The first three turns visit one slot each. The fourth revisits the first.
+        assigned = slots[:offer] if offer <= 3 else [*slots, slots[0]]
+        expected = {
+            a: assigned.count(a),
+            b: assigned.count(b),
+            "late": assigned.count("late"),
+        }
+        expected["early-tail"] = expected[a] + expected[b]
+        expected["late-tail"] = expected["late"]
+        result = install(g, 3, ngc.ShortestPaths(), admission, offer)
+        assert result.delivered == offer
+        assert dense(ids, result.edge_flows) == expected
+        (replay,) = ngc.replay_forwarding(
+            g, [ngc.ForwardingReplay(result.program, [(0, offer)])]
+        )
+        assert replay.delivered == offer and replay.edge_drops == ()
+        assert sparse(ids, replay.edge_flows) == expected
+
+
+@pytest.mark.parametrize("admission", [ngc.Admission.LOSSLESS, ngc.Admission.LOSSY])
+def test_weighted_quotient_tie_and_repair(admission):
+    links = {
+        "early-a": (0, 1, 10, 3),
+        "early-b": (0, 1, 10, 2),
+        "late": (0, 2, 10, 1),
+        "early-tail": (1, 3, 10, 1),
+        "late-tail": (2, 3, 10, 2),
+    }
+    # This supplied DAG can keep unequal metrics on parallel members. The complete
+    # slot order is early-a, early-b, late, the reverse of the first-hop EdgeIds.
+    # For weights 2/1/1 and offer 2, early-a wins at score 2 and again at score 1.
+    g, ids = graph(4, links, list(links))
+    basis = dag(g, ids.values())
+    weights = [1] * 5
+    weights[ids["early-a"]] = 2
+    for program in (
+        ngc.ForwardingProgram.from_dag(
+            g,
+            0,
+            3,
+            basis,
+            allocation=ngc.RouteAllocation.WEIGHTED,
+            weight_basis=ngc.WeightBasis.EXPLICIT,
+            edge_weights=weights,
+        ),
+        ngc.ForwardingProgram.from_routes(
+            g,
+            0,
+            3,
+            [ngc.RouteDefinition(0, basis)],
+            allocation=ngc.RouteAllocation.WEIGHTED,
+            weight_basis=ngc.WeightBasis.EXPLICIT,
+            edge_weights=weights,
+        ),
+    ):
+        result = install(g, 3, ngc.Pinned(program), admission, 2)
+        assert result.delivered == 2
+        assert dense(ids, result.edge_flows) == dict(
+            zip(links, (2, 0, 0, 2, 0), strict=True)
+        )
+        replay_row = ngc.ForwardingReplay(result.program, [(0, 2)])
+        failure = g.eligibility(excluded_edges=[ids["early-a"]])
+        (stale,) = ngc.replay_forwarding(g, [replay_row], down=failure)
+        assert stale.delivered == 0
+        assert sparse(ids, stale.edge_flows) == dict.fromkeys(links, 0)
+        assert sparse(ids, stale.edge_drops) == dict(
+            zip(links, (2, 0, 0, 0, 0), strict=True)
+        )
+        (repaired,) = ngc.replay_forwarding(
+            g, [replay_row], down=failure, local_repair=[0]
+        )
+        assert repaired.delivered == 2 and repaired.edge_drops == ()
+        assert sparse(ids, repaired.edge_flows) == dict(
+            zip(links, (0, 1, 1, 1, 1), strict=True)
+        )
+        # Losing the earlier peer withdraws both of its first hops.
+        (down_peer,) = ngc.replay_forwarding(
+            g, [replay_row], down=g.eligibility(excluded_nodes=[1]), local_repair=[0]
+        )
+        assert down_peer.delivered == 2 and down_peer.edge_drops == ()
+        assert sparse(ids, down_peer.edge_flows) == dict(
+            zip(links, (0, 0, 2, 0, 2), strict=True)
+        )
+
+
+def test_joint_replay_uses_the_same_order_for_pooled_attribution():
+    links = {
+        "s0": (0, 2, 10, 1),
+        "s1": (1, 2, 10, 1),
+        "early": (2, 3, 10, 2),
+        "late": (2, 4, 10, 1),
+        "early-tail": (3, 5, 10, 1),
+        "late-tail": (4, 5, 10, 2),
+    }
+    g, ids = graph(6, links, list(links))
+    # Two equal pooled arrivals split once at node 2, one per path. The earlier
+    # source owns the earlier member's share and loses it on a zero-capacity link.
+    capacities = [10] * 6
+    capacities[ids["early"]] = 0
+    expected = dict(zip(links, (1, 1, 0, 1, 0, 1), strict=True))
+    drops = dict(zip(links, (0, 0, 1, 0, 0, 0), strict=True))
+    ledger = ngc.FlowLedger(g, capacities)
+    cfg = ngc.FlowPolicyConfig(
+        routing=ngc.ShortestPaths(), admission=ngc.Admission.LOSSY
+    )
+    policy = ngc.FlowPolicy(ledger, [0, 1], 5, cfg)
+    (result,) = ngc.apply_actions(
+        ledger,
+        [ngc.Replace(policy, 2)],
+        mode=ngc.BatchMode.SIMULTANEOUS,
+        outputs=OUTPUTS,
+    )
+    assert result.delivered == 1
+    assert dense(ids, result.edge_flows) == expected
+    assert sparse(ids, result.call_edge_drops) == drops
+    assert [(s.source, s.delivered, s.total_edge_drops) for s in result.by_source] == [
+        (0, 0, 1),
+        (1, 1, 0),
+    ]
+    (replay,) = ngc.replay_forwarding(
+        g,
+        [ngc.ForwardingReplay(result.program, [(0, 1), (1, 1)])],
+        capacities=capacities,
+    )
+    assert (replay.delivered, replay.source_drops) == (1, 0)
+    assert sparse(ids, replay.edge_flows) == expected
+    assert sparse(ids, replay.edge_drops) == drops
+    assert [(s.source, s.delivered, s.total_edge_drops) for s in replay.by_source] == [
+        (0, 0, 1),
+        (1, 1, 0),
+    ]

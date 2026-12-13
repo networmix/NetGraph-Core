@@ -28,6 +28,20 @@ Graph build(std::int32_t n, std::vector<NodeId> src, std::vector<NodeId> dst, st
 
 } // namespace
 
+TEST(Graph, HeadroomExemptInputPositionsAreValidatedLast) {
+  const NodeId src[] {0}, dst[] {1};
+  const Amount cap[] {1};
+  const Cost cost[] {1}, bad_cost[] {0};
+  const std::int32_t negative[] {-1}, past_end[] {1}, valid[] {0};
+  EXPECT_EQ(error_of([&] { (void)Graph(2, src, dst, cap, cost, 1.0, negative); }),
+            "headroom-exempt input position -1 out of edge input range [0, 1)");
+  EXPECT_EQ(error_of([&] { (void)Graph(2, src, dst, cap, cost, 1.0, past_end); }),
+            "headroom-exempt input position 1 out of edge input range [0, 1)");
+  EXPECT_EQ(error_of([&] { (void)Graph(2, src, dst, cap, bad_cost, 1.0, past_end); }),
+            "edge_costs[0] = 0: costs must be positive (edge_costs >= 1)");
+  EXPECT_NO_THROW((void)Graph(2, src, dst, cap, cost, 1.0, valid));
+}
+
 TEST(Graph, EdgeIdOrderInputIndexAndReverseCsr) {
   // (u, v, cap, cost) in input order. EdgeIds rank edges by source, then cost, then destination,
   // then input position.
@@ -238,12 +252,12 @@ TEST(Graph, UidsAreNeverReused) {
 TEST(Units, HalfUpBoundaries) {
   for (int k : {-12, 0, -32, 32}) {
     const double q = std::ldexp(1.0, k);
-    EXPECT_EQ(to_units(2.5 * q, q), 3) << k;
-    EXPECT_EQ(to_units(0.5 * q, q), 1) << k;
-    EXPECT_EQ(to_units(0.49 * q, q), 0) << k;
-    EXPECT_EQ(to_units(7.5 * q, q), 8) << k;
+    EXPECT_EQ(to_units(2.5 * q, q), 2) << k;
+    EXPECT_THROW((void)to_units(0.5 * q, q), std::invalid_argument) << k;
+    EXPECT_EQ(to_units(q, q), 1) << k;
+    EXPECT_EQ(to_units(7.5 * q, q), 7) << k;
     EXPECT_EQ(to_units(std::nextafter(7.5 * q, 0.0), q), 7) << k;
-    EXPECT_EQ(to_units(std::nextafter(0.5 * q, 0.0), q), 0) << k;
+    EXPECT_THROW((void)to_units(std::nextafter(q, 0.0), q), std::invalid_argument) << k;
     EXPECT_EQ(to_units(0.0, q), 0) << k;
     EXPECT_EQ(to_units(-0.0, q), 0) << k;
     EXPECT_EQ(as_float(12345, q), 12345 * q) << k;
@@ -253,7 +267,7 @@ TEST(Units, HalfUpBoundaries) {
   // Large integral values: the double is the unit count.
   EXPECT_EQ(to_units(9007199254740993.0, 1.0), Amount{9007199254740992});
   EXPECT_EQ(to_units(4503599627370497.5, 1.0), Amount{4503599627370498});  // 2^52 + 1.5 is not a double
-  EXPECT_EQ(to_units(4503599627370495.5, 1.0), Amount{4503599627370496});  // 2^52 - 0.5 rounds up
+  EXPECT_EQ(to_units(4503599627370495.5, 1.0), Amount{4503599627370495});  // 2^52 - 0.5 rounds down
   EXPECT_EQ(to_units(4611686018427387392.0, 1.0), Amount{4611686018427387392});  // 2^62 - 512
   // The export above 2^53 is the nearest double (the documented export limit).
   EXPECT_EQ(as_float((Amount{1} << 53) + 1, 1.0), 9007199254740992.0);

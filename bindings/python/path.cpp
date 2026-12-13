@@ -57,7 +57,6 @@ void register_path(py::module_& m) {
            "every member id in range, no duplicate\n"
            "member, a non-empty hop list, every hop non-empty, the members of a hop sharing (u, v),\n"
            "contiguous hops, no repeated node.")
-      .def("graph_uid", &Path::graph_uid, "uid of the graph this path belongs to")
       .def("hops", [](const Path& p) { return p.hops(); }, "the hops as lists of EdgeIds (the caller's member order)")
       .def("source", &Path::source, "the first node of the walk")
       .def("destination", &Path::destination, "the last node of the walk")

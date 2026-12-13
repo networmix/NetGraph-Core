@@ -1,4 +1,4 @@
-"""to_units (round half up, the only entry of physical numbers) and as_float."""
+"""to_units (round down, the only entry of physical numbers) and as_float."""
 
 from __future__ import annotations
 
@@ -15,28 +15,22 @@ import netgraph_core as ngc
 
 
 @pytest.mark.parametrize("q", [2.0**-12, 1.0, 2.0**-32, 2.0**32])
-def test_half_up_boundaries(q):
-    assert ngc.to_units(2.5 * q, q) == 3
-    assert ngc.to_units(0.5 * q, q) == 1
-    assert ngc.to_units(0.49 * q, q) == 0
-    assert ngc.to_units(7.5 * q, q) == 8
-    assert ngc.to_units(math.nextafter(7.5 * q, 0), q) == 7
+def test_floor_boundaries(q):
+    assert ngc.to_units(2.5 * q, q) == 2
+    assert ngc.to_units(7.5 * q, q) == 7
+    assert ngc.to_units(math.nextafter(8 * q, 0), q) == 7
+    assert ngc.to_units(8 * q, q) == 8
     assert ngc.to_units(0.0, q) == 0
     assert ngc.to_units(-0.0, q) == 0
     assert ngc.as_float(12345, q) == 12345 * q
     assert type(ngc.to_units(2.5 * q, q)) is int
-    # The detached array kernel reuses the resolution checked before entry.
-    # These hand-derived values distinguish half-up from floor and ties-to-even.
-    values = [
-        2.5 * q,
-        0.5 * q,
-        0.49 * q,
-        7.5 * q,
-        math.nextafter(7.5 * q, 0),
-        0.0,
-        -0.0,
-    ]
-    assert ngc.to_units(values, q).tolist() == [3, 1, 0, 8, 7, 0, 0]
+    values = [q, 2.5 * q, math.nextafter(8 * q, 0), 8 * q, 0.0, -0.0]
+    assert ngc.to_units(values, q).tolist() == [1, 2, 7, 8, 0, 0]
+    for subunit in (q / 2, math.nextafter(q, 0)):
+        with pytest.raises(ValueError, match="below one unit"):
+            ngc.to_units(subunit, q)
+        with pytest.raises(ValueError, match=r"x\[1\].*below one unit"):
+            ngc.to_units([q, subunit], q)
     assert ngc.as_float(
         [0, 1, (1 << 53) + 1, (1 << 53) + 3, -((1 << 53) + 3)], q
     ).tolist() == [
@@ -50,11 +44,11 @@ def test_half_up_boundaries(q):
 
 def test_arrays():
     q = 2.0**-12
-    out = ngc.to_units([0.5 * q, 1.49 * q, 2.5 * q, 1e15], q)
+    out = ngc.to_units([q, 1.49 * q, 2.5 * q, 1e15], q)
     assert out.dtype == np.int64
-    assert out.tolist() == [1, 1, 3, 4096 * 10**15]
-    assert ngc.to_units(np.array([1.5, 2.5], dtype=np.float32), 1).tolist() == [2, 3]
-    assert ngc.to_units(np.float64(2.5), 1) == 3
+    assert out.tolist() == [1, 1, 2, 4096 * 10**15]
+    assert ngc.to_units(np.array([1.5, 2.5], dtype=np.float32), 1).tolist() == [1, 2]
+    assert ngc.to_units(np.float64(2.5), 1) == 2
     assert ngc.to_units(np.array([], dtype=float), 1).tolist() == []
     assert ngc.as_float([1, 2, 3], 0.5).tolist() == [0.5, 1.0, 1.5]
     assert ngc.as_float(np.array([4096], dtype=np.int64), q).tolist() == [1.0]
@@ -66,11 +60,9 @@ def test_arrays():
 
 
 def test_rounding_is_per_value_not_additive():
-    # Each value is converted to whole units on its own: two values of 0.6 units give 1 + 1,
-    # their sum 1.2 gives 1.
     q = 2.0**-12
-    assert ngc.to_units(0.6 * q, q) + ngc.to_units(0.6 * q, q) == 2
-    assert ngc.to_units(1.2 * q, q) == 1
+    assert ngc.to_units(1.5 * q, q) + ngc.to_units(1.5 * q, q) == 2
+    assert ngc.to_units(3 * q, q) == 3
 
 
 def test_exactness_limits():
@@ -83,6 +75,7 @@ NAN = "to_units: NaN has no unit value"
 INFINITE = "to_units: an infinite amount is not finite and has no unit value"
 BOUND = "to_units: the amount is at or above the bound of the units domain (2^62 units)"
 NOT_PHYSICAL = "to_units takes physical numbers (a float or an array of floats)"
+SUBUNIT = "to_units: a positive amount below one unit has no unit value"
 RESOLUTION = "resolution must be a power of two in [2^-32, 2^32]"
 
 
@@ -96,12 +89,16 @@ RESOLUTION = "resolution must be a power of two in [2^-32, 2^32]"
         (-float("inf"), ValueError, INFINITE),
         (-1e-300, ValueError, "to_units: a negative amount has no unit value"),
         (2.0**62, ValueError, BOUND),
-        ([1.0, float("nan")], ValueError, NAN),
+        ([1.0, float("nan")], ValueError, "to_units: x[1]: NaN has no unit value"),
         ("1.0", TypeError, NOT_PHYSICAL),
         (b"1.0", TypeError, NOT_PHYSICAL),
         (True, TypeError, NOT_PHYSICAL),
         (np.True_, TypeError, NOT_PHYSICAL),
-        (["a"], TypeError, "to_units takes physical numbers (got dtype <U1)"),
+        (
+            ["a"],
+            TypeError,
+            "to_units: x[0]: to_units takes physical numbers (got dtype <U1)",
+        ),
         (
             np.array([True]),
             TypeError,
@@ -112,7 +109,11 @@ RESOLUTION = "resolution must be a power of two in [2^-32, 2^32]"
             TypeError,
             "to_units takes a float or a 1-D array of floats",
         ),
-        ([[1.0]], TypeError, "to_units takes a float or a 1-D array of floats"),
+        (
+            [[1.0]],
+            TypeError,
+            "to_units: x[0]: to_units takes a float or a 1-D array of floats",
+        ),
     ],
 )
 def test_rejected(x, cls, message):
@@ -358,7 +359,8 @@ def test_physical_boundaries(call, cls):
 def test_an_all_bool_sequence_keeps_its_dtype_text(x):
     # A nonnumeric dtype is a type defect; its text names NumPy's dtype.
     with pytest.raises(
-        TypeError, match=exact("to_units takes physical numbers (got dtype bool)")
+        TypeError,
+        match=exact("to_units: x[0]: to_units takes physical numbers (got dtype bool)"),
     ) as error:
         ngc.to_units(x, 1.0)
     assert error.type is TypeError
@@ -371,7 +373,7 @@ def test_physical_inputs_still_taken():
         assert ngc.to_units(8.0, q) == int(8 / float(q))
         assert ngc.as_float(1, q) == float(q)
     assert ngc.to_units(2**40, 2.0**-12) == 2**52
-    assert ngc.to_units([2**40, 1.5], 1.0).tolist() == [2**40, 2]
+    assert ngc.to_units([2**40, 1.5], 1.0).tolist() == [2**40, 1]
     assert ngc.Graph(2, [0], [1], [1], [1], np.float64(1.0)).resolution() == 1.0
     assert ngc.as_float(np.int64(3), 1.0) == 3.0
     assert ngc.as_float([np.int64(1), 2], 1.0).tolist() == [1.0, 2.0]
@@ -405,12 +407,12 @@ UNITS_EXAMPLES = [
             },
         ],
         [
-            11536842473289,
+            11536842473288,
             dict(
-                units=11536842473289,
-                error="1/2",
+                units=11536842473288,
+                error="-1/2",
                 inside=True,
-                error_against_argument="1/2",
+                error_against_argument="-1/2",
             ),
             11536842473288,
         ],
@@ -423,9 +425,12 @@ UNITS_EXAMPLES = [
             {"op": "to_units", "x": 400.0, "q": ["pow2", -18]},
         ],
         [
-            104857601,
+            104857600,
             dict(
-                units=104857601, error="1/2", inside=True, error_against_argument="1/2"
+                units=104857600,
+                error="-1/2",
+                inside=True,
+                error_against_argument="-1/2",
             ),
             104857600,
         ],
@@ -447,8 +452,8 @@ UNITS_EXAMPLES = [
             429496736,
             [429496736, 429496736],
             dict(units=429496736, error="0", inside=True, error_against_argument="0"),
-            429496730,
-            429496730,
+            429496729,
+            429496729,
         ],
         id="UNITS-float32",
     ),
@@ -471,8 +476,18 @@ UNITS_EXAMPLES = [
             {"op": "to_units", "x": -0.0, "q": 1.0},
             {"op": "to_units", "x": 5e-324, "q": ["pow2", 32]},
         ],
-        [1, 0, 1, 1, 2, 3, 4, 2**52, 2**52 + 1, 2**53 + 2, 0, 0],
-        id="UNITS-ties",
+        [
+            *[f"ValueError: {SUBUNIT}"] * 4,
+            1,
+            2,
+            3,
+            2**52 - 1,
+            2**52 + 1,
+            2**53 + 2,
+            0,
+            f"ValueError: {SUBUNIT}",
+        ],
+        id="UNITS-boundaries",
     ),
     pytest.param(
         [
@@ -537,12 +552,12 @@ UNITS_EXAMPLES = [
     ),
     pytest.param(
         [
-            {"op": "sum", "xs": [0.5, 0.5], "q": 1.0},
-            {"op": "sum", "xs": [0.25, 0.25], "q": 1.0},
+            {"op": "sum", "xs": [1.5, 1.5], "q": 1.0},
+            {"op": "sum", "xs": [1.25, 1.25], "q": 1.0},
         ],
         [
-            dict(units=[1, 1], sum_of_units=2, total="1", units_of_total=1),
-            dict(units=[0, 0], sum_of_units=0, total="1/2", units_of_total=1),
+            dict(units=[1, 1], sum_of_units=2, total="3", units_of_total=3),
+            dict(units=[1, 1], sum_of_units=2, total="5/2", units_of_total=2),
         ],
         id="UNITS-sums",
     ),
@@ -595,7 +610,7 @@ def _units_example(cases):
                 result = dict(
                     units=u,
                     error=str(error),
-                    inside=-Fraction(1, 2) < error <= Fraction(1, 2),
+                    inside=-1 < error <= 0,
                     error_against_argument=str((value - exact_argument) / Fraction(q)),
                 )
             else:
@@ -637,59 +652,40 @@ def test_binary64_examples(cases, expected):
 
 def _exact_binary_units(b, q):
     # An independent rational oracle: never calls a production conversion helper.
-    return math.floor(Fraction(b) / Fraction(q) + Fraction(1, 2))
+    return math.floor(Fraction(b) / Fraction(q))
 
 
 def _units_sweep():
     rng = random.Random(10)
-    counts = dict.fromkeys(
-        [
-            "checked",
-            "agree",
-            "ties",
-            "ties_up",
-            "inside",
-            "decimal_differs",
-            "round_trips",
-            "returned",
-        ],
-        0,
-    )
 
-    def one(b, q, tie_n=None):
+    def one(b, q):
         expected = _exact_binary_units(b, q)
+        if b > 0 and expected == 0:
+            with pytest.raises(ValueError, match="below one unit"):
+                ngc.to_units(b, q)
+            with pytest.raises(ValueError, match=r"x\[1\].*below one unit"):
+                ngc.to_units([0, b], q)
+            return
         u = ngc.to_units(b, q)
         assert type(u) is int
         assert u == expected, (b, q, u, expected)
-        # The array kernel must obey the same rule, including both ndarray ranks.
         assert ngc.to_units(np.array(b), q) == expected
         array = ngc.to_units([b, b], q)
         assert array.dtype == np.int64 and array.tolist() == [expected, expected]
         array = ngc.to_units(np.array([b, 0.0, b])[::2], q)
         assert array.dtype == np.int64 and array.tolist() == [expected, expected]
-        counts["checked"] += 1
-        counts["agree"] += u == expected
-        if tie_n is not None:
-            assert expected == tie_n + 1
-            counts["ties"] += 1
-            counts["ties_up"] += u == tie_n + 1
         value = ngc.as_float(u, q)
         assert type(value) is float
         assert Fraction(value) == Fraction(u) * Fraction(q)
         assert ngc.as_float([u, u], q).tolist() == [value, value]
-        e = Fraction(value) - Fraction(b)
-        assert -Fraction(q) / 2 < e <= Fraction(q) / 2
-        counts["inside"] += 1
-        counts["decimal_differs"] += (
-            math.floor(Fraction(str(b)) / Fraction(q) + Fraction(1, 2)) != expected
-        )
+        assert -Fraction(q) < Fraction(value) - Fraction(b) <= 0
 
     for k in range(-32, 33):
         q = 2.0**k
         ns = [0, 1, 2**26, 2**52 - 1] + [rng.randrange(2**52) for _ in range(64)]
         for n in ns:
             tie = (2 * n + 1) * q / 2
-            one(tie, q, n)
+            one(tie, q)
             one(math.nextafter(tie, 0.0), q)
             one(math.nextafter(tie, math.inf), q)
         for edge in (2**52, 2**53):
@@ -705,32 +701,17 @@ def _units_sweep():
             assert Fraction(value) == Fraction(u) * Fraction(q)
             returned = ngc.to_units(value, q)
             assert returned == u
-            counts["round_trips"] += 1
-            counts["returned"] += returned == u
-    return counts
 
 
 def test_binary64_double_steps():
-    _assert_units_result(
-        _units_sweep(),
-        dict(
-            checked=17745,
-            agree=17745,
-            ties=4420,
-            ties_up=4420,
-            inside=17745,
-            decimal_differs=2248,
-            round_trips=4420,
-            returned=4420,
-        ),
-    )
+    _units_sweep()
 
 
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
 def test_binary64_float32_containers(dtype):
     # float32 promotion is exact; the shortest decimal of the source float32 is not its value.
     value = dtype(0.1)
-    expected = 429496736 if dtype is np.float32 else 429496730
+    expected = 429496736 if dtype is np.float32 else 429496729
     q = 2.0**-32
     assert ngc.to_units(value, q) == expected
     assert ngc.to_units(float(value), q) == expected

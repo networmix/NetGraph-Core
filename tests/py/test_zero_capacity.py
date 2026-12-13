@@ -64,10 +64,10 @@ def test_spf_and_ksp_search_the_zero_edge():
     assert walks(ngc.ksp(g, 0, 1, ngc.KspOptions(2))) == [(1, [0]), (2, [1, 2])]
     opts = ngc.KspOptions(2, residual=[0, 5, 5])
     assert walks(ngc.ksp(g, 0, 1, opts)) == [(2, [1, 2])]
-    # CostStretch(1.2), exactly 6/5: the static baseline 5 counts the zero-capacity edge, and
+    # A factor of 6/5: the static baseline 5 counts the zero-capacity edge, and
     # 6 * 5 <= 6 * 5 admits the cost-6 walk at equality; 11/10 does not.
     h = graph(2, [(0, 1, 0, 5), (0, 1, 1, 6)])
-    ceiled = ngc.KspOptions(2, cost_ceiling=ngc.CostStretch(1.2))
+    ceiled = ngc.KspOptions(2, cost_ceiling=ngc.CostStretch(Fraction(6, 5)))
     assert walks(ngc.ksp(h, 0, 1, ceiled)) == [(5, [0]), (6, [1])]
     below = ngc.KspOptions(2, cost_ceiling=ngc.CostStretch(Fraction(11, 10)))
     assert walks(ngc.ksp(h, 0, 1, below)) == [(5, [0])]
@@ -216,11 +216,11 @@ def test_t1_roster_and_stretch_baseline():
         ngc.TunnelStatus.INSUFFICIENT_BANDWIDTH,
         ngc.TunnelStatus.UP,
     ]
-    # CostStretch(1.2), exactly 6/5: c0 = 5 (the zero-capacity link counts), and the cost-6 path is
+    # A factor of 6/5: c0 = 5 (the zero-capacity link counts), and the cost-6 path is
     # admitted at equality; at 11/10 it exceeds the ceiling.
     h = graph(2, [(0, 1, 0, 5), (0, 1, 1, 6)])
     for factor, delivered, status in (
-        (1.2, 1, ngc.TunnelStatus.UP),
+        (Fraction(6, 5), 1, ngc.TunnelStatus.UP),
         (Fraction(11, 10), 0, ngc.TunnelStatus.COST_CEILING_EXCEEDED),
     ):
         cfg = t1_config(1, LOSSY, cost_ceiling=ngc.CostStretch(factor))

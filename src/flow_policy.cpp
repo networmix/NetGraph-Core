@@ -608,6 +608,38 @@ Decomposition decompose(const Graph& graph, std::span<const EdgeId> edges, std::
   return out;
 }
 
+// The plan of a T1 setup for the design D: the tunnel count, D, the heads' shares and the holds
+// of the up tunnels counted once each.
+TunnelPlan distributed_te_plan(const PolicyEngine& pe, Amount D, const ForwardingProgram* program) {
+  TunnelPlan plan;
+  plan.tunnels_per_head = std::get<DistributedTE>(pe.config.routing).tunnel_count.per_head;
+  plan.design_demand = D;
+  plan.design_by_head = design_by_head(pe.reachable_sources, D);
+  if (program != nullptr) {
+    for (const auto& t : program->tunnels()) plan.total_reserved_bandwidth += t.reserved_bandwidth;
+  }
+  return plan;
+}
+
+// The plan of a T2 layout (zeros without a tunnel) for the design D (nullopt: unlimited), with its
+// K tunnels and its program's forwarding bound F.
+TunnelPlan t2_plan(const PolicyEngine& pe, std::optional<Amount> D, const T2Layout& lay, std::size_t K, Amount F) {
+  TunnelPlan plan;
+  plan.tunnels_per_head = lay.count;
+  plan.design_demand = D;
+  if (D.has_value()) plan.design_by_head = design_by_head(pe.reachable_sources, *D);
+  plan.heads_with_capacity = lay.live;
+  plan.insufficient_resolution = !lay.live.empty() && lay.common == 0;
+  plan.max_fractional_bandwidth_per_tunnel = std::pair<Amount, Amount> {lay.fluid_num, lay.fluid_den};
+  plan.max_bandwidth_per_tunnel = lay.common;
+  plan.planned_bandwidth_per_tunnel = lay.planned;
+  plan.total_planned_bandwidth = static_cast<Amount>(K) * lay.planned;
+  plan.total_tunnel_cost = lay.route_cost;
+  if (std::get<CentralizedTE>(pe.config.routing).prefer_headroom) plan.headroom_penalty = lay.headroom_penalty;
+  plan.max_lossless_offer = F;
+  return plan;
+}
+
 namespace {
 
 // ---------------------------------------------------------------- ShortestPaths preparation
@@ -860,12 +892,15 @@ OptimizedFlowResult solve(const PolicyEngine& pe, std::span<const EdgeId> suppor
   const auto& g = *pe.graph;
   OptimizedFlowResult out;
   if (is_unrestricted_centralized_te(pe)) {
-    out.payload = solve_min_cost_flow(g, V, pe.reachable_sources, pe.allowed_destinations, pe.eligibility, cap, caps.empty() ? pe.capture : nullptr, caps);
+    out.payload = solve_min_cost_flow(g, V, pe.reachable_sources, pe.allowed_destinations, pe.eligibility, cap, caps.empty() ? pe.capture : nullptr, caps,
+                                          std::get<CentralizedTE>(pe.config.routing).last_resort.get());
     out.flow_value = out.payload.flow_value;
     out.edge_flows = out.payload.edge_flows;
     return out;
   }
-  auto r = solve_subset(g, support, V, pe.reachable_sources, pe.allowed_destinations, cap, caps);
+  const auto* te = std::get_if<CentralizedTE>(&pe.config.routing);
+  auto r = solve_subset(g, support, V, pe.reachable_sources, pe.allowed_destinations, cap, caps,
+                        te != nullptr ? te->last_resort.get() : nullptr);
   out.flow_value = r.flow_value;
   out.edge_flows = std::move(r.edge_flows);
   return out;
@@ -1150,7 +1185,7 @@ bool view_active(const ForwardingView& v) {
 // forward. `active`: some head can place traffic (view_active). With `holds` (a T1 policy's own
 // program), each up tunnel's record holds its request on every edge of its path; `plan` is the
 // result's and the epoch's. `given` (Lossy, a full offer): the forwarding already computed with the
-// heads' shares of the offer (a SIMULTANEOUS list's joint evaluation), moved from.
+// heads' shares of the offer (a joint list or a marked tunnel comparison), moved from.
 PendingPolicyUpdate forward_entries(const PolicyEngine& pe, const PolicyEpoch& cur, ServiceCapacityWorkspace& W, const PolicyCall& rq,
                        const ForwardingProgram* before_program, const ForwardingView& view, bool active, bool holds,
                        std::shared_ptr<const TunnelPlan> plan, ProgramFlow* given = nullptr) {
@@ -1304,19 +1339,6 @@ std::vector<Amount> reservation_view(const PolicyEngine& pe, const LedgerTotals&
 // unlimited; T1's is finite, checked by check_policy_arguments).
 std::optional<Amount> design_of(const PolicyCall& rq) noexcept { return rq.design.has_value() ? *rq.design : rq.offer; }
 
-// The plan of a T1 setup for the design D: the tunnel count, D, the heads' shares and the holds
-// of the up tunnels counted once each.
-TunnelPlan distributed_te_plan(const PolicyEngine& pe, Amount D, const ForwardingProgram* program) {
-  TunnelPlan plan;
-  plan.tunnels_per_head = std::get<DistributedTE>(pe.config.routing).tunnel_count.per_head;
-  plan.design_demand = D;
-  plan.design_by_head = design_by_head(pe.reachable_sources, D);
-  if (program != nullptr) {
-    for (const auto& t : program->tunnels()) plan.total_reserved_bandwidth += t.reserved_bandwidth;
-  }
-  return plan;
-}
-
 // The tunnel models' forward(): the installed program forwarded with its plan (and the call's
 // black holes), records per program entry, T1's holds kept.
 PendingPolicyUpdate forward_tunnels(const PolicyEngine& pe, const PolicyEpoch& cur, ServiceCapacityWorkspace& W, const PolicyCall& rq,
@@ -1325,38 +1347,56 @@ PendingPolicyUpdate forward_tunnels(const PolicyEngine& pe, const PolicyEpoch& c
   return forward_entries(pe, cur, W, rq, before_program, view, view_active(view), is<DistributedTE>(pe), pe.epoch.plan);
 }
 
+ForwardingView new_tunnel_view(const PolicyEngine& pe, std::vector<TunnelSetupResult> tunnels) {
+  const auto& g = *pe.graph;
+  auto program = distributed_te_program(g, pe.sources, pe.destinations, pe.reachable_sources, std::move(tunnels),
+                                        pe.excluded_nodes, pe.excluded_edges);
+  return make_forwarding_view(g, std::move(program), nullptr, pe.allowed_destinations, nullptr, true);
+}
+
+// Compare tunnel layouts for lossless admission or lossy delivery only when marks can matter.
+bool compare_tunnel_layouts(const PolicyCall& rq, const Eligibility* last_resort) noexcept {
+  return last_resort != nullptr && last_resort->uid() != 0 && rq.offer != Amount {0};
+}
+
+ProgramFlow lossy_tunnel_offer(const ForwardingView& view, const AvailableCapacityFn& free, Amount offer) {
+  std::vector<Amount> injection(view.num_sources(), 0);
+  source_shares(view, offer, injection);
+  return detail::lossy(view, free, injection);
+}
+
 // T1: replace and evaluate set up the tunnels for the design on the unreserved view and forward
 // the new program, one record per entry.
 PendingPolicyUpdate apply_distributed_te_call(const PolicyEngine& pe, const PolicyEpoch& cur, ServiceCapacityWorkspace& W, const PolicyCall& rq,
                 const ForwardingProgram* before_program) {
-  const auto& g = *pe.graph;
   const Amount D = *design_of(rq);
   const auto& ca = std::get<DistributedTE>(pe.config.routing);
-  auto tunnels = setup_distributed_te_tunnels(g, pe.eligibility, pe.reachable_sources, pe.allowed_destinations, ca, pe.c0, D, reservation_view(pe, totals_of(pe, rq)));
-  const auto program = distributed_te_program(g, pe.sources, pe.destinations, pe.reachable_sources, std::move(tunnels),
-                                      pe.excluded_nodes, pe.excluded_edges);
-  const ForwardingView view = make_forwarding_view(g, program, nullptr, pe.allowed_destinations, nullptr, true);
+  auto setup = [&](const Eligibility* last_resort) {
+    return new_tunnel_view(pe, setup_distributed_te_tunnels(*pe.graph, pe.eligibility, pe.reachable_sources,
+                           pe.allowed_destinations, ca, pe.c0, D, reservation_view(pe, totals_of(pe, rq)), last_resort));
+  };
+  auto view = setup(ca.last_resort.get());
+  std::optional<ProgramFlow> lossy;
+  if (compare_tunnel_layouts(rq, ca.last_resort.get())) {
+    const auto free = available_capacity_reader(W);
+    if (pe.config.admission == Admission::Lossy) lossy = lossy_tunnel_offer(view, free, *rq.offer);
+    const Amount delivered = lossy ? lossy->delivered : detail::lossless(view, free, 0, rq.offer).admitted;
+    if (rq.offer != delivered) {
+      auto ordinary = setup(nullptr);
+      if (lossy) {
+        auto flow = lossy_tunnel_offer(ordinary, free, *rq.offer);
+        if (flow.delivered > delivered) {
+          view = std::move(ordinary);
+          lossy = std::move(flow);
+        }
+      } else if (detail::lossless(ordinary, free, 0, rq.offer).admitted > delivered) {
+        view = std::move(ordinary);
+      }
+    }
+  }
   return forward_entries(pe, cur, W, rq, before_program, view, view_active(view), true,
-                         std::make_shared<const TunnelPlan>(distributed_te_plan(pe, D, program.get())));
-}
-
-// The plan of a T2 layout (zeros without a tunnel) for the design D (nullopt: unlimited), with its
-// K tunnels and its program's forwarding bound F.
-TunnelPlan t2_plan(const PolicyEngine& pe, std::optional<Amount> D, const T2Layout& lay, std::size_t K, Amount F) {
-  TunnelPlan plan;
-  plan.tunnels_per_head = lay.count;
-  plan.design_demand = D;
-  if (D.has_value()) plan.design_by_head = design_by_head(pe.reachable_sources, *D);
-  plan.heads_with_capacity = lay.live;
-  plan.insufficient_resolution = !lay.live.empty() && lay.common == 0;
-  plan.max_fractional_bandwidth_per_tunnel = std::pair<Amount, Amount> {lay.fluid_num, lay.fluid_den};
-  plan.max_bandwidth_per_tunnel = lay.common;
-  plan.planned_bandwidth_per_tunnel = lay.planned;
-  plan.total_planned_bandwidth = static_cast<Amount>(K) * lay.planned;
-  plan.total_tunnel_cost = lay.route_cost;
-  if (std::get<CentralizedTE>(pe.config.routing).prefer_headroom) plan.headroom_penalty = lay.headroom_penalty;
-  plan.max_lossless_offer = F;
-  return plan;
+                         std::make_shared<const TunnelPlan>(distributed_te_plan(pe, D, view.program.get())),
+                         lossy ? &*lossy : nullptr);
 }
 
 // T2: replace and evaluate lay out the tunnels for the design on the released residual and
@@ -1369,13 +1409,39 @@ PendingPolicyUpdate place_t2(const PolicyEngine& pe, const PolicyEpoch& cur, Ser
   std::vector<Amount> V;
   W.dense(V);
   const auto& gl = std::get<CentralizedTE>(pe.config.routing);
-  auto lay = t2_layout(g, pe.eligibility, pe.reachable_sources, pe.allowed_destinations, *gl.tunnel_count, gl.prefer_headroom, D, V);
-  const auto program = distributed_te_program(g, pe.sources, pe.destinations, pe.reachable_sources, std::move(lay.tunnels),
-                                      pe.excluded_nodes, pe.excluded_edges);
-  const ForwardingView view = make_forwarding_view(g, program, nullptr, pe.allowed_destinations, nullptr, true);
-  const Amount F = detail::lossless(view, available_capacity_reader(W), 0, std::nullopt).admitted;
+  const auto wide_design = D ? std::optional<U128>(U128 {0, static_cast<std::uint64_t>(*D)}) : std::nullopt;
+  auto layout = [&](const Eligibility* last_resort) {
+    return t2_layout(g, pe.eligibility, pe.reachable_sources, pe.allowed_destinations, *gl.tunnel_count,
+                     gl.prefer_headroom, wide_design, V, last_resort);
+  };
+  auto lay = layout(gl.last_resort.get());
+  auto view = new_tunnel_view(pe, std::move(lay.tunnels));
+  const auto free = available_capacity_reader(W);
+  auto bound = [&](const ForwardingView& v) { return detail::lossless(v, free, 0, std::nullopt).admitted; };
+  Amount F = bound(view);
+  std::optional<ProgramFlow> lossy;
+  if (compare_tunnel_layouts(rq, gl.last_resort.get())) {
+    if (pe.config.admission == Admission::Lossy) lossy = lossy_tunnel_offer(view, free, *rq.offer);
+    // Lossless admission at the offer is min(F, offer). A result that carries the whole offer wins.
+    const Amount delivered = lossy ? lossy->delivered : F;
+    if (!rq.offer || delivered < *rq.offer) {
+      // Compare with this policy without marks, including its ordinary up-to count choice.
+      auto ordinary = layout(nullptr);
+      auto ordinary_view = new_tunnel_view(pe, std::move(ordinary.tunnels));
+      std::optional<ProgramFlow> ordinary_lossy;
+      if (lossy) ordinary_lossy = lossy_tunnel_offer(ordinary_view, free, *rq.offer);
+      const Amount ordinary_delivered = ordinary_lossy ? ordinary_lossy->delivered : bound(ordinary_view);
+      if (ordinary_delivered > delivered) {
+        lay = std::move(ordinary);
+        view = std::move(ordinary_view);
+        F = ordinary_lossy ? bound(view) : ordinary_delivered;
+        lossy = std::move(ordinary_lossy);
+      }
+    }
+  }
   return forward_entries(pe, cur, W, rq, before_program, view, view_active(view), false,
-                         std::make_shared<const TunnelPlan>(t2_plan(pe, D, lay, program->tunnels().size(), F)));
+                         std::make_shared<const TunnelPlan>(t2_plan(pe, D, lay, view.program->tunnels().size(), F)),
+                         lossy ? &*lossy : nullptr);
 }
 
 // The view forward() forwards a computing model's installed program on (its roster, the call's
@@ -1702,6 +1768,7 @@ void prepare_arguments(Prepared& pe, const Graph& g, std::span<const NodeId> sou
   if (pinned != nullptr && pinned->black_holes && pinned->black_holes->graph_uid() != g.uid()) {
     throw std::invalid_argument("black_holes belongs to another graph");
   }
+  detail::check_last_resort(g, pe.config);
   pe.eligibility = eligibility;
   detail::check_config(pe.config, cache != nullptr, g.num_nodes(), g.num_edges(), pe.sources.size());
   // Only ShortestPaths has absent defaults to resolve. The other models keep
@@ -1843,6 +1910,17 @@ std::unique_ptr<PolicyEngine> finish_engine(std::unique_ptr<PolicyEngine> pe, Sh
 }
 
 } // namespace
+
+void detail::check_last_resort(const Graph& graph, const FlowPolicyConfig& config) {
+  const Eligibility* mark = nullptr;
+  if (const auto* distributed = std::get_if<DistributedTE>(&config.routing)) mark = distributed->last_resort.get();
+  else if (const auto* centralized = std::get_if<CentralizedTE>(&config.routing)) mark = centralized->last_resort.get();
+  if (mark == nullptr) return;
+  if (mark->graph_uid() != graph.uid()) throw std::invalid_argument("last_resort belongs to another graph");
+  if (mark->uid() != 0 && std::ranges::find(mark->node_allowed(), std::uint8_t {0}) != mark->node_allowed().end()) {
+    throw std::invalid_argument("last_resort must mark directed edges, not nodes");
+  }
+}
 
 std::optional<detail::TunnelRoster> detail::check_policy_construction(const Graph& graph, std::span<const NodeId> sources,
     std::span<const NodeId> destinations, const FlowPolicyConfig& config,
@@ -2125,7 +2203,7 @@ struct ListAction {
 // in list order under the gate, after this entire first pass succeeds.
 std::vector<ListAction> validate_list(FlowLedger& ledger, std::span<const Action> actions, BatchMode mode, const OutputOptions& outputs) {
   switch (mode) {
-    case BatchMode::Ordered:
+    case BatchMode::Ordered: break;
     case BatchMode::Simultaneous: break;
     default: not_a_member("mode", static_cast<int>(mode), "BatchMode");
   }
@@ -2206,6 +2284,7 @@ std::vector<PlacementResult> run_ordered(FlowLedger& ledger, std::span<ListActio
     PolicyCall& rq = list[i].call;
     rq.totals = &totals;
     if (rq.operation == PolicyOperation::Place && rq.offer == Amount {0}) {
+      // Zero Place is always Complete and has no draft to publish.
       results[i] = zero_state(pe, &totals, outputs);
       continue;
     }
@@ -2400,7 +2479,8 @@ std::vector<PlacementResult> apply_actions(FlowLedger& ledger, std::span<const A
   (void)LedgerAccess::baseline(ledger);
   for (const auto& action : list) detail::check_call_state(*action.engine, action.call);
   if (list.empty()) return {};
-  return mode == BatchMode::Ordered ? detail::run_ordered(ledger, list, outputs) : detail::run_simultaneous(ledger, list, outputs);
+  if (mode == BatchMode::Simultaneous) return detail::run_simultaneous(ledger, list, outputs);
+  return detail::run_ordered(ledger, list, outputs);
 }
 
 void FlowPolicy::remove() {

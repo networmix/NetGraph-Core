@@ -35,6 +35,66 @@ import typing
 import numpy
 import numpy.typing
 
+class Claim:
+    # reason: endpoint sets, finite integer offers and the optional ingress-to-set relation
+    # generated: def __init__(self, sources: typing.Any, destinations: typing.Any, offer: typing.Any, routing: typing.Any, *, eligibility: Eligibility = None, lsp_sets: typing.Any = None, synthetic_ingress: typing.Any = ()) -> None:
+    def __init__(
+        self,
+        sources: typing.SupportsIndex
+        | collections.abc.Sequence[typing.SupportsIndex]
+        | numpy.typing.NDArray[numpy.integer],
+        destinations: typing.SupportsIndex
+        | collections.abc.Sequence[typing.SupportsIndex]
+        | numpy.typing.NDArray[numpy.integer],
+        offer: typing.SupportsIndex,
+        routing: ShortestPaths | DistributedTE | CentralizedTE | Pinned,
+        *,
+        eligibility: Eligibility | None = None,
+        lsp_sets: collections.abc.Mapping[
+            typing.SupportsIndex, collections.abc.Sequence[typing.SupportsIndex]
+        ]
+        | None = None,
+        synthetic_ingress: collections.abc.Sequence[typing.SupportsIndex]
+        | numpy.typing.NDArray[numpy.integer] = (),
+    ) -> None: ...
+
+class LspSet:
+    # reason: endpoints are integer node sets and only the tunnel routings can set up shared slots
+    # generated: def __init__(self, sources: typing.Any, destinations: typing.Any, routing: typing.Any, *, eligibility: Eligibility = None) -> None:
+    def __init__(
+        self,
+        sources: typing.SupportsIndex
+        | collections.abc.Sequence[typing.SupportsIndex]
+        | numpy.typing.NDArray[numpy.integer],
+        destinations: typing.SupportsIndex
+        | collections.abc.Sequence[typing.SupportsIndex]
+        | numpy.typing.NDArray[numpy.integer],
+        routing: DistributedTE | CentralizedTE,
+        *,
+        eligibility: Eligibility | None = None,
+    ) -> None: ...
+
+class PriorityPlacement:
+    # reason: only place_priority constructs a completed priority
+    # generated: (none)
+    def __init__(self, _no_public_constructor: typing.Never, /) -> None: ...
+    # reason: an immutable mapping from exact integer ranks to the completed placement rows
+    # generated: def rows(self) -> typing.Any:
+    @property
+    def rows(self) -> collections.abc.Mapping[int, PlacementResult]: ...
+    # reason: an immutable mapping from exact integer ranks to the captured tunnel plans
+    # generated: def lsp_plans(self) -> typing.Any:
+    @property
+    def lsp_plans(self) -> collections.abc.Mapping[int, TunnelPlan]: ...
+    # reason: an EdgeId-aligned read-only integer view
+    # generated: def service(self) -> numpy.ndarray:
+    @property
+    def service(self) -> numpy.typing.NDArray[numpy.int64]: ...
+    # reason: an EdgeId-aligned read-only integer view
+    # generated: def reservable(self) -> numpy.ndarray:
+    @property
+    def reservable(self) -> numpy.typing.NDArray[numpy.int64]: ...
+
 class Eligibility:
     # reason: no constructor: built by Graph.eligibility and Eligibility.intersect
     # generated: (none)
@@ -47,8 +107,8 @@ class Eligibility:
     def node_allowed(self) -> numpy.typing.NDArray[numpy.bool_]: ...
 
 class Graph:
-    # reason: num_nodes is an integer, the four edge arrays are integers (exact values checked by the binding)
-    # generated: def __init__(self, num_nodes: typing.Any, edge_sources: typing.Any, edge_destinations: typing.Any, edge_capacity_units: typing.Any, edge_costs: typing.Any, resolution: int | float | numpy.integer | numpy.floating) -> None:
+    # reason: num_nodes, the four edge arrays and the input positions are integers (exact values checked by the binding)
+    # generated: def __init__(self, num_nodes: typing.Any, edge_sources: typing.Any, edge_destinations: typing.Any, edge_capacity_units: typing.Any, edge_costs: typing.Any, resolution: int | float | numpy.integer | numpy.floating, *, headroom_exempt_input_positions: typing.Any = ()) -> None:
     def __init__(
         self,
         num_nodes: typing.SupportsIndex,
@@ -61,6 +121,9 @@ class Graph:
         edge_costs: collections.abc.Sequence[typing.SupportsIndex]
         | numpy.typing.NDArray[numpy.integer],
         resolution: int | float | numpy.integer | numpy.floating,
+        *,
+        headroom_exempt_input_positions: collections.abc.Sequence[typing.SupportsIndex]
+        | numpy.typing.NDArray[numpy.integer] = (),
     ) -> None: ...
     # reason: a read-only int64 view
     # generated: def edge_capacity_units(self) -> numpy.ndarray:
@@ -181,9 +244,6 @@ class FlowLedger:
         | numpy.typing.NDArray[numpy.integer],
         eligibility: Eligibility | None = None,
     ) -> list[int]: ...
-    # reason: a read-only int64 view
-    # generated: def edge_capacity_units(self) -> numpy.ndarray:
-    def edge_capacity_units(self) -> numpy.typing.NDArray[numpy.int64]: ...
     # reason: a FlowId is a tuple (ledger uid, id) of integers
     # generated: def record(self, flow_id: typing.Any) -> FlowRecord:
     def record(
@@ -208,11 +268,11 @@ class AbsoluteCost:
     def __init__(self, cost: typing.SupportsIndex) -> None: ...
 
 class CostStretch:
-    # reason: factor is a Fraction, a float, a NumPy floating scalar or an integer (a bool is rejected at run time)
+    # reason: factor is a Fraction or an integer (a bool is rejected at run time)
     # generated: def __init__(self, factor: typing.Any) -> None:
     def __init__(
         self,
-        factor: fractions.Fraction | float | numpy.floating | typing.SupportsIndex,
+        factor: fractions.Fraction | typing.SupportsIndex,
     ) -> None: ...
     # reason: the exact factor, a fractions.Fraction built on each access
     # generated: def factor(self) -> typing.Any:
@@ -228,7 +288,7 @@ class TunnelCount:
 
 class DistributedTE:
     # reason: the ceiling is AbsoluteCost, CostStretch or None; the search minimum is an integer
-    # generated: def __init__(self, tunnel_count: TunnelCount, *, cost_ceiling: typing.Any = None, min_unreserved_bandwidth: typing.Any = 0, tie_break: RouteTieBreak = ..., parallel_edges: bool = True) -> None:
+    # generated: def __init__(self, tunnel_count: TunnelCount, *, cost_ceiling: typing.Any = None, min_unreserved_bandwidth: typing.Any = 0, tie_break: RouteTieBreak = ..., parallel_edges: bool = True, last_resort: typing.Any = None) -> None:
     def __init__(
         self,
         tunnel_count: TunnelCount,
@@ -237,6 +297,7 @@ class DistributedTE:
         min_unreserved_bandwidth: typing.SupportsIndex = 0,
         tie_break: RouteTieBreak = ...,
         parallel_edges: bool = True,
+        last_resort: Eligibility | None = None,
     ) -> None: ...
     # reason: the ceiling given at construction: AbsoluteCost, CostStretch or None
     # generated: def cost_ceiling(self) -> typing.Any:
@@ -261,6 +322,25 @@ class RouteDefinition:
         route: Path | PredecessorDAG,
         *,
         weight: typing.SupportsIndex = 1,
+    ) -> None: ...
+
+class ForwardingDelivery:
+    # reason: no constructor, returned by replay_forwarding
+    # generated: (none)
+    def __init__(self, _no_public_constructor: typing.Never, /) -> None: ...
+
+class ForwardingReplay:
+    # reason: injections contain source/amount integer pairs; ingress is an integer sequence
+    # generated: def __init__(self, program: ForwardingProgram, injections: typing.Any, *, synthetic_ingress: typing.Any = ()) -> None:
+    def __init__(
+        self,
+        program: ForwardingProgram,
+        injections: collections.abc.Sequence[
+            tuple[typing.SupportsIndex, typing.SupportsIndex]
+        ],
+        *,
+        synthetic_ingress: collections.abc.Sequence[typing.SupportsIndex]
+        | numpy.typing.NDArray[numpy.integer] = (),
     ) -> None: ...
 
 class ForwardingProgram:
@@ -351,7 +431,7 @@ class ShortestPaths:
 
 class CentralizedTE:
     # reason: node-indexed source weights; typed support and tunnel count
-    # generated: def __init__(self, *, source_allocation: SourceAllocation, source_weights: typing.Any = None, support: typing.Any = None, tunnel_count: typing.Any = None, prefer_headroom: bool = False) -> None:
+    # generated: def __init__(self, *, source_allocation: SourceAllocation, source_weights: typing.Any = None, support: typing.Any = None, tunnel_count: typing.Any = None, prefer_headroom: bool = False, last_resort: typing.Any = None) -> None:
     def __init__(
         self,
         *,
@@ -362,6 +442,7 @@ class CentralizedTE:
         support: PredecessorDAG | None = None,
         tunnel_count: TunnelCount | None = None,
         prefer_headroom: bool = False,
+        last_resort: Eligibility | None = None,
     ) -> None: ...
     # reason: owned immutable node-indexed weights
     # generated: def source_weights(self) -> typing.Any:
@@ -799,7 +880,7 @@ def evaluate_pairs(
     workers: typing.SupportsIndex | None = None,
 ) -> list[PlacementResult]: ...
 
-# reason: ledger is a FlowLedger; actions a sequence of Place, Replace and Forward; mode a BatchMode; outputs may be None (TypeError otherwise)
+# reason: ledger is a FlowLedger; actions a sequence of Place, Replace and Forward; mode a BatchMode; outputs may be None
 # generated: def apply_actions(ledger: typing.Any, actions: typing.Any, *, mode: typing.Any = ..., outputs: typing.Any = None) -> list[PlacementResult]:
 def apply_actions(
     ledger: FlowLedger,
@@ -808,6 +889,38 @@ def apply_actions(
     mode: BatchMode = ...,
     outputs: OutputOptions | None = None,
 ) -> list[PlacementResult]: ...
+
+# reason: concrete replay rows, node ID sequences, and optional graph eligibility/capacities
+# generated: def replay_forwarding(graph: Graph, replays: typing.Any, *, down: Eligibility = None, local_repair: typing.Any = (), switchover: typing.Any = (), capacities: typing.Any = None) -> tuple[ForwardingDelivery, ...]:
+def replay_forwarding(
+    graph: Graph,
+    replays: collections.abc.Sequence[ForwardingReplay] | PriorityPlacement,
+    *,
+    down: Eligibility | None = None,
+    local_repair: collections.abc.Sequence[typing.SupportsIndex]
+    | numpy.typing.NDArray[numpy.integer] = (),
+    switchover: collections.abc.Sequence[typing.SupportsIndex]
+    | numpy.typing.NDArray[numpy.integer] = (),
+    capacities: collections.abc.Sequence[typing.SupportsIndex]
+    | numpy.typing.NDArray[numpy.integer]
+    | None = None,
+) -> tuple[ForwardingDelivery, ...]: ...
+
+# reason: ranked claim/set maps and independently optional integer edge budgets
+# generated: def place_priority(graph: Graph, claims: typing.Any, *, lsp_sets: typing.Any = None, service: typing.Any = None, reservable: typing.Any = None, outputs: typing.Any = None) -> typing.Any:
+def place_priority(
+    graph: Graph,
+    claims: collections.abc.Mapping[typing.SupportsIndex, Claim],
+    *,
+    lsp_sets: collections.abc.Mapping[typing.SupportsIndex, LspSet] | None = None,
+    service: collections.abc.Sequence[typing.SupportsIndex]
+    | numpy.typing.NDArray[numpy.integer]
+    | None = None,
+    reservable: collections.abc.Sequence[typing.SupportsIndex]
+    | numpy.typing.NDArray[numpy.integer]
+    | None = None,
+    outputs: OutputOptions | None = None,
+) -> PriorityPlacement: ...
 
 # reason: sources and destinations are node sets; options is EvaluationOptions (TypeError otherwise)
 # generated: def evaluate_demand(graph: Graph, sources: typing.Any, destinations: typing.Any, options: typing.Any) -> typing.Any:

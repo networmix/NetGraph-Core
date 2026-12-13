@@ -22,7 +22,6 @@ void register_eligibility(py::module_& m) {
       "Which nodes and edges of one graph may be used: one flag per node and per edge, fixed when built\n"
       "(it does not depend on traffic). Built by Graph.eligibility(excluded_nodes, excluded_edges) and\n"
       "Eligibility.intersect.")
-      .def("graph_uid", &Eligibility::graph_uid, "uid of the graph this value belongs to")
       .def("uid", &Eligibility::uid, "0 for the all-allowed value, a fresh uid otherwise")
       .def(
           "node_allowed",

@@ -82,7 +82,7 @@ static_assert(requires(const Eligibility& e) { e.allows_edge(EdgeId {0}); e.allo
 static_assert(requires(const FlowLedger& f, std::span<const NodeId> s) {
   f.carried();
   f.saturated_boundary_edges(s);
-  f.edge_capacity_units();
+  f.graph()->edge_capacity_units();
 });
 static_assert(requires(const FlowPolicy& p) { p.delivered(); });
 static_assert(requires(const Graph& g) {

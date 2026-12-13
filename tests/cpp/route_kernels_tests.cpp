@@ -82,22 +82,28 @@ std::vector<Amount> ha_by_rank(Amount total, const std::vector<Amount>& w) {
   return out;
 }
 
+std::vector<std::size_t> next_hops(NodeId u, const std::vector<std::pair<NodeId, NodeId>>& arcs,
+                                   std::span<const std::int32_t> input) {
+  std::vector<std::size_t> out;
+  for (std::size_t i = 0; i < arcs.size(); ++i) if (arcs[i].first == u) out.push_back(i);
+  auto key = [&](std::size_t i) { return std::pair(arcs[i].second, input.empty() ? i : static_cast<std::size_t>(input[i])); };
+  std::sort(out.begin(), out.end(), [&](std::size_t a, std::size_t b) { return key(a) < key(b); });
+  return out;
+}
+
 // The per-node reference of alloc(T) on a DAG whose node ids are a topological order,
 // independent of the library: `total` enters at node `src`; node by node in id order, each node's
-// inflow is split over its arcs in the given order by the sequential definition with the arcs'
+// inflow is split over its arcs in next-device and input order by the sequential definition with the arcs'
 // weights. Returns each arc's amount.
 std::vector<Amount> per_node_reference(int n, const std::vector<std::pair<NodeId, NodeId>>& arcs,
-                                       const std::vector<Amount>& weights, Amount total, NodeId src = 0, bool by_rank = false) {
+                                       const std::vector<Amount>& weights, Amount total, NodeId src = 0, bool by_rank = false,
+                                       std::span<const std::int32_t> input = {}) {
   std::vector<Amount> inflow(static_cast<std::size_t>(n), 0), out(arcs.size(), 0);
   inflow[static_cast<std::size_t>(src)] = total;
   for (NodeId u = 0; u < n; ++u) {
-    std::vector<std::size_t> mine;
+    const auto mine = next_hops(u, arcs, input);
     std::vector<Amount> w;
-    for (std::size_t i = 0; i < arcs.size(); ++i) {
-      if (arcs[i].first != u) continue;
-      mine.push_back(i);
-      w.push_back(weights[i]);
-    }
+    for (auto i : mine) w.push_back(weights[i]);
     if (mine.empty()) continue;
     const auto parts = by_rank ? ha_by_rank(inflow[static_cast<std::size_t>(u)], w)
                                : ha_slow(inflow[static_cast<std::size_t>(u)], w);
@@ -124,19 +130,16 @@ struct LossyReference {
 };
 LossyReference lossy_reference(int n, const std::vector<std::pair<NodeId, NodeId>>& arcs,
                                const std::vector<Amount>& weights, const std::vector<Amount>& residual, bool weighted,
-                               std::optional<Amount> offer, NodeId src, const std::vector<NodeId>& dsts) {
+                               std::optional<Amount> offer, NodeId src, const std::vector<NodeId>& dsts,
+                               std::span<const std::int32_t> input) {
   LossyReference out {std::vector<Amount>(arcs.size(), 0), std::vector<Amount>(arcs.size(), 0)};
   std::vector<Amount> inflow(static_cast<std::size_t>(n), 0);
   inflow[static_cast<std::size_t>(src)] = offer.value_or(0);
   for (NodeId u = 0; u < n; ++u) {
     if (std::find(dsts.begin(), dsts.end(), u) != dsts.end()) continue;
-    std::vector<std::size_t> mine;
+    const auto mine = next_hops(u, arcs, input);
     std::vector<Amount> w;
-    for (std::size_t i = 0; i < arcs.size(); ++i) {
-      if (arcs[i].first != u) continue;
-      mine.push_back(i);
-      w.push_back(weights[i]);
-    }
+    for (auto i : mine) w.push_back(weights[i]);
     if (mine.empty()) continue;
     std::vector<Amount> share(mine.size(), 0);
     if (u == src && !offer.has_value()) {
@@ -799,9 +802,11 @@ TEST(Plans, SplitGraphEqualsTheWalkDefinition) {
       if (kernel == RouteAllocation::Optimized) continue;
       std::vector<std::pair<NodeId, NodeId>> arcs;
       std::vector<Amount> weights;
+      std::vector<std::int32_t> input;
       for (EdgeId e : restricted.forwarding_edges) {
         arcs.emplace_back(edge_sources[static_cast<std::size_t>(e)], edge_destinations[static_cast<std::size_t>(e)]);
         weights.push_back(kernel == RouteAllocation::Weighted ? capacity[static_cast<std::size_t>(e)] : 1);
+        input.push_back(g.input_positions()[static_cast<std::size_t>(e)]);
       }
       std::vector<Amount> a(restricted.forwarding_edges.size());
       for (Amount t : {Amount {1}, Amount {7}, Amount {50}}) {
@@ -813,7 +818,7 @@ TEST(Plans, SplitGraphEqualsTheWalkDefinition) {
           }
         }
         EXPECT_EQ(delivered, t) << "trial " << trial;
-        EXPECT_EQ(a, per_node_reference(n, arcs, weights, t, src)) << "trial " << trial << " T " << t;
+        EXPECT_EQ(a, per_node_reference(n, arcs, weights, t, src, false, input)) << "trial " << trial << " T " << t;
       }
       // What the single-destination tests below do not reach: a split at some node, with two
       // destinations or a source other than node 0.
@@ -1140,16 +1145,18 @@ TEST(LossyKernel, RandomStepsEqualThePerNodeReference) {
     ASSERT_EQ(plan.forwarding_edges, walk_members(g, usable, 0, dsts)) << "trial " << trial;
     std::vector<std::pair<NodeId, NodeId>> arcs;
     std::vector<Amount> weights, residual;
+    std::vector<std::int32_t> input;
     for (EdgeId e : plan.forwarding_edges) {
       const auto k = static_cast<std::size_t>(e);
       arcs.emplace_back(g.edge_sources()[k], g.edge_destinations()[k]);
       weights.push_back(g.edge_capacity_units()[k]);
       residual.push_back(static_cast<Amount>(rng() % static_cast<std::uint64_t>(g.edge_capacity_units()[k] + 1)));
+      input.push_back(g.input_positions()[k]);
     }
     const std::optional<Amount> offer =
         rng() % 4 == 0 ? std::nullopt : std::optional<Amount>(static_cast<Amount>(rng() % 25));
     const auto s = lossy_step(plan, offer, residual);
-    const auto want = lossy_reference(n, arcs, weights, residual, weighted, offer, 0, dsts);
+    const auto want = lossy_reference(n, arcs, weights, residual, weighted, offer, 0, dsts, input);
     const std::string where = "trial " + std::to_string(trial);
     EXPECT_EQ(s.edge_flows, want.carried) << where;
     EXPECT_EQ(s.edge_drops, want.drops) << where;

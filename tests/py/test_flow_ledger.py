@@ -76,7 +76,7 @@ def test_baseline_validation_order_and_snapshots():
     assert list(fg.residual()) == [5, 3]
     assert fg.residual().dtype == np.int64
     assert list(fg.carried()) == [0, 0]
-    assert list(fg.edge_capacity_units()) == [5, 3]
+    assert list(fg.graph().edge_capacity_units()) == [5, 3]
     assert fg.records() == []
     assert fg.graph() is g
     for bad, msg in (
@@ -97,7 +97,6 @@ def test_baseline_validation_order_and_snapshots():
         assert error.type is (TypeError if msg in ("integer", "1-D") else ValueError)
     fg2 = ngc.FlowLedger(graph=g, service_baseline=np.array([1, 2], dtype=np.uint64))
     assert list(fg2.residual()) == [1, 2]
-    assert fg2.uid() != fg.uid()
     # residual() and carried() are copies: writing one changes neither the ledger nor the next
     # snapshot. edge_capacity_units() is a read-only view of the graph's own capacities.
     for snapshot in (fg.residual, fg.carried):
@@ -107,18 +106,16 @@ def test_baseline_validation_order_and_snapshots():
         a[0] = 7
         assert snapshot().tolist() == before
     assert list(fg.residual()) == [5, 3] and list(fg.carried()) == [0, 0]
-    view = fg.edge_capacity_units()
+    view = fg.graph().edge_capacity_units()
     assert view.dtype == np.int64 and not view.flags.writeable
     assert np.shares_memory(view, g.edge_capacity_units())
 
 
 def test_the_ledger_has_no_public_placement_or_removal():
-    # Only policies place or remove flows: the public members are the readers, reset and copy.
+    # Only policies place or remove flows: the public named members are the readers and reset.
     public = {n for n in dir(ngc.FlowLedger) if not n.startswith("_")}
     assert public == {
         "carried",
-        "copy",
-        "edge_capacity_units",
         "graph",
         "record",
         "records",
@@ -126,7 +123,6 @@ def test_the_ledger_has_no_public_placement_or_removal():
         "reset",
         "residual",
         "saturated_boundary_edges",
-        "uid",
         "unreserved",
     }
 
@@ -153,11 +149,7 @@ def test_lifetime_bound_rows_and_epochs():
     with pytest.raises(ValueError, match="bound"):
         fg.reset()
     with pytest.raises(ValueError, match="bound"):
-        fg.copy()
-    with pytest.raises(ValueError, match="bound"):
         copy.copy(fg)
-    with pytest.raises(ValueError, match="bound"):
-        copy.deepcopy(fg)
     r = p.place(2)
     assert (r.call_delivered, r.termination, r.routes_changed, flow_id(p)[1]) == (
         2,
@@ -214,15 +206,15 @@ def test_orphans_from_destruction_reset_and_copy():
     p = pinned(fg, 0, 1, [0], EB)
     assert p.place(5).call_delivered == 3
     with pytest.raises(ValueError, match="bound"):
-        fg.copy()
+        copy.copy(fg)
     del p
     gc.collect()  # the second orphan; the ledger has no bound policy left
-    c = fg.copy()
-    assert c.uid() != fg.uid()
-    assert [r.flow_id for r in c.records()] == [(c.uid(), 0), (c.uid(), 1)]
+    c = copy.copy(fg)
+    original_uid = fg.records()[0].flow_id[0]
+    copy_uid = c.records()[0].flow_id[0]
+    assert copy_uid != original_uid
+    assert [r.flow_id for r in c.records()] == [(copy_uid, 0), (copy_uid, 1)]
     assert list(c.carried()) == [5]
-    d = copy.deepcopy(fg)
-    assert list(d.carried()) == [5]
     fg.reset([4])
     assert (fg.records(), list(fg.residual())) == ([], [4])
     if HOOKS:
@@ -254,7 +246,8 @@ def test_records_fields_and_counters_beyond_64_bits():
         [(2, 4)],
     )
     rec = fg.records()[0]
-    assert rec.flow_id == (fg.uid(), 0)
+    assert rec.flow_id[1] == 0
+    assert fg.record(rec.flow_id).flow_id == rec.flow_id
     assert (rec.policy_id, rec.sources, rec.destinations) == (0, [0], [3])
     # The route is the ledger's own PredecessorDAG, shared by every snapshot (not a copy).
     assert rec.route is fg.records()[0].route is fg.record(rec.flow_id).route
@@ -345,16 +338,20 @@ def test_flow_ids_of_other_ledgers_and_bad_shapes():
     a, b = ngc.FlowLedger(g), ngc.FlowLedger(g)
     p = pinned(a, 0, 1, [0], MF)
     p.place(1)
+    other = pinned(b, 0, 1, [0], MF)
+    other.place(1)
+    a_uid = flow_id(p)[0]
+    b_uid = flow_id(other)[0]
     with pytest.raises(
         ValueError,
-        match=exact(f"FlowId {flow_id(p)} belongs to another ledger (uid {b.uid()})"),
+        match=exact(f"FlowId {flow_id(p)} belongs to another ledger (uid {b_uid})"),
     ):
         b.record(flow_id(p))
     # Not a tuple is a wrong type, a tuple of another length a wrong value: one text.
     for bad, cls in (
         (0, TypeError),
-        ([a.uid(), 0], TypeError),
-        ((a.uid(),), ValueError),
+        ([a_uid, 0], TypeError),
+        ((a_uid,), ValueError),
     ):
         with pytest.raises(
             (TypeError, ValueError), match=exact("a FlowId is a tuple (ledger uid, id)")
@@ -362,16 +359,16 @@ def test_flow_ids_of_other_ledgers_and_bad_shapes():
             a.record(bad)
         assert error.type is cls
     for bad, what in ((True, "ledger uid"), (1.0, "id")):
-        fid = (bad, 0) if what == "ledger uid" else (a.uid(), bad)
+        fid = (bad, 0) if what == "ledger uid" else (a_uid, bad)
         with pytest.raises(
             TypeError,
             match=exact(f"FlowId {what} must be an integer (got {type(bad).__name__})"),
         ):
             a.record(fid)
     with pytest.raises(
-        ValueError, match=exact(f"FlowId ({a.uid()}, {L62 * 8}) is retired or unknown")
+        ValueError, match=exact(f"FlowId ({a_uid}, {L62 * 8}) is retired or unknown")
     ):
-        a.record((a.uid(), L62 * 8))
+        a.record((a_uid, L62 * 8))
 
 
 @needs_hooks

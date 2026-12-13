@@ -44,18 +44,9 @@ void register_flow_ledger(py::module_& m) {
            "[0, the edge's capacity] (a physical baseline goes through to_units first; service_baseline\n"
            "checked first); None: the capacities. A wrong type (not a 1-D sequence of integers, a non-integer\n"
            "entry) raises TypeError, a wrong length or an entry outside its range ValueError.")
-      .def("uid", [](const FlowLedger& l) { return native_call([&] { return l.uid(); }); }, "process-unique ledger uid (the first half of every FlowId)")
       .def(
           "graph", [](const FlowLedger& fg) { auto graph = native_call([&] { return std::shared_ptr<const Graph>(fg.graph()); }); return typed_shared(std::move(graph)); },
           "the ledger's graph")
-      .def(
-          "edge_capacity_units",
-          [](const py::object& self) {
-            const auto& ledger = self.cast<const FlowLedger&>();
-            const auto capacities = native_call([&] { return ledger.edge_capacity_units(); });
-            return readonly_view(capacities, self);
-          },
-          "int64[E] the graph's capacities in units (read-only view)")
       .def(
           "residual", [](const FlowLedger& fg) { return int64_array(native_call([&] { return fg.residual(); })); },
           "int64[E] snapshot: service_baseline - carried()")
@@ -103,12 +94,9 @@ void register_flow_ledger(py::module_& m) {
           "New baselines (None: the capacities); orphaned records with their allocations and holds are\n"
           "cleared and their ids retired (ids are never reused). ValueError while a policy is bound.")
       .def(
-          "copy", [](const FlowLedger& fg) { return native_call([&] { return std::make_shared<FlowLedger>(fg); }); },
+          "__copy__", [](const FlowLedger& fg) { return native_call([&] { return std::make_shared<FlowLedger>(fg); }); },
           "a new ledger (new uid) with the same baselines, records and holds, ids kept under the new uid;\n"
-          "ValueError while a policy is bound")
-      .def("__copy__", [](const FlowLedger& fg) { return native_call([&] { return std::make_shared<FlowLedger>(fg); }); })
-      .def("__deepcopy__", [](const FlowLedger& fg, const py::object&) { return native_call([&] { return std::make_shared<FlowLedger>(fg); }); },
-           py::arg("memo"));
+          "ValueError while a policy is bound");
 #if NETGRAPH_CORE_PRIVATE_HOOKS
   ledger_class
       .def(

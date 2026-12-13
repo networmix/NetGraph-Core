@@ -88,8 +88,8 @@ inline ShortestPaths shortest_paths(RouteAllocation allocation = RouteAllocation
 
 // The two policy configurations most tests use, both Lossless with the default route choice: the
 // exact maximum flow (CentralizedTE with the optimized source allocation) and ShortestPaths ECMP.
-inline FlowPolicyConfig global_config() { return FlowPolicyConfig {.routing = centralized()}; }
-inline FlowPolicyConfig shortest_paths_config() { return FlowPolicyConfig {.routing = ShortestPaths {}}; }
+inline FlowPolicyConfig global_config() { return FlowPolicyConfig {centralized()}; }
+inline FlowPolicyConfig shortest_paths_config() { return FlowPolicyConfig {ShortestPaths {}}; }
 
 // The five statistics of a ShortestPathCache, comparable as one value.
 inline std::tuple<std::int64_t, std::int64_t, std::int64_t, std::int64_t, std::int64_t> stats_of(
@@ -751,6 +751,7 @@ inline std::vector<std::string> plan_differences(const detail::PreparedRoute& go
   if (with_route) differ(got.support_edges == want.support_edges, "support_edges");
   differ(got.forwarding_edges == want.forwarding_edges, "forwarding_edges");
   differ(got.weights == want.weights, "weights");
+  differ(got.split_order == want.split_order, "split_order");
   differ(vec(got.topological_order) == vec(want.topological_order), "topological_order");
   differ(vec(got.outgoing_begin) == vec(want.outgoing_begin), "outgoing_begin");
   differ(vec(got.outgoing_end) == vec(want.outgoing_end), "outgoing_end");

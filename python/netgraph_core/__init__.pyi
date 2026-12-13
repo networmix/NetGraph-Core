@@ -1,8 +1,8 @@
 # Generated from the compiled module; do not edit.
 """NetGraph-Core: graph, flow and placement models on exact integer units.
 
-Every public name is re-exported from the compiled ``_netgraph_core`` module, so users
-import everything from here. Type checkers read the generated stub ``__init__.pyi`` next
+Import the public API from this package. ``import_files()`` identifies the loaded
+package and extension. Type checkers read the generated stub ``__init__.pyi`` next
 to this file (``py.typed`` marks the package as typed).
 
 - The graph on integer units: ``Graph``, ``Eligibility``, ``to_units``, ``as_float``.
@@ -13,12 +13,15 @@ to this file (``py.typed`` marks the package as typed).
 - Forwarding programs: ``ForwardingProgram`` (with its ``Tunnel`` entries,
   ``ForwardingProgram.from_routes`` over ``RouteDefinition`` values and
   ``ForwardingProgram.from_dag``), ``TunnelStatus``.
+- Installed forwarding through failures: ``replay_forwarding`` over
+  ``ForwardingReplay`` rows, returning ``ForwardingDelivery`` rows.
 - The policy engine: ``FlowPolicy``, ``FlowPolicyConfig``, the routings ``ShortestPaths``,
   ``DistributedTE`` (T1, with ``TunnelCount``), ``CentralizedTE`` (with ``tunnel_count``: T2), ``Pinned``, and
   ``PlacementResult`` (with its ``SourceFlow`` and ``TunnelFlow`` rows and its ``TunnelPlan``),
   ``OutputOptions``, ``Termination``.
 - Several policies in one operation: ``apply_actions`` over ``Place``, ``Replace`` and ``Forward``
   actions, in a ``BatchMode`` (ORDERED or SIMULTANEOUS).
+- ``ForwardingConvergenceError`` is raised when lossy forwarding cycles or exhausts its round limit.
 - The shortest-path cache: ``ShortestPathCache`` (building and frozen modes), ``ShortestPathCacheMiss``.
 - The evaluators: ``evaluate_demand``, ``evaluate_pairs``, ``evaluate_edge_failures``.
 - The searches: ``spf`` (``Direction``, ``SpfOptions``, ``SpfResult``, ``UNREACHABLE``),
@@ -37,6 +40,7 @@ from __future__ import annotations
 
 import collections.abc
 import fractions
+import pathlib
 import typing
 
 import numpy
@@ -44,6 +48,7 @@ import numpy.typing
 
 __all__: list[str] = [
     "__version__",
+    "import_files",
     "Graph",
     "Eligibility",
     "to_units",
@@ -61,6 +66,14 @@ __all__: list[str] = [
     "Tunnel",
     "RouteDefinition",
     "ForwardingProgram",
+    "ForwardingConvergenceError",
+    "ForwardingReplay",
+    "ForwardingDelivery",
+    "replay_forwarding",
+    "Claim",
+    "LspSet",
+    "PriorityPlacement",
+    "place_priority",
     "AbsoluteCost",
     "CostStretch",
     "TunnelCount",
@@ -393,11 +406,6 @@ class Eligibility:
         bool[E] read-only view (not excluded and both endpoints allowed)
         """
 
-    def graph_uid(self) -> int:
-        """
-        uid of the graph this value belongs to
-        """
-
     def node_allowed(self) -> numpy.typing.NDArray[numpy.bool_]:
         """
         bool[N] read-only view
@@ -430,12 +438,18 @@ class Graph:
         edge_costs: collections.abc.Sequence[typing.SupportsIndex]
         | numpy.typing.NDArray[numpy.integer],
         resolution: int | float | numpy.integer | numpy.floating,
+        *,
+        headroom_exempt_input_positions: collections.abc.Sequence[typing.SupportsIndex]
+        | numpy.typing.NDArray[numpy.integer] = (),
     ) -> None:
         """
         Validates, in order, and reports the first defect: the resolution (a power of two in
         [2^-32, 2^32]; a bool is a TypeError), the unit values (every capacity in [0, 2^62)), the array
         shapes, zero or negative costs, the remaining bounds (endpoints in range, then the capacity
-        and cost sums below 2^62); a value of a wrong type (a bool or a float for an integer, a
+        and cost sums below 2^62), then headroom_exempt_input_positions (zero-based positions in
+        the input arrays, not EdgeIds; duplicates allowed). The marked edges have zero T2 headroom
+        price but keep their cost, capacity and eligibility. Empty means every edge contributes.
+        A value of a wrong type (a bool or a float for an integer, a
         non-sequence, an array of another rank or dtype) raises TypeError, a value outside its domain
         ValueError. Integers are read without narrowing, so the error does not depend on how the
         input is represented.
@@ -614,11 +628,6 @@ class Path:
         the last node of the walk
         """
 
-    def graph_uid(self) -> int:
-        """
-        uid of the graph this path belongs to
-        """
-
     def hops(self) -> list[list[int]]:
         """
         the hops as lists of EdgeIds (the caller's member order)
@@ -745,8 +754,12 @@ class FlowLedger:
     FlowPolicy built on this ledger still exists).
     """
 
-    def __copy__(self) -> FlowLedger: ...
-    def __deepcopy__(self, memo: typing.Any) -> FlowLedger: ...
+    def __copy__(self) -> FlowLedger:
+        """
+        a new ledger (new uid) with the same baselines, records and holds, ids kept under the new uid;
+        ValueError while a policy is bound
+        """
+
     def __init__(
         self,
         graph: Graph,
@@ -768,17 +781,6 @@ class FlowLedger:
     def carried(self) -> numpy.typing.NDArray[numpy.int64]:
         """
         int64[E] snapshot: the sum of every record's edge_flows
-        """
-
-    def copy(self) -> FlowLedger:
-        """
-        a new ledger (new uid) with the same baselines, records and holds, ids kept under the new uid;
-        ValueError while a policy is bound
-        """
-
-    def edge_capacity_units(self) -> numpy.typing.NDArray[numpy.int64]:
-        """
-        int64[E] the graph's capacities in units (read-only view)
         """
 
     def graph(self) -> Graph:
@@ -837,11 +839,6 @@ class FlowLedger:
         ascending EdgeId. It ignores the destinations, so it is not a source-destination cut.
         """
 
-    def uid(self) -> int:
-        """
-        process-unique ledger uid (the first half of every FlowId)
-        """
-
     def unreserved(self) -> numpy.typing.NDArray[numpy.int64]:
         """
         int64[E] snapshot: reservation baseline minus strict holds, per edge
@@ -852,9 +849,9 @@ class TunnelStatus:
     A tunnel's state. UP; INSUFFICIENT_BANDWIDTH and COST_CEILING_EXCEEDED: T1's setup left it down (no path
     passes the bandwidth filter, or the cheapest exceeds the cost ceiling): no path, weight 0, and it
     stays down in every forwarding of its program; and in one forwarding only (a by_tunnel row)
-    FAILED: its path touches a node or an edge the forwarding policy's Eligibility excludes, so it
-    gets nothing and its head splits over its other entries (replay), and BLACKHOLED: up, but its
-    path reaches a black hole of stale forwarding, where its traffic is dropped.
+    FAILED: withdrawn by its head's switchover or by a Pinned policy's Eligibility, so it gets
+    nothing; BLACKHOLED: kept in the split, but its path reaches a down or black-holed element,
+    where traffic is dropped at the first break.
 
     Members:
 
@@ -1112,14 +1109,10 @@ class CostStretch:
 
     def __eq__(self, arg0: typing.Any) -> bool: ...
     def __hash__(self) -> int: ...
-    def __init__(
-        self, factor: fractions.Fraction | float | numpy.floating | typing.SupportsIndex
-    ) -> None:
+    def __init__(self, factor: fractions.Fraction | typing.SupportsIndex) -> None:
         """
         CostStretch(factor): in this order, a bool (or numpy.bool_) raises TypeError; a fractions.Fraction
-        is taken as it is; a Python float or any NumPy floating value is Fraction(str(f)), the shortest
-        decimal its own type prints (1.2, np.float64(1.2) and np.float32(1.2) are all 6/5), and a NaN or
-        an infinity raises ValueError; an integer, NumPy integer or any __index__ object is n/1 exactly;
+        is taken as it is; an integer, NumPy integer or any __index__ object is n/1 exactly;
         anything else raises TypeError. Then a reduced numerator outside [-2^63, 2^63) or denominator
         outside [1, 2^63) raises ValueError. A factor below 1 is valid here and refused where the
         ceiling is used.
@@ -1137,8 +1130,9 @@ class TunnelCount:
     The tunnel count of T1 (DistributedTE) and T2, per head: per_head in [1, 10000] (checked when a
     policy or an evaluator uses it). up_to=True (T2 only; T1 rejects it): one common count k in
     1..per_head for every head: the smallest common count whose program carries the live heads'
-    design shares; if none does, the largest live-share score, then the smallest count. It does not
-    promise whole-demand lossless delivery.
+    design shares; if none does, the largest live-share score, then the smallest count. With a
+    CentralizedTE last_resort, counts with the best score first rank by fewest marked planned units.
+    This does not promise whole-demand lossless delivery.
     """
 
     def __eq__(self, arg0: typing.Any) -> bool: ...
@@ -1161,7 +1155,8 @@ class TunnelCount:
     def up_to(self) -> bool:
         """
         True: the smallest count up to per_head whose program carries the live heads' design shares (else the
-        best live-share score, then the smallest); T2 only
+        best live-share score, then the smallest). With a CentralizedTE last_resort, counts with the best
+        score first rank by fewest marked planned units. T2 only.
         """
 
 class ShortestPaths:
@@ -1268,15 +1263,17 @@ class DistributedTE:
         min_unreserved_bandwidth: typing.SupportsIndex = 0,
         tie_break: RouteTieBreak = ...,
         parallel_edges: bool = True,
+        last_resort: Eligibility | None = None,
     ) -> None:
         """
         DistributedTE(tunnel_count, *, cost_ceiling=None, min_unreserved_bandwidth=0, tie_break=FEWER_HOPS,
-        parallel_edges=True): the fields are checked when a policy is built with them (the count in
+        parallel_edges=True, last_resort=None): the fields are checked when a policy is built with them (the count in
         [1, 10000] and exact, the ceiling, min_unreserved_bandwidth in [0, 2^62) units). tie_break and
         parallel_edges are the CSPF choice, scored on unreserved bandwidth. Here, a
         min_unreserved_bandwidth outside 64 bits raises ValueError; one of the wrong type, a tunnel_count
         that is not a TunnelCount, a ceiling of the wrong class, a parallel_edges that is not a bool and an
-        unknown keyword raise TypeError.
+        unknown keyword raise TypeError. last_resort is an edge-only Eligibility of the policy's graph;
+        the excluded edges there are ranked last, not removed.
         """
 
     def __repr__(self) -> str: ...
@@ -1284,6 +1281,12 @@ class DistributedTE:
     def cost_ceiling(self) -> AbsoluteCost | CostStretch | None:
         """
         the inclusive route cost ceiling (AbsoluteCost or CostStretch); None: no ceiling
+        """
+
+    @property
+    def last_resort(self) -> Eligibility | None:
+        """
+        the edge-only Eligibility that marks last-resort edges, or None
         """
 
     @property
@@ -1338,8 +1341,11 @@ class CentralizedTE:
     routes, then with prefer_headroom=True the routes that leave the most spare capacity, then one
     fixed unit-by-unit tie. TunnelCount(L, up_to=True): the smallest common count k <= L whose
     program carries the live heads' design shares (else the largest live-share score, then the
-    smallest count); no promise of whole-demand lossless delivery. Traffic splits equally over the
-    heads and over each head's tunnels; planned bandwidth is never held.
+    smallest count). With last_resort, counts with the best score first rank by fewest marked
+    planned units. If the policy without marks admits more (LOSSLESS) or delivers more (LOSSY),
+    its ordinary layout and count are used. There is no promise of whole-demand lossless
+    delivery. Traffic splits equally over the heads and over each head's tunnels; planned
+    bandwidth is never held.
     """
 
     def __init__(
@@ -1352,9 +1358,10 @@ class CentralizedTE:
         support: PredecessorDAG | None = None,
         tunnel_count: TunnelCount | None = None,
         prefer_headroom: bool = False,
+        last_resort: Eligibility | None = None,
     ) -> None:
         """
-        CentralizedTE(*, source_allocation, source_weights=None, support=None, tunnel_count=None, prefer_headroom=False):
+        CentralizedTE(*, source_allocation, source_weights=None, support=None, tunnel_count=None, prefer_headroom=False, last_resort=None):
         source_allocation is required (EQUAL, OPTIMIZED or WEIGHTED; None or a missing argument raises TypeError).
         WEIGHTED requires source_weights and no tunnel_count: one integer per graph node in [0, 2^62),
         copied once and exposed as an immutable tuple. Other source allocations refuse source_weights.
@@ -1362,10 +1369,17 @@ class CentralizedTE:
         belongs to another graph`) or None for every eligible edge; tunnel_count a TunnelCount (T2;
         the count in [1, 10000] is checked when a policy is built with it) or None; prefer_headroom (T2
         only; True without tunnel_count raises `prefer_headroom requires tunnel_count` when a policy is
-        built with it): the headroom penalty as T2's objective after route cost
+        built with it): the headroom penalty as T2's objective after route cost. last_resort is an edge-only
+        Eligibility of the policy's graph; minimize use of its excluded edges before ordinary route cost.
         """
 
     def __repr__(self) -> str: ...
+    @property
+    def last_resort(self) -> Eligibility | None:
+        """
+        the edge-only Eligibility that marks last-resort edges, or None
+        """
+
     @property
     def prefer_headroom(self) -> bool:
         """
@@ -1709,7 +1723,7 @@ class TunnelPlan:
     @property
     def headroom_penalty(self) -> int | None:
         """
-        T2 with prefer_headroom: the sum over the links' tunnel slots j of floor(2^32 (B - V + j*u) / B)
+        T2 with prefer_headroom: the sum over nonexempt links' tunnel slots j of floor(2^32 (B - V + j*u) / B)
         (B: static capacity; V: free capacity); None without prefer_headroom and for T1
         """
 
@@ -1783,8 +1797,9 @@ class PlacementResult:
     [(EdgeId, units)], call_source_drops, termination, routes_changed, weights_changed and
     reservations_changed. The
     demand's state after the call (totals of the epoch): program (the installed ForwardingProgram;
-    evaluate: the computed one; None unless requested, and before the first preparation), plan (a TunnelPlan for T1 and T2;
-    None for every other model), requested (float('inf') after an infinite request), offered (LOSSY: the traffic sent; None when LOSSLESS), admitted, delivered, unadmitted
+    evaluate: the computed one; None unless requested, and before the first preparation), plan (the TunnelPlan
+    of a T1 or T2 policy or of the single set bound to a captured priority row; None otherwise),
+    requested (float('inf') after an infinite request), offered (LOSSY: the traffic sent; None when LOSSLESS), admitted, delivered, unadmitted
     (LOSSLESS: requested - delivered, None after an infinite request; LOSSY: 0), source_drops,
     edge_drops [(EdgeId, units)], by_source (when requested: one SourceFlow per normalized input source, ascending
     NodeId), by_tunnel (one TunnelFlow per program tunnel, ascending entry_id; an alternative view, never
@@ -1913,8 +1928,7 @@ class PlacementResult:
     @property
     def plan(self) -> TunnelPlan | None:
         """
-        T1 and T2: the TunnelPlan of the program after the call; None for every other model (Pinned over
-        a tunnel program too)
+        The TunnelPlan of a T1 or T2 policy, or of the single set bound to a captured priority row. None otherwise.
         """
 
     @property
@@ -1991,6 +2005,120 @@ class PlacementResult:
         or any entry or split-table weight (a controller's re-solve that changes a path's amount; an
         absent entry weighs 0)
         """
+
+class Claim:
+    """
+    A resolved claim in a controlled priority.
+    """
+
+    def __init__(
+        self,
+        sources: typing.SupportsIndex
+        | collections.abc.Sequence[typing.SupportsIndex]
+        | numpy.typing.NDArray[numpy.integer],
+        destinations: typing.SupportsIndex
+        | collections.abc.Sequence[typing.SupportsIndex]
+        | numpy.typing.NDArray[numpy.integer],
+        offer: typing.SupportsIndex,
+        routing: ShortestPaths | DistributedTE | CentralizedTE | Pinned,
+        *,
+        eligibility: Eligibility | None = None,
+        lsp_sets: collections.abc.Mapping[
+            typing.SupportsIndex, collections.abc.Sequence[typing.SupportsIndex]
+        ]
+        | None = None,
+        synthetic_ingress: collections.abc.Sequence[typing.SupportsIndex]
+        | numpy.typing.NDArray[numpy.integer] = (),
+    ) -> None: ...
+
+class LspSet:
+    """
+    One physical set of tunnels shared by its member claims.
+    """
+
+    def __init__(
+        self,
+        sources: typing.SupportsIndex
+        | collections.abc.Sequence[typing.SupportsIndex]
+        | numpy.typing.NDArray[numpy.integer],
+        destinations: typing.SupportsIndex
+        | collections.abc.Sequence[typing.SupportsIndex]
+        | numpy.typing.NDArray[numpy.integer],
+        routing: DistributedTE | CentralizedTE,
+        *,
+        eligibility: Eligibility | None = None,
+    ) -> None: ...
+
+class PriorityPlacement:
+    """
+    A completed controlled priority and its post-state.
+    """
+
+    def __init__(self, _no_public_constructor: typing.Never, /) -> None: ...
+    @property
+    def lsp_plans(self) -> collections.abc.Mapping[int, TunnelPlan]:
+        """
+        Read-only tunnel plans by LSP set rank. Empty without program capture.
+        """
+
+    @property
+    def reservable(self) -> numpy.typing.NDArray[numpy.int64]:
+        """
+        Reservable bandwidth remaining after actual holds, in EdgeId order.
+        """
+
+    @property
+    def rows(self) -> collections.abc.Mapping[int, PlacementResult]:
+        """
+        Read-only claim-ranked rows.
+        """
+
+    @property
+    def service(self) -> numpy.typing.NDArray[numpy.int64]:
+        """
+        Service remaining after actual carried loads, in EdgeId order.
+        """
+
+class ForwardingReplay:
+    """
+    An installed program and its fixed physical-source injections.
+    """
+
+    def __init__(
+        self,
+        program: ForwardingProgram,
+        injections: collections.abc.Sequence[
+            tuple[typing.SupportsIndex, typing.SupportsIndex]
+        ],
+        *,
+        synthetic_ingress: collections.abc.Sequence[typing.SupportsIndex]
+        | numpy.typing.NDArray[numpy.integer] = (),
+    ) -> None: ...
+    @property
+    def injections(self) -> tuple[tuple[int, int], ...]: ...
+    @property
+    def program(self) -> ForwardingProgram: ...
+    @property
+    def synthetic_ingress(self) -> tuple[int, ...]: ...
+
+class ForwardingDelivery:
+    """
+    A replay row's delivered units, losses and carried loads.
+    """
+
+    def __init__(self, _no_public_constructor: typing.Never, /) -> None: ...
+    @property
+    def by_source(self) -> tuple[SourceFlow, ...]: ...
+    @property
+    def by_tunnel(self) -> tuple[TunnelFlow, ...]: ...
+    @property
+    def delivered(self) -> int: ...
+    @property
+    def edge_drops(self) -> tuple[tuple[int, int], ...]: ...
+    @property
+    def edge_flows(self) -> tuple[tuple[int, int], ...]: ...
+    @property
+    def source_drops(self) -> int: ...
 
 class ShortestPathCacheStats:
     """
@@ -2082,6 +2210,11 @@ class ShortestPathCache:
         """
         wait for active calls and return to building mode (no effect when building)
         """
+
+class ForwardingConvergenceError(ValueError):
+    """
+    Lossy forwarding stopped at a period-2 cycle or exhausted its round limit.
+    """
 
 @typing.final
 class FlowPolicy:
@@ -2191,7 +2324,7 @@ class FlowPolicy:
         failed call raises with the ledger and the policy unchanged. A solve of the flow core (CentralizedTE
         or ShortestPaths OPTIMIZED) on a network beyond its int32 numbering raises ValueError:
         more than INT32_MAX - 2 nodes, or more than 2^30 - 1 edges, sources and destinations together. A
-        LOSSY forwarding whose losses wait on each other in a cycle raises ValueError when its rounds
+        LOSSY forwarding whose losses wait on each other in a cycle raises ForwardingConvergenceError when its rounds
         alternate between two states or reach the round limit, RuntimeError when the result's check fails.
         """
 
@@ -2670,11 +2803,12 @@ def apply_actions(
 ) -> list[PlacementResult]:
     """
     Run the actions of several policies of ledger (a sequence of Place, Replace and Forward) as one
-    transaction -> list[PlacementResult], one per action in input order, each the scalar call's fields
-    for its policy. The whole list is validated first, then computed, then published once (one exchange
+    transaction -> list[PlacementResult] in input order, each the scalar call's fields for its policy.
+    The whole list is validated first, then computed, then published once (one exchange
     of every policy's records, then their epochs): a failed call raises with the ledger and every
     policy unchanged (with the two limits stated in the package docstring). A policy appears
     at most once, and every policy belongs to ledger.
+    Normal shortfalls, lost traffic and down tunnels are still valid results.
     mode ORDERED: each action runs in list order on a private working state exactly as its scalar call
     would on the state the earlier actions left (their carried load and holds); new records take
     FlowIds in list order. Earlier actions are served first: a reservation gives no protection. mode SIMULTANEOUS:
@@ -2722,7 +2856,7 @@ def as_float(
     [0,2^62) exactly when x is a double. The first failure is 2^53+1; 2^62-1 rounds to
     2^62*q and reconversion raises the to_units domain ValueError. A successful to_units
     result is always exact here; its error against the promoted binary64 input is in
-    (-q/2,q/2]. Choose q before Graph construction, then use Graph.resolution().
+    (-q, 0]. Choose q before Graph construction, then use Graph.resolution().
     """
 
 @typing.overload
@@ -2805,8 +2939,9 @@ def evaluate_pairs(
     """
     evaluate_demand() for each (sources, destinations) pair, results in pair order. Pair i uses
     options.eligibility intersected with per_pair_eligibility[i] (None entries allowed; a given sequence has one entry per pair,
-    also when empty). workers >= 1; None: NGRAPH_CORE_BATCH_THREADS or 1, and 1 when a cache is
-    supplied. All checks finish before evaluation workers start: the arguments first, then each pair
+    also when empty). workers >= 1; None uses 1 with a supplied cache or an unset
+    NGRAPH_CORE_BATCH_THREADS. Otherwise the variable must specify an integer in [1, 4096].
+    All checks finish before evaluation workers start: the arguments first, then each pair
     completely in pair order, so the error of the lowest failing pair is raised. First-pass tunnel
     searches run in parallel under one GIL release, before any lease or gate. Pinned is rejected
     (`evaluate_pairs does not accept Pinned`: a program has fixed endpoints);
@@ -2836,6 +2971,40 @@ def ksp(
     destination in range, source == destination, k >= 1, the ceiling, the residual (length, then every
     entry), a foreign Eligibility. An excluded endpoint, no static route under a CostStretch ceiling, or
     no path gives [].
+    """
+
+def place_priority(
+    graph: Graph,
+    claims: collections.abc.Mapping[typing.SupportsIndex, Claim],
+    *,
+    lsp_sets: collections.abc.Mapping[typing.SupportsIndex, LspSet] | None = None,
+    service: collections.abc.Sequence[typing.SupportsIndex]
+    | numpy.typing.NDArray[numpy.integer]
+    | None = None,
+    reservable: collections.abc.Sequence[typing.SupportsIndex]
+    | numpy.typing.NDArray[numpy.integer]
+    | None = None,
+    outputs: OutputOptions | None = None,
+) -> PriorityPlacement:
+    """
+    Place one resolved priority by whole-unit Webster turns. Graph-aligned service and reservable budgets default independently to graph capacities. Program capture exposes the installed tunnels and physical-set plans and retains forwarding for replay.
+    """
+
+def replay_forwarding(
+    graph: Graph,
+    replays: collections.abc.Sequence[ForwardingReplay] | PriorityPlacement,
+    *,
+    down: Eligibility | None = None,
+    local_repair: collections.abc.Sequence[typing.SupportsIndex]
+    | numpy.typing.NDArray[numpy.integer] = (),
+    switchover: collections.abc.Sequence[typing.SupportsIndex]
+    | numpy.typing.NDArray[numpy.integer] = (),
+    capacities: collections.abc.Sequence[typing.SupportsIndex]
+    | numpy.typing.NDArray[numpy.integer]
+    | None = None,
+) -> tuple[ForwardingDelivery, ...]:
+    """
+    Deliver fixed injections through installed programs without recomputation or reservations. Rows share a full link by highest averages, with ties in input order. Down is a graph Eligibility. local_repair and switchover list the enabled NodeIds. Capacities are available units in EdgeId order (None: graph capacities); zero alone triggers no reaction. A captured PriorityPlacement is also accepted. It delivers in claim rank order, splitting shared sets' original entitlements once.
     """
 
 def resolve_to_paths(
@@ -2889,23 +3058,17 @@ def to_units(
 ) -> int:
     """
     Physical value(s) to whole units of the resolution q: each input is read as its binary64 value b,
-    and b/q is rounded half up to an integer, exactly. Converted back, a result differs from b by at
-    most q/2 (+q/2 exactly at a tie, which goes up).
+    and the result is floor(b/q). Converted back, a result differs from b by an error in (-q, 0].
     float32 widens exactly; integers become the nearest double, ties to even, so an integer above 2^53
-    can change before the rounding (2^53+1 at q=1 gives 2^53). The result is floor(b/q + 1/2),
-    evaluated exactly, never by floating addition of 1/2 or by reading the printed decimal. Ties are
-    b=(2n+1)*q/2, 0 <= n < 2^52; each gives n+1, never the even neighbour.
+    can change before the rounding (2^53+1 at q=1 gives 2^53).
     A scalar or 0-d array gives an int; a sequence or 1-d array gives an int64 array. Negative
-    zero gives 0. NaN, infinity, negative values, an integer too large for NumPy and results
+    zero gives 0. NaN, infinity, negative values, positive values below q, integers too large for NumPy and results
     at or above 2^62 units raise ValueError. A bool, string, wrong dtype/rank or type other
     than int, float or NumPy numbers raises TypeError; int/float subclasses use stored values.
+    A masked entry raises TypeError. An invalid vector entry identifies its index.
     q must be a power of two in [2^-32, 2^32]: a float, NumPy float or integer (another type
     raises TypeError, an integer beyond the float range ValueError).
-    N separately rounded values have a total error in (-N*q/2, N*q/2], with no promised sign: round a
-    demand once, then split whole units. A decimal and the double it parses to give the same units
-    only when both lie in the same half-up cell: 5501195.1796 at q=2^-21 gives 11536842473289, whereas
-    its decimal reading would give 11536842473288 (docs/semantics.md, section 1, has the full rule).
-    CostStretch deliberately reads printed decimals for ratios; physical amounts use b.
+    Round a demand once, then split whole units.
     """
 
 @typing.overload
@@ -2920,3 +3083,7 @@ def to_units(
 ) -> int | numpy.typing.NDArray[numpy.int64]: ...
 
 UNREACHABLE: int = 9223372036854775807
+
+def import_files() -> tuple[pathlib.Path, ...]:
+    """Absolute origin paths of the loaded package and native extension, in that order."""
+    ...

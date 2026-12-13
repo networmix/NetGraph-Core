@@ -49,17 +49,17 @@ struct MinCostFlowCounters {
 // The payload of a solve on a graph (the recorder's _solve_min_cost_flow, CentralizedTE routing).
 struct MinCostFlowResult {
   Amount flow_value {0};
-  // Marginal cost curve: (cost, units) pairs in ascending cost, where delivering `units` more
-  // units raises the minimum total cost of the flow by `cost` per unit. Delivering more can
-  // reroute flow already placed, so the pairs are not the costs of the paths in the final
-  // allocation. Costs strictly increase; units are positive.
+  // Marginal cost curve: (ordinary cost, units) pairs in augmentation order. Delivering more
+  // can reroute earlier flow; these are not the costs of the final allocation's paths. Costs
+  // strictly increase without marks. With last_resort only the combined price increases: the
+  // ordinary marginal can decrease or be negative. Units are positive.
   std::vector<std::pair<Cost, Amount>> marginal_cost_curve {};
   std::vector<Amount> edge_flows {};  // per edge, id order
   // Edges from the full residual closure of the real sources to its complement, whatever their
   // view (an edge of view 0 adds 0 to the value), ascending id; nullopt while the destinations
   // stay connected (a cap stopped the solve) and on an input cap of 0.
   std::optional<std::vector<EdgeId>> min_cut {};
-  std::vector<Cost> potentials {};  // per node; kNeverReached when never settled
+  std::vector<Cost> potentials {};  // no scalar certificate for a marked solve; otherwise per node
   MinCostFlowCounters counters {};
 };
 
@@ -249,11 +249,14 @@ private:
 // network_vertices(): the graph's nodes, the eligible edges, the eligible sources and
 // destinations. `source_caps` (aligned with `sources`; empty: unlimited) gives each source's
 // virtual arc its capacity, the equal source allocation's round-robin shares; it is not captured.
+// A nonempty edge-only `last_resort` minimizes flow on that mask's excluded edges before ordinary
+// cost without changing admission. The caller validates it. A marked solve is not captured.
 [[nodiscard]] MinCostFlowResult solve_min_cost_flow(const Graph& graph, std::span<const Amount> view,
                                                 std::span<const NodeId> sources,
                                                 std::span<const NodeId> destinations, const Eligibility* eligibility,
                                                 std::optional<Amount> cap, DeletionCapture* capture = nullptr,
-                                                std::span<const Amount> source_caps = {});
+                                                std::span<const Amount> source_caps = {},
+                                                const Eligibility* last_resort = nullptr);
 
 // The solve on an edge subset (the Optimized kernel's replacement on V_i = W + own_i over a
 // flow's split graph): flows aligned with the input edges, the value and the marginal curve.
@@ -276,7 +279,8 @@ struct SubsetFlow {
 [[nodiscard]] SubsetFlow solve_subset(const Graph& graph, std::span<const EdgeId> edges,
                                       std::span<const Amount> caps, std::span<const NodeId> sources,
                                       std::span<const NodeId> destinations, std::optional<Amount> cap,
-                                      std::span<const Amount> source_caps = {});
+                                      std::span<const Amount> source_caps = {},
+                                      const Eligibility* last_resort = nullptr);
 
 // The value of solve_subset's flow with every arc's cost taken as 0: one search, then blocking
 // flows over every arc with residual capacity, a maximum flow under `cap` with no cost order (T2's

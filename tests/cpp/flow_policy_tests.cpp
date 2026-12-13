@@ -171,7 +171,7 @@ FlowPolicyConfig cfg(Routing r, RouteAllocation k, Admission a = Admission::Loss
 
 // A T1 configuration: N tunnels per head, no placement.
 FlowPolicyConfig t1(std::int64_t n, Admission a = Admission::Lossless) {
-  return FlowPolicyConfig {.routing = DistributedTE {TunnelCount {n}}, .admission = a};
+  return FlowPolicyConfig {DistributedTE {TunnelCount {n}}, a};
 }
 
 // Two disjoint routes 0 -> 1 -> 3 (caps a, cost 1) and 0 -> 2 -> 3 (caps b, cost c). EdgeIds:
@@ -200,40 +200,40 @@ TEST(FlowPolicyConfig, EveryRejectedCombinationBeforeBinding) {
             }),
             "");
   fg.reset();
-  rejects({.routing = centralized(), .admission = Admission::Lossy}, "CentralizedTE without tunnel_count requires admission=LOSSLESS");
+  rejects({centralized(), Admission::Lossy}, "CentralizedTE without tunnel_count requires admission=LOSSLESS");
   // T1: one exact tunnel count in [1, 10000], the ceiling's and the search minimum's own texts (the
   // T1 rows of the matrix are distributed_te_tests.cpp's).
   rejects(t1(0), "tunnel count must be in [1, 10000]");
-  rejects({.routing = DistributedTE {TunnelCount {2, true}}}, "DistributedTE requires an exact tunnel count");
+  rejects({DistributedTE {TunnelCount {2, true}}}, "DistributedTE requires an exact tunnel count");
   DistributedTE ca {TunnelCount {1}};
   ca.min_unreserved_bandwidth = -1;
-  rejects({.routing = ca}, "min_unreserved_bandwidth must be an integer in [0, 2^62)");
+  rejects({ca}, "min_unreserved_bandwidth must be an integer in [0, 2^62)");
   // The upper bound: 2^62 - 1 units is a valid minimum, 2^62 is not.
   ca.min_unreserved_bandwidth = kDomainLimit;
-  rejects({.routing = ca}, "min_unreserved_bandwidth must be an integer in [0, 2^62)");
+  rejects({ca}, "min_unreserved_bandwidth must be an integer in [0, 2^62)");
   ca.min_unreserved_bandwidth = kDomainLimit - 1;
-  EXPECT_EQ(error_of([&] { FlowPolicy p(fg, v({0}), v({3}), {.routing = ca}); }), "");
+  EXPECT_EQ(error_of([&] { FlowPolicy p(fg, v({0}), v({3}), {ca}); }), "");
   fg.reset();
   ca = DistributedTE {TunnelCount {1}};
   ca.cost_ceiling = AbsoluteCost {-1};
-  rejects({.routing = ca}, "cost_ceiling AbsoluteCost cost must be >= 0 (got -1)");
+  rejects({ca}, "cost_ceiling AbsoluteCost cost must be >= 0 (got -1)");
   // A factor below 1 is a valid value, refused where the ceiling is used, with its reduced
   // components (the numerator at its lowest included).
   for (const auto& [f, shown] : {std::pair {CostStretch(1, 2), "1/2"}, std::pair {CostStretch(4, 6), "2/3"},
                                  std::pair {CostStretch(std::numeric_limits<std::int64_t>::min()), "-9223372036854775808/1"}}) {
     ca = DistributedTE {TunnelCount {1}};
     ca.cost_ceiling = f;
-    rejects({.routing = ca}, std::string("cost_ceiling CostStretch factor must be >= 1 (got ") + shown + ")");
+    rejects({ca}, std::string("cost_ceiling CostStretch factor must be >= 1 (got ") + shown + ")");
   }
   // Pinned: a program of this graph whose endpoints are the policy's.
-  rejects({.routing = Pinned {}}, "Pinned requires a program");
+  rejects({Pinned {}}, "Pinned requires a program");
   const Pinned ok = pinned_dags(*g, 0, 3, {dag_of(*g, {0, 2})});
-  rejects({.routing = ok}, "program endpoints do not match policy endpoints", {0, 1}, {3});
+  rejects({ok}, "program endpoints do not match policy endpoints", {0, 1}, {3});
   auto other = diamond(5, 5);
-  rejects({.routing = pinned_dags(*other, 0, 3, {dag_of(*other, {0, 2})})}, "program belongs to another graph");
-  rejects({.routing = Pinned {ok.program, std::make_shared<const Eligibility>(other->eligibility({}, std::vector<EdgeId> {0}))}},
+  rejects({pinned_dags(*other, 0, 3, {dag_of(*other, {0, 2})})}, "program belongs to another graph");
+  rejects({Pinned {ok.program, std::make_shared<const Eligibility>(other->eligibility({}, std::vector<EdgeId> {0}))}},
           "black_holes belongs to another graph");
-  rejects({.routing = centralized(SourceAllocation::Optimized, dag_of(*other, {0, 2}))}, "support belongs to another graph");
+  rejects({centralized(SourceAllocation::Optimized, dag_of(*other, {0, 2}))}, "support belongs to another graph");
   rejects(cfg(ShortestPaths {}, RouteAllocation::Optimized),
           "node 3 is in both endpoint sets: sources and destinations must not overlap", {0, 3}, {3});
   rejects(cfg(ShortestPaths {}, RouteAllocation::Optimized), "sources: the node set is empty", {}, {3});
@@ -276,10 +276,10 @@ TEST(FlowPolicyConfig, PlainValuesHoldEnumValuesOutsideTheirEnumeration) {
   sp.source_allocation = static_cast<SourceAllocation>(96);
   sp.weight_basis = static_cast<WeightBasis>(95);
   sp.tie_break = static_cast<RouteTieBreak>(99);
-  EXPECT_NO_THROW((void)(FlowPolicyConfig {.routing = sp}));
+  EXPECT_NO_THROW((void)(FlowPolicyConfig {sp}));
   DistributedTE ca {TunnelCount {1}};
   ca.tie_break = static_cast<RouteTieBreak>(99);
-  EXPECT_NO_THROW((void)(FlowPolicyConfig {.routing = ca}));
+  EXPECT_NO_THROW((void)(FlowPolicyConfig {ca}));
 }
 
 // Enumeration checks at every consuming entry: the fields stay assignable after construction, so
@@ -296,7 +296,7 @@ TEST(FlowPolicyConfig, EnumValuesOutsideTheirEnumerationAreRejected) {
     sp.allocation = RouteAllocation::Optimized;
     sp.source_allocation = SourceAllocation::Optimized;  // valid, then a later defect
     set(sp);
-    return FlowPolicyConfig {.routing = sp, .admission = Admission::Lossy};  // Lossy: a matrix defect after
+    return FlowPolicyConfig {sp, Admission::Lossy};  // Lossy: a matrix defect after
   };
   cases.push_back({sp_with([](ShortestPaths& sp) { sp.allocation = static_cast<RouteAllocation>(99); }),
                    "allocation: 99 is not a value of RouteAllocation"});
@@ -306,14 +306,14 @@ TEST(FlowPolicyConfig, EnumValuesOutsideTheirEnumerationAreRejected) {
                    "weight_basis: 99 is not a value of WeightBasis"});
   cases.push_back({sp_with([](ShortestPaths& sp) { sp.tie_break = static_cast<RouteTieBreak>(99); }),
                    "tie_break: 99 is not a value of RouteTieBreak"});
-  cases.push_back({{.routing = centralized(static_cast<SourceAllocation>(99)), .admission = Admission::Lossy},
+  cases.push_back({{centralized(static_cast<SourceAllocation>(99)), Admission::Lossy},
                    "source_allocation: 99 is not a value of SourceAllocation"});
   DistributedTE ca {TunnelCount {0}};
   ca.tie_break = static_cast<RouteTieBreak>(99);
-  cases.push_back({{.routing = ca}, "tie_break: 99 is not a value of RouteTieBreak"});
+  cases.push_back({{ca}, "tie_break: 99 is not a value of RouteTieBreak"});
   for (const Routing& r : {Routing {ShortestPaths {}}, Routing {DistributedTE {TunnelCount {0}}}, Routing {centralized()},
                            Routing {pinned}}) {
-    cases.push_back({{.routing = r, .admission = static_cast<Admission>(99)}, "admission: 99 is not a value of Admission"});
+    cases.push_back({{r, static_cast<Admission>(99)}, "admission: 99 is not a value of Admission"});
   }
   for (const auto& [c, text] : cases) {
     EXPECT_EQ(error_of([&] { FlowPolicy p(fg, v({0}), v({3}), c); }), text);
@@ -472,7 +472,7 @@ TEST(FlowPolicyConfig, SeveralDefectsReportTheFirstInTheContractOrder) {
 // the absent weight basis of WEIGHTED (CAPACITY); SP() and SP(allocation=EQUAL) give one snapshot.
 TEST(FlowPolicyConfig, ShortestPathsDefaults) {
   auto g = diamond(5, 5);
-  const FlowPolicyConfig empty;
+  const FlowPolicyConfig empty {ShortestPaths {}};
   ASSERT_TRUE(std::holds_alternative<ShortestPaths>(empty.routing));
   const auto& d = std::get<ShortestPaths>(empty.routing);
   EXPECT_EQ(d.allocation, RouteAllocation::Equal);
@@ -485,7 +485,7 @@ TEST(FlowPolicyConfig, ShortestPathsDefaults) {
     FlowPolicy p(own, v({0}), v({3}), std::move(c));
     return p.config();
   };
-  const auto resolved = [&](ShortestPaths x) { return std::get<ShortestPaths>(snapshot({.routing = x}).routing); };
+  const auto resolved = [&](ShortestPaths x) { return std::get<ShortestPaths>(snapshot({x}).routing); };
   const auto ecmp = resolved(ShortestPaths {});
   EXPECT_EQ(ecmp.source_allocation, SourceAllocation::Equal);
   EXPECT_FALSE(ecmp.weight_basis.has_value());
@@ -501,9 +501,9 @@ TEST(FlowPolicyConfig, ShortestPathsDefaults) {
   equal_controller.source_allocation = SourceAllocation::Equal;
   EXPECT_EQ(resolved(equal_controller).source_allocation, SourceAllocation::Equal);
   // The other models keep what they were given.
-  EXPECT_EQ(std::get<CentralizedTE>(snapshot({.routing = centralized(SourceAllocation::Equal)}).routing).source_allocation,
+  EXPECT_EQ(std::get<CentralizedTE>(snapshot({centralized(SourceAllocation::Equal)}).routing).source_allocation,
             SourceAllocation::Equal);
-  const auto tunnels = std::get<DistributedTE>(snapshot({.routing = DistributedTE {TunnelCount {2}}}).routing);
+  const auto tunnels = std::get<DistributedTE>(snapshot({DistributedTE {TunnelCount {2}}}).routing);
   EXPECT_EQ(tunnels.tie_break, RouteTieBreak::FewerHops);
   EXPECT_TRUE(tunnels.parallel_edges);
 }
@@ -518,7 +518,7 @@ TEST(FlowPolicyConfig, ConfigIsTheCopyTakenAtConstruction) {
   ca.min_unreserved_bandwidth = 1;
   ca.tie_break = RouteTieBreak::HigherAvailableCapacity;
   ca.parallel_edges = false;
-  FlowPolicyConfig c {.routing = ca, .admission = Admission::Lossy};
+  FlowPolicyConfig c {ca, Admission::Lossy};
   FlowPolicy p(fg, v({0}), v({3}), c);
   c.admission = Admission::Lossless;
   std::get<DistributedTE>(c.routing).tunnel_count.per_head = 7;
@@ -538,14 +538,14 @@ TEST(FlowPolicyConfig, ConfigIsTheCopyTakenAtConstruction) {
   const auto dark = std::make_shared<const Eligibility>(g->eligibility({}, std::vector<EdgeId> {1}));
   const Pinned pin {pinned_dags(*g, 0, 3, {dag_of(*g, {1, 3}), dag_of(*g, {0, 2})}).program, dark};
   FlowLedger fg2(g);
-  FlowPolicy q(fg2, v({0}), v({3}), {.routing = pin});
+  FlowPolicy q(fg2, v({0}), v({3}), {pin});
   ASSERT_TRUE(std::holds_alternative<Pinned>(q.config().routing));
   EXPECT_EQ(std::get<Pinned>(q.config().routing).program.get(), pin.program.get());
   EXPECT_EQ(std::get<Pinned>(q.config().routing).black_holes.get(), dark.get());
   ShortestPaths wcmp = shortest_paths(RouteAllocation::Weighted);
   wcmp.weight_basis = WeightBasis::Explicit;
   wcmp.edge_weights = std::make_shared<const std::vector<Amount>>(std::vector<Amount> {1, 2, 3, 4});
-  const FlowPolicyConfig explicit_weights {.routing = wcmp};
+  const FlowPolicyConfig explicit_weights {wcmp};
   FlowPolicy a(fg2, v({0}), v({3}), explicit_weights);
   FlowPolicy b(fg2, v({0}), v({3}), explicit_weights);
   EXPECT_EQ(std::get<ShortestPaths>(a.config().routing).edge_weights.get(), wcmp.edge_weights.get());
@@ -567,7 +567,7 @@ TEST(FlowPolicyConfig, TheTieRuleIsNoWeight) {
   // The placement of request 5 after the third party: (call_delivered, the policy's records' edge_flows).
   auto run = [&](const FlowPolicyConfig& c) {
     FlowLedger fg(g);
-    FlowPolicy other(fg, v({0}), v({1}), FlowPolicyConfig {.routing = centralized(SourceAllocation::Optimized, dag_of(*g, {0}))});
+    FlowPolicy other(fg, v({0}), v({1}), FlowPolicyConfig {centralized(SourceAllocation::Optimized, dag_of(*g, {0}))});
     EXPECT_EQ(other.place(3).call_delivered, 3);
     FlowPolicy p(fg, v({0}), v({1}), c);
     const auto r = p.place(5);
@@ -579,15 +579,15 @@ TEST(FlowPolicyConfig, TheTieRuleIsNoWeight) {
     const bool snapshot = basis == WeightBasis::ResidualSnapshot;
     ShortestPaths wcmp = shortest_paths(RouteAllocation::Weighted);
     wcmp.weight_basis = basis;
-    const auto got = run({.routing = wcmp});
+    const auto got = run({wcmp});
     EXPECT_EQ(got.first, snapshot ? 5 : 2);
     EXPECT_EQ(got.second, (std::vector<Edges> {snapshot ? Edges {{0, 1}, {1, 4}} : Edges {{0, 1}, {1, 1}}}));
   }
   const auto both = dag_of(*g, {0, 1});
-  EXPECT_EQ(run({.routing = centralized()}).first, 5);
-  EXPECT_EQ(run({.routing = centralized(SourceAllocation::Optimized, both)}).first, 5);
-  EXPECT_EQ(run({.routing = pinned_dags(*g, 0, 1, {both})}).first, 2);
-  EXPECT_EQ(run({.routing = pinned_dags(*g, 0, 1, {both}, RouteAllocation::Weighted)}).first, 2);
+  EXPECT_EQ(run({centralized()}).first, 5);
+  EXPECT_EQ(run({centralized(SourceAllocation::Optimized, both)}).first, 5);
+  EXPECT_EQ(run({pinned_dags(*g, 0, 1, {both})}).first, 2);
+  EXPECT_EQ(run({pinned_dags(*g, 0, 1, {both}, RouteAllocation::Weighted)}).first, 2);
   RouteOptions snap;
   snap.allocation = RouteAllocation::Weighted;
   snap.weight_basis = WeightBasis::ResidualSnapshot;
@@ -595,7 +595,7 @@ TEST(FlowPolicyConfig, TheTieRuleIsNoWeight) {
   const NodeId s0[1] = {0};
   const NodeId d1[1] = {1};
   const RouteDefinition route[1] = {RouteDefinition {0, both, 1}};
-  EXPECT_EQ(run({.routing = Pinned {ForwardingProgram::from_routes(*g, s0, d1, route, snap), nullptr}}).first, 5);
+  EXPECT_EQ(run({Pinned {ForwardingProgram::from_routes(*g, s0, d1, route, snap), nullptr}}).first, 5);
   EXPECT_EQ(run(cfg(ShortestPaths {}, RouteAllocation::Optimized, Admission::Lossless, sel())).first, 5);
   EXPECT_EQ(run(cfg(ShortestPaths {}, RouteAllocation::Optimized, Admission::Lossless,
                     sel(RouteTieBreak::FewerHops, false)))
@@ -643,8 +643,8 @@ TEST(FlowPolicyRequests, RejectedRequestsLeaveThePolicyAndTheLedger) {
   const std::vector<std::pair<const char*, FlowPolicyConfig>> configs = {
       {"ShortestPaths", shortest_paths_config()},
       {"CentralizedTE", global_config()},
-      {"Pinned", {.routing = pinned}},
-      {"CentralizedTE support", {.routing = centralized(SourceAllocation::Optimized, dag_of(*g, {0, 2}))}},
+      {"Pinned", {pinned}},
+      {"CentralizedTE support", {centralized(SourceAllocation::Optimized, dag_of(*g, {0, 2}))}},
       {"ShortestPaths Lossy", cfg(ShortestPaths {}, RouteAllocation::Equal, Admission::Lossy)}};
   const std::string range_error = "offer must be an integer in [0, 2^62) or permitted +inf";
   const std::string after_inf = "finite placement after infinite placement requires a new epoch";
@@ -1210,14 +1210,14 @@ TEST(FlowPolicyRecords, BundlesAreSharedOrPruned) {
   FlowLedger fg(g);
   const auto whole = dag_of(*g, {0, 1, 2, 3});
   const Pinned pin = pinned_dags(*g, 0, 3, {whole});
-  FlowPolicy p(fg, v({0}), v({3}), {.routing = pin});
+  FlowPolicy p(fg, v({0}), v({3}), {pin});
   (void)p.place(2);
   // An unchanged supplied split route is shared by the record (no copy).
   EXPECT_EQ(p.records().front().route.get(), whole.get());
   // A route pruned by the replay's mask is a new DAG of what remains.
   const auto el = g->eligibility({}, std::vector<EdgeId> {2});
   FlowLedger fg2(g);
-  FlowPolicy q(fg2, v({0}), v({3}), {.routing = pin}, &el);
+  FlowPolicy q(fg2, v({0}), v({3}), {pin}, &el);
   (void)q.place(2);
   const auto rec = q.records().front();
   EXPECT_NE(rec.route.get(), whole.get());
@@ -1295,7 +1295,7 @@ TEST(PredDAGStorage, ABundleCostsItsEntriesNotTheGraph) {
   EXPECT_EQ(off[static_cast<std::size_t>(n)], 2);
   EXPECT_TRUE(PredecessorDAG::from_csr(*g, off, dag->parents(), dag->via_edges()) == *dag);
   FlowLedger fg(g);
-  FlowPolicy p(fg, v({n - 3}), v({n - 1}), {.routing = pinned_dags(*g, n - 3, n - 1, {dag})});
+  FlowPolicy p(fg, v({n - 3}), v({n - 1}), {pinned_dags(*g, n - 3, n - 1, {dag})});
   EXPECT_EQ(p.place(3).call_delivered, 3);
   EXPECT_LT(detail::PredecessorDAGBuilder::payload_bytes(*p.records().front().route), 128U);
   // The record routes the engine builds itself are sparse too: a supplied split route pruned by
@@ -1306,8 +1306,8 @@ TEST(PredDAGStorage, ABundleCostsItsEntriesNotTheGraph) {
   const auto three = dag_of(*h, {inv[0], inv[1], inv[2]});
   const auto el = h->eligibility({}, std::vector<EdgeId> {inv[2]});
   const std::vector<std::pair<const char*, FlowPolicyConfig>> built = {
-      {"pruned Pinned", {.routing = pinned_dags(*h, n - 3, n - 1, {three})}},
-      {"CentralizedTE support", {.routing = centralized(SourceAllocation::Optimized, dag_of(*h, {inv[0], inv[1]}))}},
+      {"pruned Pinned", {pinned_dags(*h, n - 3, n - 1, {three})}},
+      {"CentralizedTE support", {centralized(SourceAllocation::Optimized, dag_of(*h, {inv[0], inv[1]}))}},
       {"ShortestPaths", shortest_paths_config()},
       {"CentralizedTE", global_config()}};
   for (const auto& [name, c] : built) {
@@ -1326,8 +1326,8 @@ TEST(Evaluators, CapacityIsPlaceInfOnAFreshLedger) {
   // program has the endpoints; T1's evaluate of its design: TunnelEvaluators.T1Capacity).
   auto g = diamond(5, 3, 2);
   const Pinned pin = pinned_dags(*g, 0, 3, {dag_of(*g, {0, 2}), dag_of(*g, {1, 3})});
-  for (const auto& c : {global_config(), shortest_paths_config(), FlowPolicyConfig {.routing = pin},
-                        FlowPolicyConfig {.routing = centralized(SourceAllocation::Optimized, dag_of(*g, {0, 2}))}}) {
+  for (const auto& c : {global_config(), shortest_paths_config(), FlowPolicyConfig {pin},
+                        FlowPolicyConfig {centralized(SourceAllocation::Optimized, dag_of(*g, {0, 2}))}}) {
     const auto r = evaluate_demand(*g, v({0}), v({3}), result_outputs(EvaluationOptions {c, nullptr, nullptr, OutputOptions {true, true, true}}, true, true));
     FlowLedger fg(g);
     FlowPolicy p(fg, v({0}), v({3}), c);
@@ -1380,7 +1380,7 @@ TEST(Evaluators, BatchOrderIntersectionsExceptionsAndWorkers) {
   const std::vector<const Eligibility*> per_foreign = {nullptr, &foreign, nullptr, nullptr};
   EXPECT_TRUE(contains(error_of([&] { (void)evaluate_pairs(*g, pairs, opts, per_foreign, 1); }), "foreign"));
   const Pinned pin = pinned_dags(*g, 0, 3, {dag_of(*g, {0, 2})});
-  EXPECT_EQ(error_of([&] { (void)evaluate_pairs(*g, pairs, EvaluationOptions {{.routing = pin}}, {}, 1); }),
+  EXPECT_EQ(error_of([&] { (void)evaluate_pairs(*g, pairs, EvaluationOptions {{pin}}, {}, 1); }),
             "evaluate_pairs does not accept Pinned");
   EXPECT_TRUE(contains(error_of([&] { (void)evaluate_pairs(*g, pairs, opts, per, 0); }), "workers"));
   ShortestPathCache cache(*g);
@@ -1396,7 +1396,7 @@ TEST(Evaluators, BatchOrderIntersectionsExceptionsAndWorkers) {
   // is untouched: no lookup ran.
   ShortestPathCache foreign_cache(*other);
   ShortestPathCache building(*g);
-  const FlowPolicyConfig pinned_bad {.routing = pin, .admission = static_cast<Admission>(97)};
+  const FlowPolicyConfig pinned_bad {pin, static_cast<Admission>(97)};
   const FlowPolicyConfig config_bad = cfg(ShortestPaths {}, RouteAllocation::Optimized, Admission::Lossy);
   bad = pairs;
   bad[2].second = {9};
@@ -1459,7 +1459,7 @@ TEST(Evaluators, BatchValidatesInPairOrderBeforeAnyWorker) {
 TEST(Evaluators, SensitivityEqualsTheDefinitionOnRandomGraphs) {
   std::mt19937 rng(20261005);
   auto pick = [&](int n) { return static_cast<int>(rng() % static_cast<unsigned>(n)); };
-  std::vector<FlowPolicyConfig> configs = {global_config(), {.routing = centralized(SourceAllocation::Equal)}};
+  std::vector<FlowPolicyConfig> configs = {global_config(), {centralized(SourceAllocation::Equal)}};
   for (auto k : {RouteAllocation::Optimized, RouteAllocation::Equal, RouteAllocation::Weighted}) {
     for (bool multipath : {true, false}) {
       for (bool parallel_edges : {true, false}) {
@@ -1475,12 +1475,12 @@ TEST(Evaluators, SensitivityEqualsTheDefinitionOnRandomGraphs) {
   {
     ShortestPaths equal_controller = shortest_paths(RouteAllocation::Optimized);
     equal_controller.source_allocation = SourceAllocation::Equal;
-    configs.push_back({.routing = equal_controller});
+    configs.push_back({equal_controller});
   }
-  configs.push_back({.routing = DistributedTE {.tunnel_count = TunnelCount {2},
+  configs.push_back({DistributedTE {.tunnel_count = TunnelCount {2},
                                                .tie_break = RouteTieBreak::HigherAvailableCapacity,
                                                .parallel_edges = false}});
-  configs.push_back({.routing = DistributedTE {TunnelCount {3}, CostStretch(2)}});
+  configs.push_back({DistributedTE {TunnelCount {3}, CostStretch(2)}});
   // T1 names its design; the other models take none.
   const auto query = [](const FlowPolicyConfig& c, const Eligibility* e, OutputOptions o = {}) {
     EvaluationOptions q {c, e, nullptr, o};
@@ -1521,7 +1521,7 @@ TEST(Evaluators, SensitivityEqualsTheDefinitionOnRandomGraphs) {
         detail::static_support(*g, std::vector<NodeId> {t0}, Direction::Reverse, nullptr));
     const auto paths = ksp(*g, 0, t0, KspOptions(2));
     if (paths.size() == 2) {
-      trial_configs.push_back({.routing = pinned_dags(*g, 0, t0,
+      trial_configs.push_back({pinned_dags(*g, 0, t0,
                                                       {support, std::make_shared<const PredecessorDAG>(paths[1].second.to_dag())},
                                                       RouteAllocation::Weighted)});
       ++pinned_trials;
@@ -1660,8 +1660,8 @@ TEST(Evaluators, SensitivityBaselineIsCapacityWithTheRequestedOutputs) {
   auto g = diamond(5, 3, 2);
   const Pinned pin = pinned_dags(*g, 0, 3, {dag_of(*g, {0, 2}), dag_of(*g, {1, 3})});
   const OutputOptions all {.edge_flows = true, .residual = true, .saturated_boundary_edges = true, .edge_reservations = true};
-  for (const auto& c : {global_config(), shortest_paths_config(), t1(2), FlowPolicyConfig {.routing = pin},
-                        FlowPolicyConfig {.routing = centralized(SourceAllocation::Optimized, dag_of(*g, {0, 2}))}}) {
+  for (const auto& c : {global_config(), shortest_paths_config(), t1(2), FlowPolicyConfig {pin},
+                        FlowPolicyConfig {centralized(SourceAllocation::Optimized, dag_of(*g, {0, 2}))}}) {
     const auto with = [&](EvaluationOptions q) {
       if (std::holds_alternative<DistributedTE>(c.routing)) q.design_demand = Amount {6};
       return q;
@@ -1754,7 +1754,7 @@ TEST(Evaluators, SensitivityReadsTheCacheOnlyUnderShortestPaths) {
   for (const auto& [c, model] :
        {std::pair {global_config(), "CentralizedTE"},
         std::pair {t1(2), "DistributedTE"},
-        std::pair {FlowPolicyConfig {.routing = pin}, "Pinned"}}) {
+        std::pair {FlowPolicyConfig {pin}, "Pinned"}}) {
     for (const std::int32_t workers : {1, 3}) {
       EXPECT_EQ(error_of([&] {
                   (void)evaluate_edge_failures(*g, v({0}), v({3}), EvaluationOptions {c, nullptr, &empty}, workers);
@@ -1837,7 +1837,7 @@ TEST(Evaluators, OfferDistributed) {
 // evaluate_edge_failures at a fixed offer: every deletion answers the same offer (EVAL-fixed-offer
 // and PAR(4, 10)); without one, the first-hop experiment injects each remaining link's capacity.
 TEST(Evaluators, FailuresFixedOffer) {
-  const auto ly = FlowPolicyConfig {.routing = ShortestPaths {}, .admission = Admission::Lossy};
+  const auto ly = FlowPolicyConfig {ShortestPaths {}, Admission::Lossy};
   const auto run = [&](const Graph& g, std::optional<std::optional<Amount>> offer, std::int32_t workers) {
     const auto s = evaluate_edge_failures(g, v({0}), v({1}), offered(ly, offer), workers);
     std::vector<Amount> out {s.baseline.call_delivered};
@@ -1863,7 +1863,7 @@ TEST(Evaluators, OfferDomain) {
   }
   EXPECT_EQ(error_of([&] {
               (void)evaluate_demand(*g, v({0}), v({1}),
-                                    offered({.routing = centralized(SourceAllocation::Equal, {}, std::nullopt, true)}, units(-5)));
+                                    offered({centralized(SourceAllocation::Equal, {}, std::nullopt, true)}, units(-5)));
             }),
             "prefer_headroom requires tunnel_count");
   EXPECT_EQ(error_of([&] { (void)evaluate_demand(*g, v({0}), v({1}), offered(shortest_paths_config(), kNoOffer, units(-1))); }),
@@ -1878,9 +1878,9 @@ TEST(Evaluators, OfferDomain) {
 TEST(Evaluators, FailuresAtEveryOffer) {
   const auto g = shared(make_graph(4, {{0, 1, 4, 1}, {0, 2, 6, 1}, {1, 3, 3, 2}, {2, 3, 9, 1}}));
   const std::vector<FlowPolicyConfig> configs = {
-      {.routing = centralized(SourceAllocation::Optimized)}, {.routing = centralized(SourceAllocation::Equal)},
-      {.routing = shortest_paths(RouteAllocation::Optimized)}, {.routing = shortest_paths(RouteAllocation::Equal)},
-      {.routing = shortest_paths(RouteAllocation::Weighted)}};
+      {centralized(SourceAllocation::Optimized)}, {centralized(SourceAllocation::Equal)},
+      {shortest_paths(RouteAllocation::Optimized)}, {shortest_paths(RouteAllocation::Equal)},
+      {shortest_paths(RouteAllocation::Weighted)}};
   int checked = 0;
   for (std::size_t c = 0; c < configs.size(); ++c) {
     const Amount top = evaluate_demand(*g, v({0}), v({3}), offered(configs[c], kNoOffer)).call_delivered;
@@ -1925,8 +1925,8 @@ TEST(Evaluators, DefaultWorkersParseTheEnvironment) {
     }
   } restore {names, saved};
   const std::vector<std::pair<const char*, std::int32_t>> cases = {
-      {nullptr, 1}, {"1", 1},   {"4", 4},     {"4096", 4096}, {"4097", 1}, {"0", 1},  {"-4", 1},
-      {"abc", 1},   {"4x", 1},  {"4 ", 1},    {" 4", 4},      {"+", 1},    {"99999999999999999999", 1},
+      {nullptr, 1}, {"1", 1}, {"4", 4}, {"4096", 4096}, {"4097", 0}, {"0", 0}, {"-4", 0},
+      {"abc", 0}, {"4x", 0}, {"4 ", 0}, {" 4", 4}, {"+", 0}, {"99999999999999999999", 0},
   };
   for (const bool edge_failures : {false, true}) {
     const int self = edge_failures ? 1 : 0;
@@ -1935,7 +1935,12 @@ TEST(Evaluators, DefaultWorkersParseTheEnvironment) {
           std::string(names[self]) + "=" + (value == nullptr ? "(unset)" : "'" + std::string(value) + "'");
       set_env(names[self], value);
       set_env(names[1 - self], "7");  // the other variable never applies
-      EXPECT_EQ(detail::default_workers(edge_failures), want) << where;
+      if (want != 0) {
+        EXPECT_EQ(detail::default_workers(edge_failures), want) << where;
+      } else {
+        EXPECT_EQ(error_of([&] { (void)detail::default_workers(edge_failures); }),
+                  std::string(names[self]) + " must be an integer in [1, 4096] (got '" + value + "')") << where;
+      }
       EXPECT_EQ(detail::default_workers(!edge_failures), 7) << where;
     }
   }

@@ -19,6 +19,7 @@
 #include <bit>
 #include <compare>
 #include <cstdint>
+#include <utility>
 
 namespace netgraph::core::detail {
 
@@ -83,6 +84,12 @@ inline std::uint64_t div_u128(U128 n, std::uint64_t d) noexcept {
 inline std::uint64_t mod_u128(U128 x, std::uint64_t d) noexcept {
   const std::uint64_t q = div_u128(U128 {x.hi % d, x.lo}, d);
   return x.lo - q * d;
+}
+
+// Quotient and remainder without a 64-bit bound on the quotient.
+inline std::pair<U128, std::uint64_t> divmod_wide(U128 x, std::uint64_t d) noexcept {
+  const auto lo = div_u128({x.hi % d, x.lo}, d);
+  return {{x.hi / d, lo}, x.lo - lo * d};
 }
 
 // a + b and a - b (a >= b), exactly; the caller keeps a + b below 2^128.
@@ -182,6 +189,15 @@ struct I128 {
   }
   constexpr I128& operator+=(I128 b) noexcept { return *this = *this + b; }
 };
+
+// A marked forward arc adds 2^64 to its ordinary cost. A simple residual path or cycle
+// has ordinary cost in (-2^62, 2^62), so ordering prices is lexicographic on the
+// mark count and then the ordinary cost. Reverse arcs subtract the same price.
+inline I128 route_price(std::int64_t cost, bool marked) noexcept {
+  I128 out {cost};
+  out.hi += marked ? 1 : 0;
+  return out;
+}
 
 // cost <= (n / d) * base, exactly (the CostStretch cost ceiling): cost * d <= n * base, for cost and
 // base in [0, 2^63) and a reduced factor n / d >= 1 (so n >= d >= 1). Each product is below 2^126.

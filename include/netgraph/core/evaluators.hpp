@@ -31,12 +31,19 @@ namespace netgraph::core {
 // | T2                                   | design absent: the offer if finite, else unlimited; no offer: the bound at that design | finite offer; none: the design if finite |
 // | Pinned                               | no offer: the fixed-program bound; finite: up to it | offer required |
 struct EvaluationOptions {
+  EvaluationOptions(FlowPolicyConfig config, const Eligibility* eligibility = nullptr,
+                    ShortestPathCache* cache = nullptr, OutputOptions outputs = {},
+                    std::optional<std::optional<Amount>> design_demand = {},
+                    std::optional<std::optional<Amount>> offer = {})
+      : config(std::move(config)), eligibility(eligibility), cache(cache), outputs(outputs),
+        design_demand(design_demand), offer(offer) {}
+
   FlowPolicyConfig config;
-  const Eligibility* eligibility {nullptr};
-  ShortestPathCache* cache {nullptr};
-  OutputOptions outputs {};
-  std::optional<std::optional<Amount>> design_demand {};
-  std::optional<std::optional<Amount>> offer {};
+  const Eligibility* eligibility;
+  ShortestPathCache* cache;
+  OutputOptions outputs;
+  std::optional<std::optional<Amount>> design_demand;
+  std::optional<std::optional<Amount>> offer;
 };
 
 // One candidate edge: delivery_reduction = the baseline's call_delivered - call_delivered without
@@ -102,7 +109,8 @@ struct SensitivityResult {
 // Any other candidate loses its flow minus what can be rerouted between its endpoints.
 // These shortcuts preserve the complete baseline result and candidate order.
 // At an offer the baseline delivers (it binds, perhaps below the maximum), each deletion is
-// solved afresh at the offer. CentralizedTE with a support solves every deletion afresh.
+// solved afresh at the offer. With last_resort, solve each baseline candidate afresh even at
+// maximum flow. CentralizedTE with a support solves every eligible deletion afresh.
 // T1 sets up again for the same design under each deletion, T2 redoes its sizing, count selection
 // and objectives; Pinned replays the same program under
 // each deletion (a fixed-route failure question).

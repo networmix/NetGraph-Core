@@ -56,7 +56,7 @@ def test_independent_ledgers():
         with ThreadPoolExecutor(2) as pool:
             assert list(pool.map(worker, policies)) == [400, 400]
         assert [ledger.residual().tolist() for ledger in ledgers] == [[600], [600]]
-        assert ledgers[0].uid() != ledgers[1].uid()
+        assert ledgers[0].records()[0].flow_id[0] != ledgers[1].records()[0].flow_id[0]
     """)
 
 
@@ -135,9 +135,11 @@ def test_public_policy_teardown():
         gc.collect()
         assert ledger.records()[0].flow_id == record.flow_id
         assert ledger.carried().tolist() == [3]
-        copied = ledger.copy()
+        from copy import copy
+
+        copied = copy(ledger)
         assert copied.carried().tolist() == [3]
-        assert copied.uid() != ledger.uid()
+        assert copied.records()[0].flow_id[0] != record.flow_id[0]
         ledger.reset()
         assert ledger.records() == []
         assert ledger.residual().tolist() == [10]
@@ -191,7 +193,7 @@ def test_final_policy_rejects_swallowed_constructor_error():
             lambda: ngc.FlowPolicy.remove(fake),
             lambda: ngc.FlowPolicy.delivered(fake),
             lambda: ngc.FlowPolicy.records(fake),
-            lambda: ngc.FlowPolicy.record(fake, (ledger.uid(), 0)),
+            lambda: ngc.FlowPolicy.record(fake, (1, 0)),
         ]
         for entry in entries:
             with pytest.raises(TypeError, match='policy must be a FlowPolicy'):

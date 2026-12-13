@@ -32,6 +32,11 @@ struct GraphAccess {
   // published and never written after.
   [[nodiscard]] static std::span<const NodeId> incoming_edge_sources(const Graph& graph) noexcept { return graph.incoming_edge_sources_; }
 
+  [[nodiscard]] static bool headroom_exempt(const Graph& graph, std::size_t edge) noexcept {
+    return !graph.headroom_exempt_.empty() &&
+           graph.headroom_exempt_[static_cast<std::size_t>(graph.input_positions_[edge])] != 0;
+  }
+
   // The retained arrays' heap payload: capacity() and size() times the element size, summed.
   struct Retained {
     std::size_t capacity_bytes {0};
@@ -55,6 +60,7 @@ struct GraphAccess {
     add(graph.incoming_offsets_);
     add(graph.incoming_edges_);
     add(graph.incoming_edge_sources_);
+    if (!graph.headroom_exempt_.empty()) add(graph.headroom_exempt_);
     return r;
   }
 };

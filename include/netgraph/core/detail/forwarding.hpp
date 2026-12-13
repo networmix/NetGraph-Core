@@ -47,6 +47,7 @@
 #include <vector>
 
 #include "netgraph/core/detail/route_kernels.hpp"
+#include "netgraph/core/detail/int128.hpp"
 #include "netgraph/core/detail/program_data.hpp"
 #include "netgraph/core/eligibility.hpp"
 #include "netgraph/core/flow_record.hpp"
@@ -81,6 +82,13 @@ struct ForwardingView {
   // Per view head: its surviving entries (positions in data->entries, ascending index).
   std::vector<std::int32_t> source_entry_offsets_ {};
   std::vector<std::int32_t> source_entry_positions_ {};
+  // Captured shared-set replay divides the physical entry once, then supplies
+  // each row's fixed entry injections instead of independently re-splitting them.
+  std::vector<Amount> fixed_entry_supply_ {};
+  // Nominal tunnel layout comparison alone can inject more than an Amount.
+  // Wide arrivals exist only at a path's first occurrence; carried amounts
+  // and all later arrivals remain within physical capacity.
+  std::vector<U128> nominal_entry_supply_ {};
   // The split contexts as forwarded (restricted to the mask; the program's plan when nothing is
   // removed) and per entry of a context its root's index in that plan's roots (-1 otherwise).
   std::vector<std::shared_ptr<const PreparedRoute>> prepared_routes_ {};

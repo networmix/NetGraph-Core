@@ -67,16 +67,15 @@ void pin_policy(py::detail::instance* nurse, std::initializer_list<py::handle> d
 
 // A request or a full offer: units in [0, 2^62) or +inf (float('inf')); nullopt is +inf.
 std::optional<Amount> request_units(const py::object& offer) {
-  return units_or_inf(offer, "offer must be an integer in [0, 2^62) or permitted +inf");
+  return units_or_inf(offer, "offer");
 }
 
 // A design demand argument: None absent; float('inf') the inner nullopt; an integer passed on for
 // the call's own checks in their order (one outside int64 as -1, outside the domain like it); any
 // other value raises the domain text here (a conversion failure comes first).
 std::optional<std::optional<Amount>> design_units(const py::object& design) {
-  constexpr const char* text = "design_demand must be an integer in [0, 2^62) or permitted +inf";
   if (design.is_none()) return std::nullopt;
-  if (is_bool(design) || !PyIndex_Check(design.ptr())) return units_or_inf(design, text);
+  if (is_bool(design) || !PyIndex_Check(design.ptr())) return units_or_inf(design, "design_demand");
   const py::object idx = python_int(design, "design_demand");
   int overflow = 0;
   const long long v = PyLong_AsLongLongAndOverflow(idx.ptr(), &overflow);
@@ -151,6 +150,10 @@ struct DetachedDelete {
 };
 
 void register_flow_policy(py::module_& m) {
+  auto& convergence_error = py::register_local_exception<ForwardingConvergenceError>(
+      m, "ForwardingConvergenceError", PyExc_ValueError);
+  convergence_error.attr("__doc__") =
+      "Lossy forwarding stopped at a period-2 cycle or exhausted its round limit.";
   [[maybe_unused]] auto flow_policy = py::class_<FlowPolicy, std::unique_ptr<FlowPolicy, DetachedDelete>>(
       m, "FlowPolicy", py::is_final(),
       "The placement engine for one demand, bound to its ledger at construction. A final Python class.\n"
@@ -248,7 +251,7 @@ void register_flow_policy(py::module_& m) {
           "failed call raises with the ledger and the policy unchanged. A solve of the flow core (CentralizedTE\n"
           "or ShortestPaths OPTIMIZED) on a network beyond its int32 numbering raises ValueError:\n"
           "more than INT32_MAX - 2 nodes, or more than 2^30 - 1 edges, sources and destinations together. A\n"
-          "LOSSY forwarding whose losses wait on each other in a cycle raises ValueError when its rounds\n"
+          "LOSSY forwarding whose losses wait on each other in a cycle raises ForwardingConvergenceError when its rounds\n"
           "alternate between two states or reach the round limit, RuntimeError when the result's check fails.")
       .def("remove", [](const py::object& self) { auto& p = policy_value(self); native_call([&] { p.remove(); }); },
            "revert every flow and hold of the policy, retire the ids, clear the program, open a new epoch")

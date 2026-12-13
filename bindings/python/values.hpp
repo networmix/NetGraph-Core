@@ -35,6 +35,8 @@ namespace py = pybind11;
 
 namespace netgraph::core::bindings {
 
+Routing routing_of(const py::object& obj);
+
 // Read-only NumPy view of a span owned by `owner`.
 template <typename T>
 py::array readonly_view(std::span<const T> s, const py::handle& owner, const py::dtype& dtype) {
@@ -225,23 +227,23 @@ inline FlowId flow_id_of(const py::object& obj) {
 
 
 // An amount argument: an integer number of units in [0, 2^62) or +inf (float('inf')); nullopt is
-// +inf. Every other argument raises the one `text`, with the class of its cause: a type the position
+// +inf. Every other argument raises an error naming the argument, with the class of its cause: a type the position
 // never takes (a bool, a string, None, another non-number) TypeError; a float other than +inf (NaN,
 // -inf, a finite one) or an integer out of range ValueError. An exception of the object's own
 // __index__ propagates as raised.
-inline std::optional<Amount> units_or_inf(const py::object& value, const char* text) {
+inline std::optional<Amount> units_or_inf(const py::object& value, const char* name) {
+  const auto error_text = [name] { return std::string(name) + " must be an integer in [0, 2^62) or permitted +inf"; };
   if (PyFloat_Check(value.ptr()) || has_type(value.ptr(), numpy_number_types().second)) {
     const double x = PyFloat_AsDouble(value.ptr());
     if (x == -1.0 && PyErr_Occurred() != nullptr) throw py::error_already_set();
     if (std::isinf(x) && x > 0) return std::nullopt;
-    throw py::value_error(text);
+    throw py::value_error(error_text());
   }
-  if (is_bool(value) || !PyIndex_Check(value.ptr())) throw py::type_error(text);
-  const py::object idx = py::reinterpret_steal<py::object>(PyNumber_Index(value.ptr()));
-  if (!idx) throw py::error_already_set();
+  if (is_bool(value) || !PyIndex_Check(value.ptr())) throw py::type_error(error_text());
+  const py::object idx = python_int(value, name);
   int overflow = 0;
   const long long v = PyLong_AsLongLongAndOverflow(idx.ptr(), &overflow);
-  if (overflow != 0 || v < 0 || v >= kDomainLimit) throw py::value_error(text);
+  if (overflow != 0 || v < 0 || v >= kDomainLimit) throw py::value_error(error_text());
   return static_cast<Amount>(v);
 }
 
@@ -253,9 +255,7 @@ inline py::object units_as_given(const py::object& obj, const char* name) {
     return obj;
   }
   if (!is_bool(obj) && PyIndex_Check(obj.ptr())) {
-    auto idx = py::reinterpret_steal<py::object>(PyNumber_Index(obj.ptr()));
-    if (!idx) throw py::error_already_set();
-    return idx;
+    return python_int(obj, name);
   }
   throw py::type_error(std::string(name) + " must be an int or a float (got " +
                        std::string(py::str(py::type::of(obj).attr("__name__"))) + ")");

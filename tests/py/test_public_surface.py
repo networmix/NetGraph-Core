@@ -42,6 +42,13 @@ PUBLIC = {
     "Tunnel",
     "RouteDefinition",
     "ForwardingProgram",
+    "ForwardingReplay",
+    "ForwardingDelivery",
+    "replay_forwarding",
+    "Claim",
+    "LspSet",
+    "PriorityPlacement",
+    "place_priority",
     "TunnelFlow",
     "TunnelPlan",
     "FlowPolicyConfig",
@@ -50,6 +57,7 @@ PUBLIC = {
     "PlacementResult",
     "SourceFlow",
     "FlowPolicy",
+    "ForwardingConvergenceError",
     "Place",
     "Replace",
     "Forward",
@@ -98,18 +106,15 @@ HOOK_MEMBERS = {
 
 
 def test_public_surface():
-    assert set(ngc.__all__) == PUBLIC | {"__version__"}
-    # Every name the package exposes, not only the ones __all__ lists: the public names and the
-    # private metadata reader behind __version__ (dunder module attributes aside).
-    assert {n for n in dir(ngc) if not n.startswith("__")} == PUBLIC | {"_version"}
+    exported = PUBLIC | {"import_files", "__version__"}
+    assert set(ngc.__all__) == exported
+    assert len(ngc.__all__) == len(exported)
+    assert {n for n in dir(ngc) if not n.startswith("_")} == exported - {"__version__"}
     for name in ngc.__all__:
         assert hasattr(ngc, name)
-    # Every public name is the compiled module's own object, re-exported.
     for name in PUBLIC:
         assert getattr(ngc, name) is getattr(_netgraph_core, name), name
     assert isinstance(ngc.__version__, str)
-    # 55 entries with __version__ (RouteTieBreak replaces the three earlier route-choice types).
-    assert len(ngc.__all__) == 55
 
 
 def test_enum_values_are_pinned():
@@ -231,7 +236,7 @@ def test_tunnel_values_read_only():
     assert repr(
         ngc.DistributedTE(
             ngc.TunnelCount(3),
-            cost_ceiling=ngc.CostStretch(2.0),
+            cost_ceiling=ngc.CostStretch(2),
             min_unreserved_bandwidth=5,
             tie_break=ngc.RouteTieBreak.HIGHER_HEADROOM,
             parallel_edges=False,
@@ -566,12 +571,12 @@ REFUSALS = {
     "Stretch-factor-str": (
         lambda s: ngc.CostStretch("1.5"),
         TypeError,
-        "CostStretch factor must be a Fraction, a float or an integer (got str)",
+        "CostStretch factor must be a Fraction or an integer (got str)",
     ),
     "Stretch-factor-bool": (
         lambda s: ngc.CostStretch(True),
         TypeError,
-        "CostStretch factor must be a Fraction, a float or an integer (got bool)",
+        "CostStretch factor must be a Fraction or an integer (got bool)",
     ),
     "Pinned-program-None": (
         lambda s: ngc.Pinned(None),

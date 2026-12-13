@@ -63,15 +63,15 @@ std::shared_ptr<const Graph> graph(std::int32_t n, const std::vector<InEdge>& ro
   return g;
 }
 
-FlowPolicyConfig ecmp(Admission admission = LOSSY) { return FlowPolicyConfig {.routing = shortest_paths(), .admission = admission}; }
-FlowPolicyConfig t1(Admission admission = LOSSY) { return FlowPolicyConfig {.routing = DistributedTE {TunnelCount {1}}, .admission = admission}; }
+FlowPolicyConfig ecmp(Admission admission = LOSSY) { return FlowPolicyConfig {shortest_paths(), admission}; }
+FlowPolicyConfig t1(Admission admission = LOSSY) { return FlowPolicyConfig {DistributedTE {TunnelCount {1}}, admission}; }
 FlowPolicyConfig t2(Admission admission = LOSSY) {
-  return FlowPolicyConfig {.routing = centralized(SourceAllocation::Equal, nullptr, TunnelCount {1}), .admission = admission};
+  return FlowPolicyConfig {centralized(SourceAllocation::Equal, nullptr, TunnelCount {1}), admission};
 }
-FlowPolicyConfig global(Admission admission = LOSSLESS) { return FlowPolicyConfig {.routing = centralized(), .admission = admission}; }
+FlowPolicyConfig global(Admission admission = LOSSLESS) { return FlowPolicyConfig {centralized(), admission}; }
 FlowPolicyConfig pinned(std::shared_ptr<const ForwardingProgram> prog, Admission admission = LOSSY,
                         std::shared_ptr<const Eligibility> black_holes = nullptr) {
-  return FlowPolicyConfig {.routing = Pinned {std::move(prog), std::move(black_holes)}, .admission = admission};
+  return FlowPolicyConfig {Pinned {std::move(prog), std::move(black_holes)}, admission};
 }
 
 // A supplied program of tunnels: (head, EdgeIds in path order, weight).
@@ -210,7 +210,7 @@ TEST(ApplyActions, SimultaneousRefusals) {
   auto& f = w.add({0}, {1}, ecmp(LOSSLESS));
   auto& t = w.add({0}, {1}, t1());
   auto& k = w.add({0}, {1}, global());
-  auto& opt = w.add({0}, {1}, FlowPolicyConfig {.routing = shortest_paths(RouteAllocation::Optimized), .admission = LOSSLESS});
+  auto& opt = w.add({0}, {1}, FlowPolicyConfig {shortest_paths(RouteAllocation::Optimized), LOSSLESS});
   auto& tt = w.add({0}, {1}, t2());
   auto& p = w.pin(tunnel(*w.g, 0, 1, {0}));
   auto& pll = w.pin(tunnel(*w.g, 0, 1, {0}), LOSSLESS);
@@ -279,6 +279,46 @@ TEST(ApplyActions, InvalidLastActionChangesNothing) {
 }
 
 // ---------------------------------------------------------------- ORDERED
+
+TEST(ApplyActions, SinglePathServiceBound) {
+  // The paths' widths are min(6,7)=6 and min(9,4)=4. Planning 1 does not cap either.
+  const auto g = graph(4, {{0, 1, 6, 1}, {0, 2, 9, 2}, {1, 3, 7, 1}, {2, 3, 4, 2}});
+  const auto masks = {std::shared_ptr<const Eligibility> {}, no_edges(*g, {0}), no_nodes(*g, {1}), no_nodes(*g, {1, 2})};
+  const Amounts widths {6, 4, 4, 0};
+  const std::vector<Amounts> loads {{6, 0, 6, 0}, {0, 4, 0, 4}, {0, 4, 0, 4}, {0, 0, 0, 0}};
+  std::size_t i = 0;
+  for (const auto& mask : masks) {
+    World w(g);
+    auto& a = w.add({0}, {3}, t2(LOSSLESS), mask);
+    const auto r = a.replace(9, std::optional<Amount> {1}, kAll);
+    ASSERT_TRUE(r.plan.has_value());
+    EXPECT_EQ(r.plan->planned_bandwidth_per_tunnel, i < 3 ? 1 : 0);
+    EXPECT_EQ(r.call_delivered, widths[i]);
+    EXPECT_EQ(r.edge_flows, loads[i]);
+    ++i;
+  }
+
+  // The cheap path has width 4; the other has width 6. Both can carry more than their design.
+  const auto fork = graph(4, {{0, 1, 4, 1}, {0, 2, 7, 2}, {1, 3, 9, 1}, {2, 3, 6, 2}});
+  for (const bool distributed : {true, false}) {
+    for (const Amount design : {1, 5}) {
+      World w(fork);
+      auto& a = w.add({0}, {3}, distributed ? t1(LOSSLESS) : t2(LOSSLESS));
+      const auto r = a.replace(20, std::optional<Amount> {design}, kAll);
+      const bool cheap = design == 1;
+      EXPECT_EQ(r.call_delivered, cheap ? 4 : 6);
+      EXPECT_EQ(r.edge_flows, (cheap ? Amounts {4, 0, 4, 0} : Amounts {0, 6, 0, 6}));
+      ASSERT_TRUE(r.plan.has_value());
+      if (distributed) {
+        EXPECT_EQ(r.edge_reservations, (cheap ? Amounts {1, 0, 1, 0} : Amounts {0, 5, 0, 5}));
+        EXPECT_FALSE(r.plan->planned_bandwidth_per_tunnel.has_value());
+      } else {
+        EXPECT_EQ(r.edge_reservations, (Amounts {0, 0, 0, 0}));
+        EXPECT_EQ(r.plan->planned_bandwidth_per_tunnel, design);
+      }
+    }
+  }
+}
 
 // Earlier actions are served first; a reservation protects nothing.
 TEST(ApplyActions, OrderIsPriority) {
@@ -546,7 +586,7 @@ TEST(ApplyActions, SimultaneousPreparationReadsTheView) {
     World w(graph(2, {{0, 1, 10, 1}, {0, 1, 10, 1}}));
     ShortestPaths snap = shortest_paths(RouteAllocation::Weighted);
     snap.weight_basis = WeightBasis::ResidualSnapshot;
-    auto& a = w.add({0}, {1}, FlowPolicyConfig {.routing = snap, .admission = LOSSY});
+    auto& a = w.add({0}, {1}, FlowPolicyConfig {snap, LOSSY});
     (void)a.replace(2);
     auto& o = w.pin(tunnel(*w.g, 0, 1, {0}));
     (void)o.place(8);
@@ -582,7 +622,7 @@ TEST(ApplyActions, SimultaneousPreparationReadsTheView) {
        std::vector<std::tuple<ShortestPaths, Pairs, Amounts, Amounts>> {{snap, {{0, 4}, {1, 6}}, {10, 6}, {10, 6}},
                                                                         {single, {{0, 6}}, {6, 4}, {10, 0}}}) {
     World w(graph(2, {{0, 1, 10, 1}, {0, 1, 10, 1}}));
-    auto& a = w.add({0}, {1}, FlowPolicyConfig {.routing = model, .admission = LOSSY});
+    auto& a = w.add({0}, {1}, FlowPolicyConfig {model, LOSSY});
     auto& b = w.pin(tunnel(*w.g, 0, 1, {0}));
     (void)b.replace(8);
     const auto r = run(w, {Replace {a, 12}, Replace {b, 8}}, SIMULTANEOUS);
@@ -1572,7 +1612,7 @@ Generated generate(std::uint32_t seed, std::shared_ptr<const Graph> graph = null
     w.add({0}, D, ecmp(LOSSLESS));
     {
       ShortestPaths cap = shortest_paths(RouteAllocation::Weighted);
-      w.add(S, D, FlowPolicyConfig {.routing = cap, .admission = LOSSY});
+      w.add(S, D, FlowPolicyConfig {cap, LOSSY});
       out.lossy_replace.push_back(2);
       out.forwardable.push_back(2);
       ShortestPaths ex = shortest_paths(RouteAllocation::Weighted);
@@ -1580,21 +1620,21 @@ Generated generate(std::uint32_t seed, std::shared_ptr<const Graph> graph = null
       std::vector<Amount> weights(E);
       for (auto& x : weights) x = static_cast<Amount>(rng() % 4);
       ex.edge_weights = std::make_shared<const std::vector<Amount>>(weights);
-      w.add(S, D, FlowPolicyConfig {.routing = ex, .admission = LOSSY});
+      w.add(S, D, FlowPolicyConfig {ex, LOSSY});
       out.lossy_replace.push_back(3);
       out.forwardable.push_back(3);
       ShortestPaths snap = shortest_paths(RouteAllocation::Weighted);
       snap.weight_basis = WeightBasis::ResidualSnapshot;
-      w.add({0}, D, FlowPolicyConfig {.routing = snap, .admission = LOSSY});
+      w.add({0}, D, FlowPolicyConfig {snap, LOSSY});
       out.lossy_replace.push_back(4);
       out.forwardable.push_back(4);
     }
     w.add(S, D, ecmp(), no_edges(g, {random_edge()}));
     out.lossy_replace.push_back(5);
     out.forwardable.push_back(5);
-    w.add(S, D, FlowPolicyConfig {.routing = shortest_paths(RouteAllocation::Optimized), .admission = LOSSLESS});
+    w.add(S, D, FlowPolicyConfig {shortest_paths(RouteAllocation::Optimized), LOSSLESS});
     w.add(S, D, global());
-    w.add(S, D, FlowPolicyConfig {.routing = DistributedTE {TunnelCount {2}}, .admission = LOSSY});
+    w.add(S, D, FlowPolicyConfig {DistributedTE {TunnelCount {2}}, LOSSY});
     out.forwardable.push_back(8);
     w.add(S, D, t2());
     out.forwardable.push_back(9);

@@ -181,6 +181,9 @@ struct SearchRoute {
 [[nodiscard]] std::vector<Cost> static_costs(const Graph& graph, const Eligibility* eligibility, std::span<const NodeId> destinations,
                                              std::span<const NodeId> sources);
 
+// Immutable lower bounds from a single source over the physical graph.
+[[nodiscard]] std::vector<Cost> static_distances_from(const Graph& graph, NodeId source);
+
 // The validation of a cost ceiling at use (ksp and T1): an AbsoluteCost's cost >= 0, a
 // CostStretch's factor >= 1; std::invalid_argument naming cost_ceiling.
 void check_ceiling(const std::optional<CostCeiling>& ceiling);

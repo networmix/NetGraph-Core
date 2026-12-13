@@ -324,6 +324,9 @@ Amount to_units(double x, double resolution) {
   if (x < 0.0) {
     throw std::invalid_argument("to_units: a negative amount has no unit value");
   }
+  if (x > 0.0 && x < resolution) {
+    throw std::invalid_argument("to_units: a positive amount below one unit has no unit value");
+  }
   constexpr double kLimit = 4611686018427387904.0;  // 2^62
   const double r = detail::rounded_units(x, k);
   if (!(r < kLimit)) {
@@ -343,7 +346,8 @@ Graph::Graph(std::int32_t num_nodes,
              std::span<const NodeId> edge_destinations,
              std::span<const Amount> edge_capacity_units,
              std::span<const Cost> edge_costs,
-             double resolution) {
+             double resolution,
+             std::span<const std::int32_t> headroom_exempt_input_positions) {
   (void)resolution_exponent(resolution);
   // The unit values.
   for (std::size_t i = 0; i < edge_capacity_units.size(); ++i) {
@@ -400,6 +404,17 @@ Graph::Graph(std::int32_t num_nodes,
       throw std::invalid_argument(
           "the sum of all edge costs reaches the bound 2^62: path costs would overflow int64");
     }
+  }
+
+  for (const auto i : headroom_exempt_input_positions) {
+    if (i < 0 || static_cast<std::size_t>(i) >= m) {
+      throw std::invalid_argument("headroom-exempt input position " + std::to_string(i) +
+                                  " out of edge input range [0, " + std::to_string(m) + ")");
+    }
+  }
+  if (!headroom_exempt_input_positions.empty()) {
+    headroom_exempt_.resize(m, 0);
+    for (const auto i : headroom_exempt_input_positions) headroom_exempt_[static_cast<std::size_t>(i)] = 1;
   }
 
   uid_ = next_uid();
@@ -579,7 +594,8 @@ Graph::Graph(const Graph& other)
       outgoing_offsets_(other.outgoing_offsets_),
       incoming_offsets_(other.incoming_offsets_),
       incoming_edges_(other.incoming_edges_),
-      incoming_edge_sources_(other.incoming_edge_sources_) {}
+      incoming_edge_sources_(other.incoming_edge_sources_),
+      headroom_exempt_(other.headroom_exempt_) {}
 
 // No allocation: the source keeps empty vectors, and its offset views read the static zero.
 Graph::Graph(Graph&& other) noexcept
@@ -596,6 +612,7 @@ Graph::Graph(Graph&& other) noexcept
       outgoing_offsets_(std::move(other.outgoing_offsets_)),
       incoming_offsets_(std::move(other.incoming_offsets_)),
       incoming_edges_(std::move(other.incoming_edges_)),
-      incoming_edge_sources_(std::move(other.incoming_edge_sources_)) {}
+      incoming_edge_sources_(std::move(other.incoming_edge_sources_)),
+      headroom_exempt_(std::move(other.headroom_exempt_)) {}
 
 } // namespace netgraph::core

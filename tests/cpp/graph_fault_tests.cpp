@@ -138,9 +138,12 @@ TEST(GraphFaults, MoveIsAllocationFreeUnderAnArmedFailure) {
   const auto in = exact_k_strided(31, 200, 16);
   EXPECT_EXIT(
       {
-        Graph g = build(in);
+        const std::int32_t mark[] {0};
+        Graph g(in.n, in.src, in.dst, in.cap, in.cost, 1.0, mark);
         const auto uid = g.uid();
         const auto edges = g.num_edges();
+        const auto edge = static_cast<std::size_t>(
+            std::ranges::find(g.input_positions(), 0) - g.input_positions().begin());
         const long live = g_live.load();
         g_countdown = 0;  // the next allocation, in any thread, throws
         Graph m(std::move(g));
@@ -148,7 +151,7 @@ TEST(GraphFaults, MoveIsAllocationFreeUnderAnArmedFailure) {
         g_countdown = -1;
         const bool ok = untouched && g_live.load() == live && m.uid() == uid && m.num_edges() == edges &&
                         g.num_edges() == 0 && g.outgoing_offsets().size() == 1 &&  // NOLINT(bugprone-use-after-move)
-                        g.resolution() == m.resolution();
+                        g.resolution() == m.resolution() && detail::GraphAccess::headroom_exempt(m, edge);
         std::_Exit(ok ? 0 : 3);
       },
       ::testing::ExitedWithCode(0), "");
@@ -177,6 +180,21 @@ void sweep_factory(const std::string& name, Make make, Same same) {
 }
 
 } // namespace
+
+TEST(GraphFaults, HeadroomMarksSurviveConstructionAndCopyAllocationSweeps) {
+  const Input in {"marked", 3, {2, 0}, {0, 1}, {8, 4}, {1, 1}};
+  const std::int32_t mark[] {0};
+  const auto make = [&] { return Graph(in.n, in.src, in.dst, in.cap, in.cost, 1.0, mark); };
+  const auto same = [](const Graph& g, const Graph&) {
+    const auto held = detail::GraphAccess::retained(g);
+    return !detail::GraphAccess::headroom_exempt(g, 0) && detail::GraphAccess::headroom_exempt(g, 1) &&
+           held.arrays == 10 && held.size_bytes == 36 * 2 + 8 * 4 + 2;
+  };
+  sweep_factory<Graph>("construct with headroom marks", make, same);
+  const auto g = make();
+  sweep_factory<Graph>("copy with headroom marks", [&] { return Graph(g); }, same);
+  EXPECT_TRUE(same(g, g));
+}
 
 TEST(GraphFaults, EveryFactoryAllocationFailsWithoutALeak) {
   // 0 -> 1 -> 2 -> 3 with a parallel pair 1 -> 2 and a bypass 0 -> 3.

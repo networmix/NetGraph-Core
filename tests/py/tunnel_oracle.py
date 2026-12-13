@@ -24,6 +24,7 @@ from __future__ import annotations
 import itertools
 from dataclasses import dataclass, field
 from fractions import Fraction
+from operator import index
 
 import program_oracle
 
@@ -172,11 +173,12 @@ def choose(edges, U, candidate_ok, sel, src, dests, threshold, service):
 
 
 def exact_fraction(f):
-    """A CostStretch factor as the library reads it: a Fraction as it is, a float as the decimal it prints
-    (Fraction(str(f)): 1.2 is 6/5), an integer n/1."""
+    """A CostStretch factor is an exact fraction or an integer."""
     if isinstance(f, Fraction):
         return f
-    return Fraction(str(f)) if isinstance(f, float) else Fraction(f)
+    if isinstance(f, bool):
+        raise TypeError("stretch must be a fraction or an integer")
+    return Fraction(index(f))
 
 
 def setup(
@@ -503,13 +505,13 @@ def slot_price(B, V, j, u):
     return SCALE * (B - V + j * u) // B
 
 
-def t2_objectives(edges, x, V, u, headroom):
+def t2_objectives(edges, x, V, u, headroom, exempt):
     J = sum(edges[e][3] * x[e] for e in range(len(edges)))
     phi = (
         sum(
             slot_price(edges[e][2], V[e], j, u)
             for e in range(len(edges))
-            if edges[e][2] > 0
+            if e not in exempt and edges[e][2] > 0
             for j in range(1, x[e] + 1)
         )
         if headroom
@@ -518,7 +520,7 @@ def t2_objectives(edges, x, V, u, headroom):
     return J, phi
 
 
-def t2_best_objectives(edges, ok, live, dests, k, u, V, headroom):
+def t2_best_objectives(edges, ok, live, dests, k, u, V, headroom, exempt):
     """The minimum (J, Phi) over every count vector of k simple paths per live head with x[e] <=
     min(K, floor(V[e] / u)), by enumerating the path multisets (small graphs only)."""
     K = len(live) * k
@@ -536,12 +538,12 @@ def t2_best_objectives(edges, ok, live, dests, k, u, V, headroom):
                     x[e] += 1
         if any(a > b for a, b in zip(x, bound, strict=True)):
             continue
-        value = t2_objectives(edges, x, V, u, headroom)
+        value = t2_objectives(edges, x, V, u, headroom, exempt)
         best = value if best is None or value < best else best
     return best
 
 
-def t2_canonical(edges, ok, live, dests, k, u, V, headroom):
+def t2_canonical(edges, ok, live, dests, k, u, V, headroom, exempt):
     """The canonical unit augmentation: K single units from zero, each on the residual path
     from the root to the sink of minimum (J, Phi) price, then the fewest arcs, then the smallest
     sequence of arc keys: (0, EdgeId, direction) for links, (1, head, direction) for root arcs,
@@ -556,7 +558,9 @@ def t2_canonical(edges, ok, live, dests, k, u, V, headroom):
 
     def price(e, j):
         B = edges[e][2]
-        return slot_price(B, V[e], j, u) if headroom and B > 0 else 0
+        return (
+            slot_price(B, V[e], j, u) if headroom and e not in exempt and B > 0 else 0
+        )
 
     for _ in range(K):
         arcs = []  # (tail, head, price, key, action)
@@ -685,7 +689,7 @@ def t2_bound(edges, plan, V):
     return lossless_bound(edges, plan.roster, plan.tunnels, V)
 
 
-def t2_at(edges, ok, roster, live, dests, k, V, D, headroom, U=None):
+def t2_at(edges, ok, roster, live, dests, k, V, D, headroom, U=None, *, exempt):
     """The T2 program at count k for the design D (None: unlimited)."""
     plan = T2Plan(roster, live, k)
     if not live:
@@ -695,9 +699,9 @@ def t2_at(edges, ok, roster, live, dests, k, V, D, headroom, U=None):
     if plan.U == 0:
         return plan  # no tunnels; program_roster keeps the roster
     plan.u = t2_working(plan.U, roster, live, k, D)
-    plan.x = t2_canonical(edges, ok, live, dests, k, plan.u, V, headroom)
+    plan.x = t2_canonical(edges, ok, live, dests, k, plan.u, V, headroom, exempt)
     plan.tunnels = t2_program(edges, roster, live, dests, k, plan.x, plan.u)
-    plan.J, plan.phi = t2_objectives(edges, plan.x, V, plan.u, headroom)
+    plan.J, plan.phi = t2_objectives(edges, plan.x, V, plan.u, headroom, exempt)
     return plan
 
 
@@ -727,11 +731,21 @@ def live_budget(edges, plan, V):
 
 
 def t2(
-    edges, sources, dests, N, D=None, *, up_to=False, V=None, mask=None, headroom=False
+    edges,
+    sources,
+    dests,
+    N,
+    D=None,
+    *,
+    up_to=False,
+    V=None,
+    mask=None,
+    headroom=False,
+    exempt=frozenset(),
 ):
     """T2 for TunnelCount(N) or TunnelCount(N, up_to=True) on the free capacity V (default: the
-    capacities). Returns the T2Plan with its forwarding bound, and for "up to" the per-count
-    scores."""
+    capacities). Edges in the EdgeId set exempt contribute no headroom price. Returns the T2Plan
+    with its forwarding bound, and for "up to" the per-count scores."""
     V = list(V) if V is not None else [c for _, _, c, _ in edges]
     ok = allowed(edges, mask)
     xn = set(mask[0]) if mask else set()
@@ -742,7 +756,9 @@ def t2(
     if up_to:
         target = live_share(roster, live, D) if D is not None else None
         for k in range(1, N + 1):
-            at = t2_at(edges, ok, roster, live, live_dests, k, V, None, headroom)
+            at = t2_at(
+                edges, ok, roster, live, live_dests, k, V, None, headroom, exempt=exempt
+            )
             budget = live_budget(edges, at, V) if at.tunnels else 0
             z = budget if D is None else min(D, budget)
             scores.append(live_share(roster, live, z) if at.U else 0)
@@ -754,7 +770,9 @@ def t2(
         )
     else:
         chosen = N
-    plan = t2_at(edges, ok, roster, live, live_dests, chosen, V, D, headroom)
+    plan = t2_at(
+        edges, ok, roster, live, live_dests, chosen, V, D, headroom, exempt=exempt
+    )
     if not live:
         plan.count = 1 if up_to else N
     plan.F = t2_bound(edges, plan, V)

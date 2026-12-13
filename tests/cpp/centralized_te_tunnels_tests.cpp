@@ -54,7 +54,7 @@ std::shared_ptr<const Graph> ordered(std::int32_t n, const std::vector<InEdge>& 
 // T2: CentralizedTE with N tunnels per head (the equal source allocation unless given).
 FlowPolicyConfig t2(std::int64_t n, Admission a = LOSSLESS, bool headroom = false, bool up_to = false,
                     SourceAllocation source = SourceAllocation::Equal) {
-  return {.routing = centralized(source, {}, TunnelCount {n, up_to}, headroom), .admission = a};
+  return {centralized(source, {}, TunnelCount {n, up_to}, headroom), a};
 }
 
 Amount lo(const Counter128& c) {
@@ -469,6 +469,20 @@ TEST(T2Objectives, PenaltyAboveTwoTo64) {
   const auto a = detail::t2_objectives(*one, e0, std::vector<Amount> {2 * p32}, std::vector<Amount> {2 * p32}, 1, true);
   EXPECT_EQ(a.headroom_penalty, (Counter128 {1, 0}));
   EXPECT_EQ(a.route_cost, (Counter128 {0, std::uint64_t {1} << 33}));
+  const NodeId src[] {0}, dst[] {1};
+  const Amount cap[] {2 * p32};
+  const Cost cost[] {1};
+  std::int32_t exempt[] {0};
+  const Graph marked(2, src, dst, cap, cost, 1.0, exempt);
+  exempt[0] = 1;  // the graph owns the mark, not a view of the constructor argument
+  Graph copy(marked);
+  const Graph moved(std::move(copy));
+  for (const Graph* g : {&marked, &moved}) {
+    const auto obj = detail::t2_objectives(*g, e0, cap, cap, 1, true);
+    EXPECT_EQ(obj.headroom_penalty, Counter128 {});
+    EXPECT_EQ(obj.route_cost, (Counter128 {0, std::uint64_t {1} << 33}));
+  }
+  EXPECT_EQ(copy.num_edges(), 0);  // NOLINT(bugprone-use-after-move)
   const auto three = ordered(4, {{0, 1, p32, 1}, {1, 2, p32, 1}, {2, 3, p32, 1}});
   const std::vector<EdgeId> e012 {0, 1, 2};
   const std::vector<Amount> x3 {p32, p32, p32};
@@ -729,24 +743,24 @@ TEST(TunnelValidation, T2Matrix) {
   };
   const std::string several = "CentralizedTE with tunnel_count and several sources requires source_allocation=EQUAL";
   const CentralizedTE optimized = centralized(SourceAllocation::Optimized, {}, TunnelCount {2});
-  rejects({.routing = optimized}, several);
-  rejects({.routing = centralized(SourceAllocation::Optimized, {}, TunnelCount {0})}, several);  // before the count
-  rejects({.routing = centralized(SourceAllocation::Equal, {}, std::nullopt, true)}, "prefer_headroom requires tunnel_count");
-  rejects({.routing = centralized(SourceAllocation::Equal, dag_of(*g, {0, 1}), std::nullopt, true)},
+  rejects({optimized}, several);
+  rejects({centralized(SourceAllocation::Optimized, {}, TunnelCount {0})}, several);  // before the count
+  rejects({centralized(SourceAllocation::Equal, {}, std::nullopt, true)}, "prefer_headroom requires tunnel_count");
+  rejects({centralized(SourceAllocation::Equal, dag_of(*g, {0, 1}), std::nullopt, true)},
           "prefer_headroom requires tunnel_count");
   ShortestPathCache cache(*g);
-  rejects({.routing = tun}, "CentralizedTE does not use ShortestPathCache", &cache);
+  rejects({tun}, "CentralizedTE does not use ShortestPathCache", &cache);
   // The several-sources rule counts the input sources before the mask; one source with OPTIMIZED is
   // accepted (the same calculation).
   const auto mask = g->eligibility(std::vector<NodeId> {1}, {});
-  EXPECT_EQ(error_of([&] { FlowPolicy p(fg, v({0, 1}), v({2}), {.routing = optimized}, &mask); }), several);
-  EXPECT_EQ(error_of([&] { FlowPolicy p(fg, v({0, 0}), v({2}), {.routing = optimized}); }), "");
+  EXPECT_EQ(error_of([&] { FlowPolicy p(fg, v({0, 1}), v({2}), {optimized}, &mask); }), several);
+  EXPECT_EQ(error_of([&] { FlowPolicy p(fg, v({0, 0}), v({2}), {optimized}); }), "");
   // Accepted: both admissions, with and without prefer_headroom; the snapshot keeps the source
   // allocation as given.
   for (const auto a : {LOSSLESS, LOSSY}) {
     for (const bool h : {false, true}) EXPECT_EQ(error_of([&] { FlowPolicy p(fg, v({0, 1}), v({2}), t2(2, a, h)); }), "");
   }
-  FlowPolicy p(fg, v({0, 1}), v({2}), FlowPolicyConfig {.routing = tun});
+  FlowPolicy p(fg, v({0, 1}), v({2}), FlowPolicyConfig {tun});
   EXPECT_EQ(std::get<CentralizedTE>(p.config().routing).source_allocation, SourceAllocation::Equal);
   EXPECT_EQ(std::string(detail::model_name(p.config().routing)), "CentralizedTE with tunnel_count");
 }
@@ -811,7 +825,7 @@ TEST(TunnelOperations, T2NoCertificates) {
   EXPECT_FALSE(r.total_cost.has_value());
   EXPECT_FALSE(r.min_cut.has_value());
   EXPECT_FALSE(r.marginal_cost_curve.has_value());
-  auto pin = make(g, {0}, {3}, FlowPolicyConfig {.routing = Pinned {r.program, nullptr}});
+  auto pin = make(g, {0}, {3}, FlowPolicyConfig {Pinned {r.program, nullptr}});
   EXPECT_FALSE(pin->replace(Amount {10}, std::nullopt, OutputOptions {.program = true}).plan.has_value());
   // An optimized-source-allocation T2 policy whose roster is empty (source 0 reaches nothing) reports no
   // certificate either, never an empty cut or curve: replace(5) is NO_ROUTE, replace(0) COMPLETE.
@@ -836,7 +850,7 @@ TEST(TunnelPrograms, T2Replay) {
   auto p = make(g, {0}, {3}, t2(16, LOSSY, true));
   const auto base = p->replace(Amount {49152}, std::nullopt, OutputOptions {.program = true}).program;
   const auto fail = g->eligibility({}, std::vector<EdgeId> {2});
-  auto replay = make(g, {0}, {3}, FlowPolicyConfig {.routing = Pinned {base, nullptr}, .admission = LOSSY}, &fail);
+  auto replay = make(g, {0}, {3}, FlowPolicyConfig {Pinned {base, nullptr}, LOSSY}, &fail);
   const auto r = replay->replace(Amount {49152}, std::nullopt, OutputOptions {.program = true});
   auto st = row_statuses(r);
   st.resize(3);
@@ -851,7 +865,7 @@ TEST(TunnelPrograms, T2Stale) {
   auto p = make(g, {0}, {3}, t2(16, LOSSY, true));
   const auto base = p->replace(Amount {49152}, std::nullopt, OutputOptions {.program = true}).program;
   const auto dark = std::make_shared<const Eligibility>(g->eligibility({}, std::vector<EdgeId> {2}));
-  auto stale = make(g, {0}, {3}, FlowPolicyConfig {.routing = Pinned {base, dark}, .admission = LOSSY});
+  auto stale = make(g, {0}, {3}, FlowPolicyConfig {Pinned {base, dark}, LOSSY});
   const auto r = stale->replace(Amount {49152}, std::nullopt, OutputOptions {.program = true});
   std::vector<TunnelStatus> want(2, BLACKHOLED);
   want.insert(want.end(), 14, UP);
@@ -887,23 +901,23 @@ TEST(TunnelPrograms, PlannedOnlyOnT2) {
     for (const auto& t : r.program->tunnels()) out.push_back(t.planned_bandwidth);
     return out;
   };
-  auto t1 = make(g, {0, 1}, {2}, FlowPolicyConfig {.routing = DistributedTE {.tunnel_count = TunnelCount {2}}, .admission = LOSSY});
+  auto t1 = make(g, {0, 1}, {2}, FlowPolicyConfig {DistributedTE {.tunnel_count = TunnelCount {2}}, LOSSY});
   EXPECT_EQ(planned(t1->replace(12, 12, OutputOptions {.program = true})), (Amounts {0, 0, 0, 0}));
-  auto global = make(g, {0, 1}, {2}, FlowPolicyConfig {.routing = centralized()});
+  auto global = make(g, {0, 1}, {2}, FlowPolicyConfig {centralized()});
   EXPECT_EQ(planned(global->place(12, OutputOptions {.program = true})), (Amounts {0, 0}));
-  auto max_flow = make(g, {0, 1}, {2}, FlowPolicyConfig {.routing = shortest_paths(RouteAllocation::Optimized)});
+  auto max_flow = make(g, {0, 1}, {2}, FlowPolicyConfig {shortest_paths(RouteAllocation::Optimized)});
   EXPECT_EQ(planned(max_flow->place(12, OutputOptions {.program = true})), (Amounts {0, 0}));
   const std::vector<NodeId> s {0, 1};
   const std::vector<NodeId> d {2};
   const std::vector<RouteDefinition> routes {{0, std::make_shared<const Path>(*g, std::vector<std::vector<EdgeId>> {{0}}), 1},
                                    {1, std::make_shared<const Path>(*g, std::vector<std::vector<EdgeId>> {{1}}), 1}};
   const auto supplied = ForwardingProgram::from_routes(*g, s, d, routes);
-  auto pinned = make(g, {0, 1}, {2}, FlowPolicyConfig {.routing = Pinned {.program = supplied}, .admission = LOSSY});
+  auto pinned = make(g, {0, 1}, {2}, FlowPolicyConfig {Pinned {.program = supplied}, LOSSY});
   EXPECT_EQ(planned(pinned->replace(Amount {4}, std::nullopt, OutputOptions {.program = true})), (Amounts {0, 0}));
   auto tun = make(g, {0, 1}, {2}, t2(2));
   const auto laid = tun->replace(INF, std::nullopt, OutputOptions {.program = true});
   EXPECT_EQ(planned(laid), (Amounts {1, 1, 1, 1}));
-  auto replay = make(g, {0, 1}, {2}, FlowPolicyConfig {.routing = Pinned {.program = laid.program}, .admission = LOSSY});
+  auto replay = make(g, {0, 1}, {2}, FlowPolicyConfig {Pinned {.program = laid.program}, LOSSY});
   EXPECT_EQ(planned(replay->replace(Amount {4}, std::nullopt, OutputOptions {.program = true})), (Amounts {1, 1, 1, 1}));
 }
 
@@ -1015,7 +1029,7 @@ TEST(TunnelEvaluators, T2Sensitivity) {
 // the first two.
 std::shared_ptr<const Graph> sup() { return ordered(2, {{0, 1, 6, 1}, {0, 1, 6, 1}, {0, 1, 100, 2}}); }
 FlowPolicyConfig t2_on(const Graph& g, std::vector<EdgeId> support, Admission a = LOSSLESS, bool headroom = false) {
-  return {.routing = centralized(SourceAllocation::Equal, dag_of(g, support), TunnelCount {2}, headroom), .admission = a};
+  return {centralized(SourceAllocation::Equal, dag_of(g, support), TunnelCount {2}, headroom), a};
 }
 
 // T2-support, -masked, -mask-outside: unlimited design, headroom off.
@@ -1190,7 +1204,7 @@ TEST(TunnelZero, PinnedT2NoRoster) {
   auto p = make(g, {0}, {3}, t2(16, LOSSY, true));
   const auto base = p->replace(Amount {49152}, std::nullopt, OutputOptions {.program = true}).program;
   const auto mask = g->eligibility({}, std::vector<EdgeId> {0, 1});
-  auto pin = make(g, {0}, {3}, FlowPolicyConfig {.routing = Pinned {base, nullptr}, .admission = LOSSY}, &mask);
+  auto pin = make(g, {0}, {3}, FlowPolicyConfig {Pinned {base, nullptr}, LOSSY}, &mask);
   const auto r = pin->replace(Amount {49152}, std::nullopt, OutputOptions {.program = true});
   EXPECT_EQ(r.termination, Termination::NoRoute);
   EXPECT_EQ(pin->records().size(), 16U);

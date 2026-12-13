@@ -274,6 +274,7 @@ void check_batch_arguments(const Graph& graph, const EvaluationOptions& options,
                                                                        global->support->graph_uid() != graph.uid()) {
     throw std::invalid_argument("support belongs to another graph");
   }
+  check_last_resort(graph, options.config);
   check_config(options.config, options.cache != nullptr, graph.num_nodes(), graph.num_edges(), std::nullopt);
   (void)evaluator_call(options.config, options.offer, options.design_demand);
 }
@@ -359,6 +360,7 @@ SensitivityResult evaluate_edge_failures_in_call(const Graph& graph, std::span<c
   const auto* global_routing = std::get_if<CentralizedTE>(&options.config.routing);
   const bool global = global_routing != nullptr && !global_routing->support && !global_routing->tunnel_count.has_value() &&
                       global_routing->source_allocation == SourceAllocation::Optimized;
+  const bool marked = global && global_routing->last_resort && global_routing->last_resort->uid() != 0;
   const bool shortest_paths = std::holds_alternative<ShortestPaths>(options.config.routing);
   SensitivityResult out;
   std::vector<std::uint8_t> on_route;  // ShortestPaths: the baseline's reachable support
@@ -373,25 +375,34 @@ SensitivityResult evaluate_edge_failures_in_call(const Graph& graph, std::span<c
     FlowLedger fg(borrowed(graph));
     FlowPolicy policy = PolicyAccess::make(fg, sources, destinations, options.config, options.eligibility, cache, tally, roster);
     auto& pe = PolicyAccess::engine(policy);
-    if (global) pe.capture = &capture;
-    out.baseline = run(policy, evaluator_call(policy.config(), options.offer, options.design_demand), options.outputs);
+    if (global && !marked) pe.capture = &capture;
+    auto outputs = options.outputs;
+    if (marked) outputs.edge_flows = true;
+    out.baseline = run(policy, evaluator_call(policy.config(), options.offer, options.design_demand), outputs);
     pe.capture = nullptr;
     if (shortest_paths) on_route = reachable_support(graph, pe);
   }
   std::vector<EdgeId> candidates;
   std::vector<Amount> baseline_flows;
   if (global) {
-    // The baseline's positive-flow edges; no state, and no candidate, when no roster source
-    // reaches an allowed destination (nothing is placed).
-    if (capture.state.has_value()) {
+    // The selected baseline's positive-flow edges. Marked placement does not produce
+    // a scalar-cost repair capture. Re-solve each of its relevant deletions afresh.
+    const std::vector<Amount>* selected = nullptr;
+    if (marked) {
+      selected = &*out.baseline.edge_flows;
+    } else if (capture.state.has_value()) {
       if (capture.state->value() != out.baseline.call_delivered) {
         throw std::logic_error("evaluate_edge_failures: the captured state differs from the baseline");
       }
       baseline_flows = capture.state->edge_flows();
+      selected = &baseline_flows;
+    }
+    if (selected != nullptr) {
       for (EdgeId e = 0; e < graph.num_edges(); ++e) {
-        if (baseline_flows[static_cast<std::size_t>(e)] > 0) candidates.push_back(e);
+        if ((*selected)[static_cast<std::size_t>(e)] > 0) candidates.push_back(e);
       }
     }
+    if (marked && !options.outputs.edge_flows) out.baseline.edge_flows.reset();
   } else {
     // Every allowed edge: an edge of capacity 0 can carry a route (and a roster source), and a
     // deletion can raise an equal source allocation's total (its source then leaves the roster).
@@ -400,7 +411,7 @@ SensitivityResult evaluate_edge_failures_in_call(const Graph& graph, std::span<c
     }
   }
   const Amount base = out.baseline.call_delivered;
-  const bool repair = global && (!options.offer.has_value() || base < **options.offer);
+  const bool repair = global && !marked && (!options.offer.has_value() || base < **options.offer);
 #if NETGRAPH_CORE_PRIVATE_HOOKS
   const auto* probe = current_edge_failure_probe();
   const bool full_repair = probe != nullptr && probe->full_repair;
@@ -455,12 +466,15 @@ SensitivityResult evaluate_edge_failures_in_call(const Graph& graph, std::span<c
   return out;
 }
 
-std::int32_t default_workers(bool edge_failures) noexcept {
-  const char* v = edge_failures ? std::getenv("NGRAPH_CORE_SENSITIVITY_THREADS") : std::getenv("NGRAPH_CORE_BATCH_THREADS");
+std::int32_t default_workers(bool edge_failures) {
+  const char* name = edge_failures ? "NGRAPH_CORE_SENSITIVITY_THREADS" : "NGRAPH_CORE_BATCH_THREADS";
+  const char* v = std::getenv(name);
   if (v == nullptr) return 1;
   char* end = nullptr;
   const long n = std::strtol(v, &end, 10);
-  if (end == v || *end != '\0' || n < 1 || n > 4096) return 1;
+  if (end == v || *end != '\0' || n < 1 || n > 4096) {
+    throw std::invalid_argument(std::string(name) + " must be an integer in [1, 4096] (got '" + v + "')");
+  }
   return static_cast<std::int32_t>(n);
 }
 

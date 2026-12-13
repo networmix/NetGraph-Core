@@ -106,6 +106,7 @@ long sweep_list(const std::shared_ptr<const Graph>& g, const std::string& where,
         expect_same_epochs(epochs(s), initial_epochs, w + " (failed list)");
         expect_balanced(fg, w + " (failed list)");
         const auto retry = apply_actions(fg, s.actions, s.mode, result_outputs(kAll, true, true));
+        EXPECT_EQ(retry.size(), want.size()) << w;
         for (std::size_t k = 0; k < std::min(retry.size(), want.size()); ++k) expect_same(retry[k], want[k], w + " retry " + std::to_string(k));
         expect_same(ledger_state(fg), after, w + " (retry)");
         expect_same_epochs(epochs(s), want_epochs, w + " (retry)");
@@ -126,9 +127,10 @@ std::shared_ptr<const Graph> mixed_graph() {
 const std::vector<NodeId> kS {0, 1};
 const std::vector<NodeId> kD {5};
 
-FlowPolicyConfig ecmp(Admission a = Admission::Lossy) { return FlowPolicyConfig {.routing = shortest_paths(), .admission = a}; }
+FlowPolicyConfig ecmp(Admission a = Admission::Lossy) { return FlowPolicyConfig {shortest_paths(), a}; }
+
 FlowPolicyConfig pinned_config(std::shared_ptr<const ForwardingProgram> prog, std::shared_ptr<const Eligibility> black = nullptr) {
-  return FlowPolicyConfig {.routing = Pinned {std::move(prog), std::move(black)}, .admission = Admission::Lossy};
+  return FlowPolicyConfig {Pinned {std::move(prog), std::move(black)}, Admission::Lossy};
 }
 
 // An ORDERED list over every model: a ShortestPaths place, a LOSSLESS replace(+inf), a
@@ -145,9 +147,9 @@ TEST(PolicyFaults, EveryAllocationOfAnOrderedListFailsAtomically) {
     };
     auto& sp = add(ecmp());
     auto& ll = add(ecmp(Admission::Lossless), {0});
-    auto& ctl = add(FlowPolicyConfig {.routing = centralized()});
-    auto& t1 = add(FlowPolicyConfig {.routing = DistributedTE {TunnelCount {1}}, .admission = Admission::Lossy});
-    auto& t2 = add(FlowPolicyConfig {.routing = centralized(SourceAllocation::Equal, nullptr, TunnelCount {1}), .admission = Admission::Lossy});
+    auto& ctl = add(FlowPolicyConfig {centralized()});
+    auto& t1 = add(FlowPolicyConfig {DistributedTE {TunnelCount {1}}, Admission::Lossy});
+    auto& t2 = add(FlowPolicyConfig {centralized(SourceAllocation::Equal, nullptr, TunnelCount {1}), Admission::Lossy});
     auto& pin = add(pinned_config(prog));
     auto& fw = add(ecmp());
     auto& zero = add(ecmp());
@@ -183,7 +185,7 @@ TEST(PolicyFaults, EveryAllocationOfASimultaneousListFailsAtomically) {
     };
     auto& sp = add(ecmp());
     auto& pin = add(pinned_config(prog));
-    auto& t1 = add(FlowPolicyConfig {.routing = DistributedTE {TunnelCount {1}}, .admission = Admission::Lossy});
+    auto& t1 = add(FlowPolicyConfig {DistributedTE {TunnelCount {1}}, Admission::Lossy});
     (void)sp.place(3);
     (void)t1.replace(3, std::optional<Amount> {3});
     const std::vector<EdgeId> black {edge(*g, 3, 5)};

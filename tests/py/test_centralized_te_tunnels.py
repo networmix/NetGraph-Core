@@ -798,6 +798,153 @@ def test_prefer_headroom_example(on):
     assert (p.max_lossless_offer, r.call_delivered) == ((20, 12) if on else (10, 10))
 
 
+def headroom_graph(n, edges, exempt):
+    kwargs = {} if exempt is None else {"headroom_exempt_input_positions": exempt}
+    return ngc.Graph(n, *map(list, zip(*edges, strict=True)), 1.0, **kwargs)
+
+
+@pytest.mark.parametrize("ingress", [13, 24, 120])
+def test_pooled_up_to_headroom_is_independent_of_ingress_capacity(ingress):
+    edges = [
+        (0, 1, 2, 1),
+        (0, 1, 10, 1),
+        (1, 0, 2, 1),
+        (1, 0, 10, 1),
+        (2, 0, ingress, 1),
+    ]
+    g = headroom_graph(3, edges, [4])
+    r = policy(g, 2, 1, 256, headroom=True, up_to=True).replace(
+        12, outputs=ngc.OutputOptions(program=True)
+    )
+    # Counts below six cannot carry 12. At size 2, all six tunnels fit only as 1+5.
+    # The physical prices are one full slot and floor(S*j/5) for j=1..5.
+    s = 2**32
+    assert routes(r) == [[4, 0]] + [[4, 1]] * 5
+    assert plan_tuple(r.plan) == (
+        6,
+        12,
+        ((2, 12),),
+        0,
+        (2,),
+        False,
+        Fraction(2),
+        2,
+        2,
+        12,
+        12,
+        s + sum(s * j // 5 for j in range(1, 6)),
+        12,
+    )
+    assert r.call_delivered == 12
+
+
+@pytest.mark.parametrize("offer", [58, 59])
+@pytest.mark.parametrize("marked", [False, True])
+def test_pooled_headroom_does_not_charge_synthetic_ingress(offer, marked):
+    # S0 has a large dead-end link. With the ingress charges, the second slot on S1
+    # beats the first S0 slot at 59 but not 58. Without them, 2/30 < 1/10 in both cases.
+    edges = [
+        (0, 2, 10, 1),
+        (1, 2, 30, 1),
+        (0, 3, 1000, 1),
+        (2, 0, 10, 1),
+        (2, 1, 30, 1),
+        (3, 0, 1000, 1),
+        (4, 0, 1011, 1),
+        (4, 1, offer, 1),
+    ]
+    g = headroom_graph(5, edges, [6, 7] if marked else None)
+    r = policy(g, 4, 2, 2, headroom=True).replace(
+        offer, design_demand=2, outputs=ngc.OutputOptions(program=True)
+    )
+    by_input = g.input_positions().tolist()
+    paths = [[by_input[e] for e in p] for p in routes(r)]
+    s = 2**32
+    if marked or offer == 59:
+        want = [[7, 1], [7, 1]]
+        bound = 30
+        phi = s // 30 + 2 * s // 30
+        if not marked:
+            phi += s // offer + 2 * s // offer
+    else:
+        want = [[6, 0], [7, 1]]
+        bound = 20
+        phi = s // 10 + s // 30 + s // 1011 + s // offer
+    assert paths == want
+    assert r.plan.total_tunnel_cost == 4
+    assert r.plan.headroom_penalty == phi
+    assert r.plan.max_lossless_offer == r.call_delivered == bound
+
+
+@pytest.mark.parametrize("ingress", [(11, 15), (100, 100)])
+def test_pooled_headroom_tie_keeps_the_canonical_edge_order(ingress):
+    edges = [
+        (0, 2, 10, 1),
+        (1, 2, 10, 1),
+        (1, 3, 4, 1),
+        (4, 0, ingress[0], 1),
+        (4, 1, ingress[1], 1),
+    ]
+    g = headroom_graph(5, edges, [3, 4])
+    r = policy(g, 4, 2, 1, headroom=True).replace(
+        1, outputs=ngc.OutputOptions(program=True)
+    )
+    # Equal physical paths: the smaller ingress EdgeId goes to source 0.
+    assert routes(r) == [[3, 0]]
+    assert (r.plan.total_tunnel_cost, r.plan.headroom_penalty) == (2, 2**32 // 10)
+    assert (r.plan.max_lossless_offer, r.call_delivered) == (10, 1)
+
+
+@pytest.mark.parametrize(
+    "exempt, phi", [((), 2**31), ([0], 2**31), ([1], 0), ([1, 0, 1], 0)]
+)
+def test_exempt_positions_before_sorting_still_pay_route_cost(exempt, phi):
+    g = headroom_graph(2, [(0, 1, 8, 2), (0, 1, 2, 1)], exempt)
+    assert g.input_positions().tolist() == [1, 0]
+    r = policy(g, 0, 1, 1, headroom=True).replace(
+        1, outputs=ngc.OutputOptions(program=True)
+    )
+    assert routes(r) == [[0]]
+    assert (r.plan.total_tunnel_cost, r.plan.headroom_penalty) == (1, phi)
+
+
+def test_headroom_exemption_is_not_eligibility_or_capacity():
+    g = headroom_graph(3, [(0, 1, 1, 3), (1, 2, 2, 5)], [0])
+    out = ngc.OutputOptions(program=True, edge_flows=True)
+    r = policy(g, 0, 2, 1, headroom=True).replace(INF, outputs=out)
+    assert routes(r) == [[0, 1]]
+    assert r.call_delivered == r.plan.max_bandwidth_per_tunnel == 1
+    assert (r.plan.total_tunnel_cost, r.plan.headroom_penalty) == (8, 2**31)
+    assert r.edge_flows.tolist() == [1, 1]
+    r = policy(
+        g, 0, 2, 1, headroom=True, eligibility=g.eligibility(excluded_edges=[0])
+    ).replace(2, outputs=out)
+    assert routes(r) == []
+    assert r.call_delivered == r.plan.headroom_penalty == 0
+    r = policy(g, 0, 2, 1, headroom=True, ledger=ngc.FlowLedger(g, [1, 1])).replace(
+        0, outputs=out
+    )
+    assert routes(r) == [[0, 1]]
+    assert r.call_delivered == 0 and r.plan.headroom_penalty == 2**32
+
+
+@pytest.mark.parametrize("headroom", [False, True])
+def test_exempt_ingress_is_visible_to_flow_and_saturation(headroom):
+    g = headroom_graph(3, [(0, 1, 12, 1), (1, 2, 2, 1)], [0])
+    ledger = ngc.FlowLedger(g)
+    r = policy(g, 0, 2, 1, LOSSY, ledger=ledger, headroom=headroom).replace(
+        12, outputs=ngc.OutputOptions(edge_flows=True, saturated_boundary_edges=True)
+    )
+    assert r.call_delivered == 2
+    assert r.edge_flows.tolist() == [12, 2]
+    assert r.call_edge_drops == [(1, 10)]
+    assert r.plan.headroom_penalty == (2**32 if headroom else None)
+    assert r.saturated_boundary_edges == [0]
+    assert ledger.saturated_boundary_edges([1], g.eligibility(excluded_edges=[0])) == [
+        1
+    ]
+
+
 def test_count_range_and_tunnel_limit():
     # The count range (the count and the largest count of "up to"); the tunnel limit uses L for
     # "up to".
@@ -1694,11 +1841,15 @@ def _random_case(rng):
 
 def test_property():
     rng = random.Random(20261019)
+    mark_rng = random.Random(20261020)
     laid = optimal = bounds = lossy_cmp = upto = live_all = 0
     for trial in range(300):
         n, rows_ = _random_case(rng)
-        g = build(n, rows_)
-        edges = [rows_[int(i)] for i in g.input_positions()]
+        marks = [i for i in range(len(rows_)) if mark_rng.random() < 0.3]
+        g = headroom_graph(n, rows_, marks)
+        input_positions = g.input_positions().tolist()
+        edges = [rows_[i] for i in input_positions]
+        exempt = {e for e, i in enumerate(input_positions) if i in marks}
         sources = sorted(rng.sample(range(n - 1), rng.randint(1, min(2, n - 1))))
         dests = [n - 1]
         mask = eligibility = None
@@ -1721,9 +1872,18 @@ def test_property():
             outputs=ngc.OutputOptions(program=True),
         )
         want = orc.t2(
-            edges, sources, dests, N, D, up_to=up, V=free, mask=mask, headroom=hr
+            edges,
+            sources,
+            dests,
+            N,
+            D,
+            up_to=up,
+            V=free,
+            mask=mask,
+            headroom=hr,
+            exempt=exempt,
         )
-        where = (trial, rows_, sources, free, N, up, D, hr, mask)
+        where = (trial, rows_, sources, free, N, up, D, hr, mask, marks)
         pl = r.plan
         assert (
             pl.tunnels_per_head,
@@ -1756,7 +1916,7 @@ def test_property():
                 edges, ok, want.roster, want.live, dests, k, Fraction(want.U + 1), free
             ), where
             best = orc.t2_best_objectives(
-                edges, ok, want.live, dests, k, want.u, free, hr
+                edges, ok, want.live, dests, k, want.u, free, hr, exempt
             )
             assert (want.J, want.phi) == best, where
             optimal += 1

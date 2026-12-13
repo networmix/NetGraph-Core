@@ -87,7 +87,7 @@ struct ProbeScope {
 TEST(Concurrency, LedgerReadsWaitAtTheSameGate) {
 #if NETGRAPH_CORE_PRIVATE_HOOKS
   FlowLedger ledger(one_link());
-  FlowPolicy policy(ledger, std::vector<NodeId>{0}, std::vector<NodeId>{1}, {});
+  FlowPolicy policy(ledger, std::vector<NodeId>{0}, std::vector<NodeId>{1}, {ShortestPaths {}});
   (void)policy.replace(3, std::nullopt, OutputOptions {.program = true});
   const auto uid = ledger.uid();
   const auto graph = ledger.graph();
@@ -96,7 +96,6 @@ TEST(Concurrency, LedgerReadsWaitAtTheSameGate) {
   const std::vector<std::pair<const char*, std::function<void()>>> readers {
     {"ledger.uid", [&] { EXPECT_EQ(ledger.uid(), uid); }},
     {"ledger.graph", [&] { EXPECT_EQ(ledger.graph(), graph); }},
-    {"ledger.edge_capacity_units", [&] { EXPECT_EQ(ledger.edge_capacity_units().front(), 10); }},
     {"ledger.residual", [&] { EXPECT_EQ(ledger.residual(), (std::vector<Amount>{7})); }},
     {"ledger.carried", [&] { EXPECT_EQ(ledger.carried(), (std::vector<Amount>{3})); }},
     {"ledger.reserved", [&] { EXPECT_EQ(ledger.reserved(), (std::vector<Amount>{0})); }},
@@ -139,7 +138,7 @@ TEST(Concurrency, PolicyReadinessFollowsEngineInstallation) {
 #if NETGRAPH_CORE_PRIVATE_HOOKS
   FlowLedger ledger(one_link());
   auto policy = detail::PolicyAccess::shell();
-  auto prepared = detail::PolicyAccess::prepare(ledger, std::vector<NodeId>{0}, std::vector<NodeId>{1}, {}, nullptr, nullptr);
+  auto prepared = detail::PolicyAccess::prepare(ledger, std::vector<NodeId>{0}, std::vector<NodeId>{1}, {ShortestPaths {}}, nullptr, nullptr);
   Rendezvous rendezvous;
   rendezvous.pause = ConcurrentStage::PolicyEngineInstalled;
   auto construction = std::async(std::launch::async, [&] {
@@ -262,8 +261,8 @@ TEST(Concurrency, ImmutableGraphAnchorSurvivesMove) {
 
 TEST(Concurrency, SameLedgerCallsHaveASerialHistory) {
   FlowLedger ledger(one_link());
-  FlowPolicy a(ledger, std::vector<NodeId>{0}, std::vector<NodeId>{1}, {});
-  FlowPolicy b(ledger, std::vector<NodeId>{0}, std::vector<NodeId>{1}, {});
+  FlowPolicy a(ledger, std::vector<NodeId>{0}, std::vector<NodeId>{1}, {ShortestPaths {}});
+  FlowPolicy b(ledger, std::vector<NodeId>{0}, std::vector<NodeId>{1}, {ShortestPaths {}});
   std::vector<std::future<Amount>> work;
   for (int i = 0; i < 4; ++i) {
     work.push_back(std::async(std::launch::async, [&, i] {
@@ -282,7 +281,7 @@ TEST(Concurrency, SameLedgerCallsHaveASerialHistory) {
 TEST(Concurrency, IndependentLedgersDoNotShareAGate) {
   const auto graph = one_link();
   FlowLedger a(graph), b(graph);
-  FlowPolicy policy(b, std::vector<NodeId>{0}, std::vector<NodeId>{1}, {});
+  FlowPolicy policy(b, std::vector<NodeId>{0}, std::vector<NodeId>{1}, {ShortestPaths {}});
   const auto gate = LedgerAccess::lock(a);
   auto result = std::async(std::launch::async, [&] { return policy.place(3).call_delivered; });
   EXPECT_EQ(result.wait_for(5s), std::future_status::ready);
@@ -314,8 +313,8 @@ TEST(Concurrency, ScalarAndListsDoNotLeaseTheConstructionCache) {
   const auto graph = one_link();
   ShortestPathCache cache(*graph);
   FlowLedger ledger(graph);
-  FlowPolicy a(ledger, std::vector<NodeId>{0}, std::vector<NodeId>{1}, {}, nullptr, &cache);
-  FlowPolicy b(ledger, std::vector<NodeId>{0}, std::vector<NodeId>{1}, {}, nullptr, &cache);
+  FlowPolicy a(ledger, std::vector<NodeId>{0}, std::vector<NodeId>{1}, {ShortestPaths {}}, nullptr, &cache);
+  FlowPolicy b(ledger, std::vector<NodeId>{0}, std::vector<NodeId>{1}, {ShortestPaths {}}, nullptr, &cache);
   const auto before = cache.stats();
   const CacheGate::Lease lease(detail::DagCacheAccess::gate(cache), true);
   auto result = std::async(std::launch::async, [&] {
@@ -331,8 +330,8 @@ TEST(Concurrency, ScalarAndListsDoNotLeaseTheConstructionCache) {
 
 TEST(Concurrency, ArgumentChecksPrecedeEveryStateCheck) {
   FlowLedger ledger(one_link());
-  FlowPolicy a(ledger, std::vector<NodeId>{0}, std::vector<NodeId>{1}, {});
-  FlowPolicy b(ledger, std::vector<NodeId>{0}, std::vector<NodeId>{1}, {});
+  FlowPolicy a(ledger, std::vector<NodeId>{0}, std::vector<NodeId>{1}, {ShortestPaths {}});
+  FlowPolicy b(ledger, std::vector<NodeId>{0}, std::vector<NodeId>{1}, {ShortestPaths {}});
   auto text = [](auto&& body) {
     try { body(); } catch (const std::invalid_argument& error) { return std::string(error.what()); }
     return std::string("no exception");
@@ -353,8 +352,8 @@ TEST(Concurrency, ArgumentChecksPrecedeEveryStateCheck) {
 TEST(Concurrency, GateCoversExchangeAndEveryEpoch) {
 #if NETGRAPH_CORE_PRIVATE_HOOKS
   FlowLedger ledger(one_link());
-  FlowPolicy a(ledger, std::vector<NodeId>{0}, std::vector<NodeId>{1}, {});
-  FlowPolicy b(ledger, std::vector<NodeId>{0}, std::vector<NodeId>{1}, {});
+  FlowPolicy a(ledger, std::vector<NodeId>{0}, std::vector<NodeId>{1}, {ShortestPaths {}});
+  FlowPolicy b(ledger, std::vector<NodeId>{0}, std::vector<NodeId>{1}, {ShortestPaths {}});
   Rendezvous writer_stage, reader_stage;
   writer_stage.pause = ConcurrentStage::AfterLedgerExchange;
   auto writer = std::async(std::launch::async, [&] {
@@ -383,7 +382,7 @@ TEST(Concurrency, GateCoversExchangeAndEveryEpoch) {
 TEST(Concurrency, FailureBeforePublicationReleasesTheGate) {
 #if NETGRAPH_CORE_PRIVATE_HOOKS
   FlowLedger ledger(one_link());
-  FlowPolicy policy(ledger, std::vector<NodeId>{0}, std::vector<NodeId>{1}, {});
+  FlowPolicy policy(ledger, std::vector<NodeId>{0}, std::vector<NodeId>{1}, {ShortestPaths {}});
   Rendezvous failure;
   failure.fail = ConcurrentStage::BeforePublication;
   {
@@ -425,7 +424,7 @@ TEST(Concurrency, LowestWorkerFailureWins) {
   const detail::ScopedConcurrentProbe installed(&probe);
   const std::vector<std::pair<std::vector<NodeId>, std::vector<NodeId>>> pairs(3, {{0}, {1}});
   try {
-    (void)evaluate_pairs(*graph, pairs, {}, {}, 3);
+    (void)evaluate_pairs(*graph, pairs, {FlowPolicyConfig {ShortestPaths {}}}, {}, 3);
     FAIL() << "both failing workers were ignored";
   } catch (const std::runtime_error& error) {
     EXPECT_STREQ(error.what(), "task zero failed last");
@@ -450,7 +449,7 @@ TEST(Concurrency, PartialThreadLaunchJoinsAndReleasesLease) {
   (void)cache.lookup(*graph, std::vector<NodeId>{1}, Direction::Reverse, nullptr);
   cache.freeze();
   const std::vector<std::pair<std::vector<NodeId>, std::vector<NodeId>>> pairs(3, {{0}, {1}});
-  EvaluationOptions options;
+  EvaluationOptions options {FlowPolicyConfig {ShortestPaths {}}};
   options.cache = &cache;
   for (std::size_t after : {0U, 1U, 2U}) {
     failure.after = after;
@@ -476,7 +475,7 @@ TEST(Concurrency, NativeArgumentsAreCopiedBeforeWaiting) {
   for (int entry = 0; entry < 6; ++entry) {
   const auto graph = one_link();
   FlowLedger ledger(graph);
-  FlowPolicy policy(ledger, std::vector<NodeId>{0}, std::vector<NodeId>{1}, {.admission = Admission::Lossy});
+  FlowPolicy policy(ledger, std::vector<NodeId>{0}, std::vector<NodeId>{1}, {ShortestPaths {}, Admission::Lossy});
   (void)policy.replace(2);
   OutputOptions outputs;
   outputs.residual = true;
@@ -514,7 +513,7 @@ TEST(Concurrency, NativeEvaluatorInputsAreOwnedWhileQueued) {
   (void)cache.lookup(*graph, std::vector<NodeId>{1}, Direction::Reverse, nullptr);
   std::optional<CacheGate::Lease> active;
   active.emplace(detail::DagCacheAccess::gate(cache));
-  EvaluationOptions options;
+  EvaluationOptions options {FlowPolicyConfig {ShortestPaths {}}};
   options.cache = &cache;
   options.offer = std::optional<Amount>{3};
   std::vector<std::pair<std::vector<NodeId>, std::vector<NodeId>>> pairs {{{0}, {1}}};
@@ -551,7 +550,7 @@ TEST(Concurrency, FrozenTallyPublishesInsideTheLease) {
   (void)cache.lookup(*graph, std::vector<NodeId>{1}, Direction::Reverse, nullptr);
   cache.freeze();
   const auto before = cache.stats().hits;
-  EvaluationOptions options;
+  EvaluationOptions options {FlowPolicyConfig {ShortestPaths {}}};
   options.cache = &cache;
   options.offer = std::optional<Amount>{3};
   const std::vector<std::pair<std::vector<NodeId>, std::vector<NodeId>>> pairs(3, {{0}, {1}});
@@ -634,8 +633,7 @@ TEST(Concurrency, TunnelRosterChecksRunInParallelBeforeAdmission) {
   central.tunnel_count = TunnelCount{1};
   for (const Routing& routing : {Routing{DistributedTE{TunnelCount{1}}}, Routing{central}}) {
     Overlap overlap;
-    EvaluationOptions options;
-    options.config.routing = routing;
+    EvaluationOptions options {FlowPolicyConfig {routing}};
     options.offer = Amount{1};
     options.design_demand = Amount{1};
     const detail::ConcurrentProbe probe {Overlap::notify, &overlap};
@@ -672,8 +670,7 @@ TEST(Concurrency, TunnelPreflightReportsTheLowestErrorBeforeLaterChecks) {
     }
   } failures;
   const auto graph = one_link();
-  EvaluationOptions options;
-  options.config.routing = DistributedTE{TunnelCount{1}};
+  EvaluationOptions options {FlowPolicyConfig {DistributedTE{TunnelCount{1}}}};
   options.offer = Amount{1};
   options.design_demand = Amount{1};
   const std::vector<std::pair<std::vector<NodeId>, std::vector<NodeId>>> pairs {{{0}, {1}}, {{0}, {1}}, {{}, {1}}};
@@ -703,8 +700,7 @@ TEST(Concurrency, TunnelPreflightJoinsAfterPartialLaunchFailure) {
   } failure;
   const auto graph = one_link();
   const std::vector<std::pair<std::vector<NodeId>, std::vector<NodeId>>> pairs(8, {{0}, {1}});
-  EvaluationOptions options;
-  options.config.routing = DistributedTE{TunnelCount{1}};
+  EvaluationOptions options {FlowPolicyConfig {DistributedTE{TunnelCount{1}}}};
   options.offer = Amount{1};
   options.design_demand = Amount{1};
   for (std::size_t after : {0U, 1U, 2U}) {

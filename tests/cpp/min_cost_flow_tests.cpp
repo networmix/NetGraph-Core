@@ -8,12 +8,14 @@
 #include <cmath>
 #include <functional>
 #include <limits>
+#include <memory>
 #include <numeric>
 #include <random>
 #include <string>
 #include <vector>
 
 #include "netgraph/core/detail/min_cost_flow.hpp"
+#include "netgraph/core/flow_policy.hpp"
 #include "test_utils.hpp"
 
 using namespace netgraph::core;
@@ -140,16 +142,16 @@ TEST(FlowCore, SubsetMasksResetReusedScratch) {
 }
 
 TEST(FlowCore, QuantisedCapacitiesFamily) {
-  // Physical 2.5q is 3 units and 0.5q is 1 unit (the quantised network).
+  // The cheap branch has 2 units from 2.5q and the expensive edge has 1 from 1.5q.
   const double q = std::ldexp(1.0, -12);
   const Amount a = to_units(2.5 * q, q);
-  const Amount b = to_units(0.5 * q, q);
-  ASSERT_EQ(a, 3);
+  const Amount b = to_units(1.5 * q, q);
+  ASSERT_EQ(a, 2);
   ASSERT_EQ(b, 1);
   auto g = make_graph(3, {{0, 1, a, 1}, {1, 2, a, 1}, {0, 2, b, 3}}, q);
   auto r = solve(g, {0}, {2}, std::nullopt);
-  EXPECT_EQ(r.flow_value, 4);
-  EXPECT_EQ(r.marginal_cost_curve, curve({{2, 3}, {3, 1}}));
+  EXPECT_EQ(r.flow_value, 3);
+  EXPECT_EQ(r.marginal_cost_curve, curve({{2, 2}, {3, 1}}));
   ASSERT_TRUE(r.min_cut.has_value());
   EXPECT_EQ(ids_to_input(g, *r.min_cut), (std::vector<std::int32_t>{0, 2}));
   EXPECT_EQ(r.potentials, (std::vector<Cost>{0, 2, 3}));
@@ -963,4 +965,146 @@ TEST(FlowCore, CertificateRejectsEveryOtherClause) {
   // the curve then also differs from the optimum at 1.
   EXPECT_EQ(mutated(one, s, d, std::nullopt, nullptr, [](auto& r) { r.marginal_cost_curve = curve({{0, 1}, {7, 3}}); }),
             (Fails{"curve total differs from placed", "curve differs from the exhaustive optimum at 1"}));
+}
+
+TEST(LastResort, TwoLinks) {
+  const auto g = std::make_shared<const Graph>(make_graph(2, {{0, 1, 10, 1}, {0, 1, 4, 2}}));
+  const EdgeId cheap[] = {0};
+  const auto mark = std::make_shared<const Eligibility>(g->eligibility({}, cheap));
+  const NodeId src[] = {0}, dst[] = {1};
+  const OutputOptions outputs {.edge_flows = true, .min_cut = true, .program = true};
+  const std::vector<std::vector<Amount>> loads {{8, 0}, {0, 4}, {4, 4}};
+  for (int i = 0; i < 3; ++i) {
+    CentralizedTE routing {SourceAllocation::Optimized};
+    DistributedTE distributed {TunnelCount {2}};
+    if (i == 2) routing.last_resort = distributed.last_resort = mark;
+    auto counted = routing;
+    counted.tunnel_count = TunnelCount {2};
+    for (const auto& model : {Routing {routing}, Routing {distributed}, Routing {counted}}) {
+      FlowLedger ledger(g);
+      FlowPolicy policy(ledger, src, dst, {model}, i == 1 ? mark.get() : nullptr);
+      const auto r = policy.evaluate(8, std::nullopt, outputs);
+      EXPECT_EQ(r.edge_flows, loads[static_cast<std::size_t>(i)]);
+      EXPECT_EQ(r.call_delivered, i == 1 ? 4 : 8);
+      EXPECT_EQ(r.call_undelivered, i == 1 ? 4 : 0);
+      if (const auto* te = std::get_if<CentralizedTE>(&model); te != nullptr && !te->tunnel_count) {
+        EXPECT_EQ(r.total_cost, (Counter128 {0, i == 2 ? 12U : 8U}));
+        if (i == 1) EXPECT_EQ(r.min_cut, (std::vector<EdgeId> {1}));
+        else EXPECT_EQ(r.min_cut, std::nullopt);
+        if (i == 2) EXPECT_EQ(r.marginal_cost_curve, (std::vector<std::pair<Cost, Amount>> {{2, 4}, {1, 4}}));
+      }
+    }
+  }
+}
+
+TEST(LastResort, OrdinaryMarginalCanBeNegativeAfterRerouting) {
+  const auto g = std::make_shared<const Graph>(make_graph(4, {
+      {0, 1, 1, 1}, {1, 2, 1, 100}, {2, 3, 1, 1}, {0, 2, 1, 1}, {1, 3, 1, 1}}));
+  const auto ids = id_of_input(*g);
+  const EdgeId bypasses[] = {ids[3], ids[4]};
+  CentralizedTE model {SourceAllocation::Optimized};
+  model.last_resort = std::make_shared<const Eligibility>(g->eligibility({}, bypasses));
+  FlowLedger ledger(g);
+  const NodeId src[] = {0}, dst[] = {3};
+  FlowPolicy policy(ledger, src, dst, {model});
+  const OutputOptions outputs {.edge_flows = true, .min_cut = true};
+  const auto one = policy.evaluate(1, std::nullopt, outputs);
+  const auto two = policy.evaluate(2, std::nullopt, outputs);
+  ASSERT_TRUE(one.edge_flows && two.edge_flows);
+  EXPECT_EQ(to_input(*g, *one.edge_flows), (std::vector<Amount> {1, 1, 1, 0, 0}));
+  EXPECT_EQ(to_input(*g, *two.edge_flows), (std::vector<Amount> {1, 0, 1, 1, 1}));
+  EXPECT_EQ(two.call_delivered, 2);
+  EXPECT_EQ(two.total_cost, (Counter128 {0, 4}));
+  EXPECT_EQ(two.min_cut, (std::vector<EdgeId> {ids[0], ids[3]}));
+  EXPECT_EQ(two.marginal_cost_curve, (std::vector<std::pair<Cost, Amount>> {{102, 1}, {-98, 1}}));
+}
+
+TEST(LastResort, CountedLayoutsFallBackToPreserveAdmission) {
+  auto check = [](const std::vector<InEdge>& edges, NodeId sink, std::span<const std::size_t> marked,
+                   std::vector<Amount> ordinary, Amount offer, bool distributed) {
+    const auto g = std::make_shared<const Graph>(make_graph(sink + 1, edges));
+    const auto ids = id_of_input(*g);
+    std::vector<EdgeId> marks;
+    for (std::size_t i : marked) marks.push_back(ids[i]);
+    const auto mask = std::make_shared<const Eligibility>(g->eligibility({}, marks));
+    const NodeId src[] = {0}, dst[] = {sink};
+    const OutputOptions outputs {.edge_flows = true, .edge_reservations = true, .program = true};
+    auto routing = [&](std::shared_ptr<const Eligibility> last_resort) -> Routing {
+      if (distributed) return DistributedTE {.tunnel_count = TunnelCount {2}, .last_resort = std::move(last_resort)};
+      CentralizedTE te {SourceAllocation::Optimized};
+      te.tunnel_count = TunnelCount {2};
+      te.last_resort = std::move(last_resort);
+      return te;
+    };
+    FlowLedger ledger(g);
+    FlowPolicy plain(ledger, src, dst, {routing(nullptr)});
+    FlowPolicy lossy(ledger, src, dst, {routing(mask), Admission::Lossy});
+    FlowPolicy lossless(ledger, src, dst, {routing(mask)});
+    auto before = plain.evaluate(offer, std::nullopt, outputs);
+    auto applied_lossy = lossy.evaluate(offer, std::nullopt, outputs);
+    auto applied = lossless.replace(offer, std::nullopt, outputs);
+    ASSERT_TRUE(before.edge_flows && applied_lossy.edge_flows && applied.edge_flows);
+    EXPECT_EQ(before.call_delivered, offer);
+    EXPECT_EQ(applied_lossy.call_delivered, offer);
+    EXPECT_EQ(to_input(*g, *applied_lossy.edge_flows), ordinary);
+    EXPECT_EQ(applied_lossy.edge_reservations, before.edge_reservations);
+    EXPECT_EQ(applied.call_delivered, offer);
+    EXPECT_EQ(to_input(*g, *applied.edge_flows), ordinary);
+    EXPECT_EQ(applied.edge_flows, before.edge_flows);
+    EXPECT_EQ(applied.edge_reservations, before.edge_reservations);
+  };
+  const std::size_t t1_marks[] = {3, 4};
+  check({{0, 1, 1, 1}, {1, 2, 1, 1}, {2, 3, 1, 1}, {0, 2, 1, 1}, {1, 3, 1, 1}}, 3, t1_marks,
+        {1, 0, 1, 1, 1}, 2, true);
+  const std::size_t t2_marks[] = {1};
+  check({{0, 1, 5, 1}, {1, 2, 5, 1}, {1, 2, 4, 2}}, 2, t2_marks, {5, 5, 0}, 5, false);
+}
+
+
+TEST(LastResort, UpToRanksBestCountsByMarkedUnits) {
+  const auto g = std::make_shared<const Graph>(make_graph(2, {{0, 1, 10, 1}, {0, 1, 4, 2}}));
+  const EdgeId cheap[] = {0};
+  CentralizedTE te {SourceAllocation::Optimized};
+  te.tunnel_count = TunnelCount {2, true};
+  te.last_resort = std::make_shared<const Eligibility>(g->eligibility({}, cheap));
+  FlowLedger ledger(g);
+  const NodeId src[] = {0}, dst[] = {1};
+  const OutputOptions outputs {.edge_flows = true};
+  FlowPolicy policy(ledger, src, dst, {te});
+  const auto r = policy.evaluate(8, std::nullopt, outputs);
+  ASSERT_TRUE(r.plan);
+  EXPECT_EQ(r.call_delivered, 8);
+  EXPECT_EQ(r.edge_flows, (std::vector<Amount> {4, 4}));
+  EXPECT_EQ(r.plan->tunnels_per_head, 2);
+  const auto fallback = policy.evaluate(10, std::optional<std::optional<Amount>> {std::in_place, 8}, outputs);
+  ASSERT_TRUE(fallback.plan);
+  EXPECT_EQ(fallback.call_delivered, 10);
+  EXPECT_EQ(fallback.edge_flows, (std::vector<Amount> {10, 0}));
+  EXPECT_EQ(fallback.plan->tunnels_per_head, 1);
+}
+
+
+TEST(LastResort, UpToFallbackUsesOrdinaryPolicyCount) {
+  const auto g = std::make_shared<const Graph>(make_graph(2, {{0, 1, 2, 1}, {0, 1, 10, 2}}));
+  const EdgeId dear[] = {1};
+  CentralizedTE te {SourceAllocation::Optimized};
+  te.tunnel_count = TunnelCount {2, true};
+  te.last_resort = std::make_shared<const Eligibility>(g->eligibility({}, dear));
+  FlowLedger ledger(g);
+  const NodeId src[] = {0}, dst[] = {1};
+  const OutputOptions outputs {.edge_flows = true};
+  const std::optional<std::optional<Amount>> design {std::in_place, 3};
+  for (const auto admission : {Admission::Lossless, Admission::Lossy}) {
+    FlowPolicy policy(ledger, src, dst, {te, admission});
+    const auto marked = policy.evaluate(0, design, outputs);
+    ASSERT_TRUE(marked.plan);
+    EXPECT_EQ(marked.plan->tunnels_per_head, 2);
+    EXPECT_EQ(marked.plan->max_lossless_offer, 4);
+    const auto r = policy.evaluate(10, design, outputs);
+    ASSERT_TRUE(r.plan);
+    EXPECT_EQ(r.call_delivered, 10);
+    EXPECT_EQ(r.edge_flows, (std::vector<Amount> {0, 10}));
+    EXPECT_EQ(r.plan->tunnels_per_head, 1);
+    EXPECT_EQ(r.plan->planned_bandwidth_per_tunnel, 3);
+  }
 }

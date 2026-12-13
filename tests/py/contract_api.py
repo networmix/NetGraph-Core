@@ -8,6 +8,48 @@ CONTRACT_API = {
     "AbsoluteCost": {"__init__": [[("cost", "pos", None)]], "cost": "attribute"},
     "Admission": {"LOSSLESS": "attribute", "LOSSY": "attribute"},
     "BatchMode": {"ORDERED": "attribute", "SIMULTANEOUS": "attribute"},
+    "Claim": {
+        "__init__": [
+            [
+                ("sources", "pos", None),
+                ("destinations", "pos", None),
+                ("offer", "pos", None),
+                ("routing", "pos", None),
+                ("eligibility", "kw", "None"),
+                ("lsp_sets", "kw", "None"),
+                ("synthetic_ingress", "kw", "()"),
+            ]
+        ],
+    },
+    "LspSet": {
+        "__init__": [
+            [
+                ("sources", "pos", None),
+                ("destinations", "pos", None),
+                ("routing", "pos", None),
+                ("eligibility", "kw", "None"),
+            ]
+        ],
+    },
+    "PriorityPlacement": {
+        "__init__": [[("_no_public_constructor", "pos", None)]],
+        "rows": "attribute",
+        "lsp_plans": "attribute",
+        "service": "attribute",
+        "reservable": "attribute",
+    },
+    "place_priority": {
+        "__call__": [
+            [
+                ("graph", "pos", None),
+                ("claims", "pos", None),
+                ("lsp_sets", "kw", "None"),
+                ("service", "kw", "None"),
+                ("reservable", "kw", "None"),
+                ("outputs", "kw", "None"),
+            ]
+        ],
+    },
     "CentralizedTE": {
         "__init__": [
             [
@@ -16,8 +58,10 @@ CONTRACT_API = {
                 ("support", "kw", "None"),
                 ("tunnel_count", "kw", "None"),
                 ("prefer_headroom", "kw", "False"),
+                ("last_resort", "kw", "None"),
             ]
         ],
+        "last_resort": "attribute",
         "prefer_headroom": "attribute",
         "source_allocation": "attribute",
         "source_weights": "attribute",
@@ -34,9 +78,11 @@ CONTRACT_API = {
                 ("min_unreserved_bandwidth", "kw", "0"),
                 ("tie_break", "kw", "RouteTieBreak.FEWER_HOPS"),
                 ("parallel_edges", "kw", "True"),
+                ("last_resort", "kw", "None"),
             ]
         ],
         "cost_ceiling": "attribute",
+        "last_resort": "attribute",
         "min_unreserved_bandwidth": "attribute",
         "parallel_edges": "attribute",
         "tie_break": "attribute",
@@ -44,7 +90,6 @@ CONTRACT_API = {
     },
     "Eligibility": {
         "edge_allowed": "declared",
-        "graph_uid": "declared",
         "intersect": "declared",
         "node_allowed": "declared",
         "uid": "declared",
@@ -76,8 +121,6 @@ CONTRACT_API = {
             ]
         ],
         "carried": [[]],
-        "copy": "declared",
-        "edge_capacity_units": [[]],
         "graph": "declared",
         "record": "declared",
         "records": "declared",
@@ -92,9 +135,9 @@ CONTRACT_API = {
         "saturated_boundary_edges": [
             [("sources", "pos", None), ("eligibility", "pos", "None")]
         ],
-        "uid": "declared",
         "unreserved": [[]],
     },
+    "ForwardingConvergenceError": {},
     "FlowPolicy": {
         "__init__": [
             [
@@ -210,6 +253,7 @@ CONTRACT_API = {
                 ("edge_capacity_units", "pos", None),
                 ("edge_costs", "pos", None),
                 ("resolution", "pos", None),
+                ("headroom_exempt_input_positions", "kw", "()"),
             ]
         ],
         "edge_capacity_units": [[]],
@@ -269,7 +313,6 @@ CONTRACT_API = {
     "Path": {
         "cost": "declared",
         "destination": [[]],
-        "graph_uid": "declared",
         "hops": "declared",
         "source": [[]],
         "to_dag": [[]],

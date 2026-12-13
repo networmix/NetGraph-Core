@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import gc
 import weakref
+from fractions import Fraction
 
 import _netgraph_core as ext
 import numpy as np
@@ -84,12 +85,12 @@ def test_configurations_are_structural_and_explicit():
     # T1: the tunnel count (a TunnelCount), the ceiling and the search minimum, every field as built.
     ca = ngc.DistributedTE(
         ngc.TunnelCount(2),
-        cost_ceiling=ngc.CostStretch(1.5),
+        cost_ceiling=ngc.CostStretch(Fraction(3, 2)),
         min_unreserved_bandwidth=3,
     )
     assert (ca.tunnel_count, ca.cost_ceiling, ca.min_unreserved_bandwidth) == (
         ngc.TunnelCount(2),
-        ngc.CostStretch(1.5),
+        ngc.CostStretch(Fraction(3, 2)),
         3,
     )
     assert (ca.tunnel_count.per_head, ca.tunnel_count.up_to) == (2, False)
@@ -280,7 +281,10 @@ def test_validation_messages_before_binding():
         ngc.FlowPolicyConfig(routing=ngc.DistributedTE(ngc.TunnelCount(2, up_to=True))),
         "DistributedTE requires an exact tunnel count",
     )
-    rejects(t1_config(1, cost_ceiling=ngc.CostStretch(0.5)), stretch.format("1/2"))
+    rejects(
+        t1_config(1, cost_ceiling=ngc.CostStretch(Fraction(1, 2))),
+        stretch.format("1/2"),
+    )
     for bad in (-1, 2**62):
         rejects(
             t1_config(1, min_unreserved_bandwidth=bad),
@@ -402,7 +406,8 @@ INEFFECTIVE = "ShortestPaths tie_break requires multipath=False or parallel_edge
         ),
         (
             lambda: ngc.DistributedTE(
-                ngc.TunnelCount(1, up_to=True), cost_ceiling=ngc.CostStretch(0.5)
+                ngc.TunnelCount(1, up_to=True),
+                cost_ceiling=ngc.CostStretch(Fraction(1, 2)),
             ),
             A.LOSSY,
             "DistributedTE requires an exact tunnel count",
@@ -667,11 +672,14 @@ def test_pinned_records():
     ):
         pol.record(theirs)
     assert fg.record(theirs).delivered == 0
-    elsewhere = ngc.FlowLedger(g).uid()
+    foreign = ngc.FlowLedger(g)
+    foreign_policy = ngc.FlowPolicy(foreign, 0, 3, pinned_over(g, r1))
+    foreign_policy.place(1)
+    elsewhere = foreign.records()[0].flow_id[0]
     with pytest.raises(
         ValueError,
         match=exact(
-            f"FlowId ({elsewhere}, 0) belongs to another ledger (uid {fg.uid()})"
+            f"FlowId ({elsewhere}, 0) belongs to another ledger (uid {rec.flow_id[0]})"
         ),
     ):
         pol.record((elsewhere, 0))

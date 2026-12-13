@@ -40,6 +40,22 @@ from private_hooks import needs_hooks
 import netgraph_core as ngc
 
 
+def replay_values(amount):
+    """One head loses its whole injection and the other head delivers its own."""
+    g = build(3, [(0, 2, amount, 1), (1, 2, amount, 1)])
+    program = ngc.ForwardingProgram.from_routes(
+        g,
+        [0, 1],
+        [2],
+        [ngc.RouteDefinition(head, ngc.Path(g, [[head]])) for head in (0, 1)],
+    )
+    row = ngc.ForwardingReplay(program, [(0, amount), (1, amount)])
+    (delivery,) = ngc.replay_forwarding(
+        g, [row], down=g.eligibility(excluded_edges=[0]), switchover=[0]
+    )
+    return {"ForwardingReplay": row, "ForwardingDelivery": delivery}
+
+
 def values():
     """One value of every public class with readable fields, by name."""
     inf = float("inf")
@@ -52,7 +68,9 @@ def values():
         weight_basis=ngc.WeightBasis.EXPLICIT,
         edge_weights=[1, 2, 1, 1],
     )
-    dte = ngc.DistributedTE(ngc.TunnelCount(2), cost_ceiling=ngc.CostStretch(1.5))
+    dte = ngc.DistributedTE(
+        ngc.TunnelCount(2), cost_ceiling=ngc.CostStretch(Fraction(3, 2))
+    )
     t2 = ngc.CentralizedTE(
         source_allocation=ngc.SourceAllocation.EQUAL,
         support=dag_of(g, [0, 1, 2, 3]),
@@ -122,7 +140,7 @@ def values():
         "Pinned": ngc.Pinned(t1_result.program, black_holes=mask),
         "TunnelCount": ngc.TunnelCount(2, up_to=True),
         "AbsoluteCost": ngc.AbsoluteCost(3),
-        "CostStretch": ngc.CostStretch(1.2),
+        "CostStretch": ngc.CostStretch(Fraction(6, 5)),
         "FlowPolicyConfig": cfg,
         "OutputOptions": ngc.OutputOptions(min_cut=True),
         "EvaluationOptions": ngc.EvaluationOptions(cfg, eligibility=mask, offer=5),
@@ -153,6 +171,7 @@ def values():
         "SensitivityEntry": failures.entries[0],
         "ShortestPathCache": cache,
         "ShortestPathCache.Stats": cache.stats(),
+        **replay_values(8),
     }
 
 
@@ -282,6 +301,7 @@ def wide_values():
     out["Place"] = ngc.Place(sp, cap)
     out["Replace"] = ngc.Replace(sp, cap, design_demand=cap)
     out["Forward"] = ngc.Forward(sp, cap)
+    out["ForwardingDelivery"] = replay_values(cap)["ForwardingDelivery"]
     return out
 
 

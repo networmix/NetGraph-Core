@@ -60,7 +60,8 @@ void check_unit_values(const py::handle& edge_capacity_units) {
 
 std::shared_ptr<Graph> make_graph(const py::object& num_nodes, const py::object& source,
                                   const py::object& destination, const py::object& edge_capacity_units,
-                                  const py::object& cost, StrictFloat resolution) {
+                                  const py::object& cost, StrictFloat resolution,
+                                  const py::object& headroom_exempt_input_positions) {
   // The constructor's validation order: the resolution, the unit values, the shapes, zero or
   // negative costs, the remaining bounds (ids in range, then the sums); every value is read
   // without narrowing, and the messages are the C++ constructor's, which re-checks the same order.
@@ -109,11 +110,21 @@ std::shared_ptr<Graph> make_graph(const py::object& num_nodes, const py::object&
     }
     cost_sum += static_cast<std::uint64_t>(w.value[i]);
   }
+  const auto exempt = wide_integers(headroom_exempt_input_positions, "headroom_exempt_input_positions");
+  for (std::size_t i = 0; i < exempt.size(); ++i) {
+    if (!exempt.in(i, 0, static_cast<std::int64_t>(m) - 1)) {
+      throw py::value_error("headroom-exempt input position " + exempt.text(i) +
+                            " out of edge input range [0, " + std::to_string(m) + ")");
+    }
+  }
+  const auto exempt_v = exempt.narrow<std::int32_t>();
   auto cap_v = cap.narrow<Amount>();
   auto cost_v = w.narrow<Cost>();
   auto src_v = s.narrow<NodeId>();
   auto dst_v = d.narrow<NodeId>();
-  return native_call([&] { return std::make_shared<Graph>(static_cast<std::int32_t>(n), src_v, dst_v, cap_v, cost_v, resolution); });
+  return native_call([&] {
+    return std::make_shared<Graph>(static_cast<std::int32_t>(n), src_v, dst_v, cap_v, cost_v, resolution, exempt_v);
+  });
 }
 
 } // namespace
@@ -128,11 +139,15 @@ void register_graph(py::module_& m) {
       "Costs are positive integers; capacities are int64 units of the explicit resolution q (a power of\n"
       "two in [2^-32, 2^32]); physical capacities enter through to_units.")
       .def(py::init(&make_graph), py::arg("num_nodes"), py::arg("edge_sources"), py::arg("edge_destinations"),
-           py::arg("edge_capacity_units"), py::arg("edge_costs"), py::arg("resolution"),
+           py::arg("edge_capacity_units"), py::arg("edge_costs"), py::arg("resolution"), py::kw_only(),
+           py::arg("headroom_exempt_input_positions") = py::tuple(),
            "Validates, in order, and reports the first defect: the resolution (a power of two in\n"
            "[2^-32, 2^32]; a bool is a TypeError), the unit values (every capacity in [0, 2^62)), the array\n"
            "shapes, zero or negative costs, the remaining bounds (endpoints in range, then the capacity\n"
-           "and cost sums below 2^62); a value of a wrong type (a bool or a float for an integer, a\n"
+           "and cost sums below 2^62), then headroom_exempt_input_positions (zero-based positions in\n"
+           "the input arrays, not EdgeIds; duplicates allowed). The marked edges have zero T2 headroom\n"
+           "price but keep their cost, capacity and eligibility. Empty means every edge contributes.\n"
+           "A value of a wrong type (a bool or a float for an integer, a\n"
            "non-sequence, an array of another rank or dtype) raises TypeError, a value outside its domain\n"
            "ValueError. Integers are read without narrowing, so the error does not depend on how the\n"
            "input is represented.")

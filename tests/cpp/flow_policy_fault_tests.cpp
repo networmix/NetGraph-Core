@@ -168,20 +168,20 @@ std::vector<Mode> modes(const Graph& g) {
                  S, D});
   out.push_back({"global", global_config(), S, D});
   // The equal source allocation of the controllers: the bisection's probe solves and the final solve.
-  out.push_back({"global equal", {.routing = centralized(SourceAllocation::Equal)}, S, D});
+  out.push_back({"global equal", {centralized(SourceAllocation::Equal)}, S, D});
   for (bool support : {false, true}) {
     CentralizedTE model(SourceAllocation::Weighted);
     model.source_weights = std::make_shared<const std::vector<Amount>>(std::vector<Amount>{2,1,0,0,0,0,0});
     if (support) model.support = all_edges(g);
-    out.push_back({support ? "weighted controller support" : "weighted controller", {.routing=model}, S, D});
+    out.push_back({support ? "weighted controller support" : "weighted controller", {model}, S, D});
     model.source_weights = std::make_shared<const std::vector<Amount>>(static_cast<std::size_t>(g.num_nodes()),0);
-    out.push_back({support ? "zero weighted controller support" : "zero weighted controller", {.routing=model}, S, D});
+    out.push_back({support ? "zero weighted controller support" : "zero weighted controller", {model}, S, D});
   }
   {
     CentralizedTE model(SourceAllocation::Weighted);
     model.source_weights = std::make_shared<const std::vector<Amount>>(static_cast<std::size_t>(g.num_nodes()),kDomainLimit-1);
     const auto program = evaluate_demand(g,S,D, result_outputs(EvaluationOptions{FlowPolicyConfig{model}}, true, false)).program;
-    out.push_back({"wide weighted captured replay", {.routing=Pinned{program},.admission=Admission::Lossy},S,D,Amount{6}});
+    out.push_back({"wide weighted captured replay", {Pinned{program},Admission::Lossy},S,D,Amount{6}});
   }
   out.push_back({"shortest_paths maxflow equal",
                  shortest(RouteAllocation::Optimized, Admission::Lossless,
@@ -201,10 +201,10 @@ std::vector<Mode> modes(const Graph& g) {
   RouteOptions weighted;
   weighted.allocation = RouteAllocation::Weighted;
   out.push_back({"pinned eb split routes",
-                 {.routing = Pinned {ForwardingProgram::from_routes(g, s0, d5, split), nullptr}}, {0}, {5}});
+                 {Pinned {ForwardingProgram::from_routes(g, s0, d5, split), nullptr}}, {0}, {5}});
   out.push_back({"pinned lossy",
-                 {.routing = Pinned {ForwardingProgram::from_routes(g, s0, d5, split, weighted), nullptr},
-                  .admission = Admission::Lossy},
+                 {Pinned {ForwardingProgram::from_routes(g, s0, d5, split, weighted), nullptr},
+                  Admission::Lossy},
                  {0}, {5}, std::optional<Amount> {6}});
   auto walk = [&](std::vector<std::size_t> inputs) {
     std::vector<std::vector<EdgeId>> hops;
@@ -214,18 +214,18 @@ std::vector<Mode> modes(const Graph& g) {
   const std::vector<RouteDefinition> crossing = {RouteDefinition {0, walk({0, 10, 7}), 2}, RouteDefinition {0, walk({1, 8}), 1},
                                        RouteDefinition {1, walk({3, 7}), 1}, RouteDefinition {1, walk({2, 8}), 1}};
   out.push_back({"pinned tunnels lossy",
-                 {.routing = Pinned {ForwardingProgram::from_routes(g, S, std::vector<NodeId> {6}, crossing), nullptr},
-                  .admission = Admission::Lossy},
+                 {Pinned {ForwardingProgram::from_routes(g, S, std::vector<NodeId> {6}, crossing), nullptr},
+                  Admission::Lossy},
                  S, {6}, std::optional<Amount> {6}});
-  out.push_back({"global support", {.routing = centralized(SourceAllocation::Optimized, dag_of(g, {inv[0], inv[1], inv[4], inv[6], inv[2]}))}, S, D});
+  out.push_back({"global support", {centralized(SourceAllocation::Optimized, dag_of(g, {inv[0], inv[1], inv[4], inv[6], inv[2]}))}, S, D});
   // Pinned over from_dag of the whole graph (a DAG): both sources pooled in one context, Lossless
   // Equal and Lossy Weighted (the zero-capacity members pruned).
   std::vector<EdgeId> every(static_cast<std::size_t>(g.num_edges()));
   for (EdgeId e = 0; e < g.num_edges(); ++e) every[static_cast<std::size_t>(e)] = e;
   const auto whole = dag_of(g, every);
-  out.push_back({"pinned from_dag eb", {.routing = Pinned {ForwardingProgram::from_dag(g, S, D, whole), nullptr}}, S, D});
+  out.push_back({"pinned from_dag eb", {Pinned {ForwardingProgram::from_dag(g, S, D, whole), nullptr}}, S, D});
   out.push_back({"pinned from_dag weighted lossy",
-                 {.routing = Pinned {ForwardingProgram::from_dag(g, S, D, whole, weighted), nullptr}, .admission = Admission::Lossy},
+                 {Pinned {ForwardingProgram::from_dag(g, S, D, whole, weighted), nullptr}, Admission::Lossy},
                  S, D, std::optional<Amount> {6}});
   // ShortestPaths creation in one pass: its Collapse branch (multipath, parallel_edges false,
   // HIGHER_AVAILABLE_CAPACITY on the creation view) and its Weighted weights (capacity basis).
@@ -255,10 +255,10 @@ std::vector<Mode> t1_modes() {
   const std::vector<NodeId> S = {0, 1};
   const std::vector<NodeId> D = {5, 6};
   std::vector<Mode> out;
-  out.push_back({"t1 lossless", {.routing = DistributedTE {TunnelCount {2}}}, S, D, std::nullopt, Amount {8}});
+  out.push_back({"t1 lossless", {DistributedTE {TunnelCount {2}}}, S, D, std::nullopt, Amount {8}});
   out.push_back({"t1 lossy",
-                 {.routing = DistributedTE {TunnelCount {3}, CostStretch(2), 1, RouteTieBreak::HigherAvailableCapacity, false},
-                  .admission = Admission::Lossy},
+                 {DistributedTE {TunnelCount {3}, CostStretch(2), 1, RouteTieBreak::HigherAvailableCapacity, false},
+                  Admission::Lossy},
                  S, D, Amount {6}, Amount {9}});
   return out;
 }
@@ -270,9 +270,9 @@ std::vector<Mode> t2_modes() {
   const std::vector<NodeId> S = {0, 1};
   const std::vector<NodeId> D = {5, 6};
   std::vector<Mode> out;
-  out.push_back({"t2 exact headroom", {.routing = centralized(SourceAllocation::Equal, {}, TunnelCount {2}, true)}, S, D,
+  out.push_back({"t2 exact headroom", {centralized(SourceAllocation::Equal, {}, TunnelCount {2}, true)}, S, D,
                  std::nullopt, Amount {8}});
-  out.push_back({"t2 up to lossy", {.routing = centralized(SourceAllocation::Equal, {}, TunnelCount {2, true}), .admission = Admission::Lossy},
+  out.push_back({"t2 up to lossy", {centralized(SourceAllocation::Equal, {}, TunnelCount {2, true}), Admission::Lossy},
                  S, D, Amount {6}, Amount {9}});
   return out;
 }
@@ -309,7 +309,7 @@ Eligibility without_cross(const Graph& g) { return without_input_edge(g, 10); }
 std::unique_ptr<FlowPolicy> third_party(FlowLedger& fg, const Graph& g) {
   const auto inv = id_of_input(g);
   auto t = std::make_unique<FlowPolicy>(fg, std::vector<NodeId> {0}, std::vector<NodeId> {5},
-                                        FlowPolicyConfig {.routing = centralized(SourceAllocation::Optimized, dag_of(g, {inv[0], inv[4]}))});
+                                        FlowPolicyConfig {centralized(SourceAllocation::Optimized, dag_of(g, {inv[0], inv[4]}))});
   (void)t->place(1, OutputOptions {.program = true});
   return t;
 }
@@ -545,7 +545,7 @@ TEST(PolicyFaults, FromDagConstructionFailsCleanly) {
     const auto reference = ForwardingProgram::from_dag(*g, S, D, whole, options);
     const auto bound = [&](const std::shared_ptr<const ForwardingProgram>& prog) {
       FlowLedger fg(g);
-      FlowPolicy p(fg, S, D, {.routing = Pinned {prog, nullptr}});
+      FlowPolicy p(fg, S, D, {Pinned {prog, nullptr}});
       return p.place(std::nullopt).call_delivered;
     };
     const Amount want = bound(reference);
@@ -637,7 +637,7 @@ TEST(PolicyFaults, CyclicLossyForwardingFailsAtomically) {
     return ForwardingProgram::from_routes(g, s, d, routes);
   };
   auto config = [](std::shared_ptr<const ForwardingProgram> prog) {
-    return FlowPolicyConfig {.routing = Pinned {std::move(prog), nullptr}, .admission = Admission::Lossy};
+    return FlowPolicyConfig {Pinned {std::move(prog), nullptr}, Admission::Lossy};
   };
   const std::vector<NodeId> S = {4};
   const std::vector<NodeId> D = {5};
@@ -1321,7 +1321,7 @@ TEST(PolicyFaults, ControllerScratchGrowthFailureLeavesNothingHalfGrown) {
   expect_scratch_growth_failure_leaves_nothing_half_grown("global", [](const Graph&) { return global_config(); });
   if (::testing::Test::HasFailure()) return;
   expect_scratch_growth_failure_leaves_nothing_half_grown("global support", [](const Graph& g) {
-    return FlowPolicyConfig {.routing = centralized(SourceAllocation::Optimized, all_edges(g))};
+    return FlowPolicyConfig {centralized(SourceAllocation::Optimized, all_edges(g))};
   });
   for (bool support : {false,true}) {
     expect_scratch_growth_failure_leaves_nothing_half_grown("weighted controller", [support](const Graph& g) {
@@ -1759,7 +1759,7 @@ TEST(PolicyFaults, T1CallsFailAtomically) {
       const auto setup = [&](FlowLedger& fg) {
         auto third = std::shared_ptr<FlowPolicy>(third_party(fg, *g));
         auto holder = std::make_shared<FlowPolicy>(fg, std::vector<NodeId> {1}, std::vector<NodeId> {6},
-                                                   FlowPolicyConfig {.routing = DistributedTE {TunnelCount {1}}});
+                                                   FlowPolicyConfig {DistributedTE {TunnelCount {1}}});
         (void)holder->replace(0, 2);
         auto p = std::make_shared<FlowPolicy>(fg, m.sources, m.destinations, m.cfg);
         if (!op.fresh) (void)p->replace(3, design);
@@ -1897,7 +1897,7 @@ void expect_t1_hold_scratch_growth(const std::string& name, bool from_small, boo
   const auto small = chain_graph(3, 5);
   const auto large = chain_graph(3000, 5);
   const NodeId last = large->num_nodes() - 1;
-  const FlowPolicyConfig cfg {.routing = DistributedTE {TunnelCount {2}}};
+  const FlowPolicyConfig cfg {DistributedTE {TunnelCount {2}}};
   const auto make = [&](FlowLedger& fg) {
     auto p = std::make_unique<FlowPolicy>(fg, std::vector<NodeId> {0}, std::vector<NodeId> {last}, cfg);
     if (prior) std::thread([&] { (void)p->replace(2, 2, OutputOptions {.program = true, .by_source = true}); }).join();
@@ -2004,7 +2004,7 @@ TEST(PolicyFaults, T2CallsFailAtomically) {
       const auto setup = [&](FlowLedger& fg) {
         auto third = std::shared_ptr<FlowPolicy>(third_party(fg, *g));
         auto holder = std::make_shared<FlowPolicy>(fg, std::vector<NodeId> {1}, std::vector<NodeId> {6},
-                                                   FlowPolicyConfig {.routing = DistributedTE {TunnelCount {1}}});
+                                                   FlowPolicyConfig {DistributedTE {TunnelCount {1}}});
         (void)holder->replace(0, 2);
         auto p = std::make_shared<FlowPolicy>(fg, m.sources, m.destinations, m.cfg);
         (void)p->replace(3, design);
@@ -2152,7 +2152,7 @@ TEST(PolicyFaults, ParallelRosterPreparationFailsCleanly) {
   const std::vector<std::pair<std::vector<NodeId>, std::vector<NodeId>>> pairs(3, {{0,1,2}, {3}});
   const auto support = dag_of(g, std::vector<EdgeId>{0,1,2});
   for (int model = 0; model < 3; ++model) {
-    EvaluationOptions options;
+    EvaluationOptions options {FlowPolicyConfig {ShortestPaths {}}};
     if (model == 0) options.config.routing = DistributedTE{TunnelCount{1}};
     else {
       CentralizedTE central(SourceAllocation::Equal);
@@ -2265,7 +2265,7 @@ TEST(PolicyFaults, StaticPreparationBatchRollbackIncludesEveryPrivateOwner) {
 TEST(PolicyFaults, LazyRecordReadsFailWithoutChangingOrCachingEntryState) {
   const auto g = shared(make_graph(5, {{0, 2, 9, 1}, {1, 2, 8, 1}, {2, 3, 3, 1}, {2, 4, 5, 1}}));
   FlowLedger ledger(g);
-  FlowPolicy policy(ledger, v({0, 1}), v({3, 4}), {.routing = ShortestPaths {}, .admission = Admission::Lossy});
+  FlowPolicy policy(ledger, v({0, 1}), v({3, 4}), {ShortestPaths {}, Admission::Lossy});
   (void)policy.place(5, OutputOptions {.program = true, .by_source = true}); (void)policy.place(7, OutputOptions {.program = true, .by_source = true});
   const auto id = policy.records().front().flow_id;
   const auto before = ledger_state(ledger);
@@ -2304,7 +2304,7 @@ TEST(PolicyFaults, ColdMaskedLazyReadsRetryOnTheFailingThread) {
   const auto program = ForwardingProgram::from_dag(*g, v({0, 1}), v({3, 4}), all_edges(*g), options);
   const auto mask = g->eligibility({}, v({2}));
   FlowLedger ledger(g);
-  FlowPolicy policy(ledger, v({0, 1}), v({3, 4}), {.routing = Pinned {program, nullptr}, .admission = Admission::Lossy}, &mask);
+  FlowPolicy policy(ledger, v({0, 1}), v({3, 4}), {Pinned {program, nullptr}, Admission::Lossy}, &mask);
   (void)policy.place(5, OutputOptions {.program = true, .by_source = true}); (void)policy.place(7, OutputOptions {.program = true, .by_source = true});
   const auto expected = ledger.records();
   const auto before = ledger_state(ledger);

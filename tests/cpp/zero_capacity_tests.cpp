@@ -102,7 +102,7 @@ Placed place_once(const std::shared_ptr<const Graph>& g, std::vector<NodeId> s, 
 
 // T1 with N tunnels per head: one replace(offer, design) on a fresh ledger of g.
 FlowPolicyConfig t1(std::int64_t n, Admission a = Admission::Lossless, std::optional<CostCeiling> ceiling = std::nullopt) {
-  return FlowPolicyConfig {.routing = DistributedTE {TunnelCount {n}, ceiling}, .admission = a};
+  return FlowPolicyConfig {DistributedTE {TunnelCount {n}, ceiling}, a};
 }
 Placed replace_once(const std::shared_ptr<const Graph>& g, std::vector<NodeId> s, std::vector<NodeId> d,
                     const FlowPolicyConfig& c, Amount offer, Amount design) {
@@ -416,7 +416,7 @@ TEST(ZeroCapacity, PinnedRoutesKeepTheirZeroLinks) {
   const auto p1 = ordered(2, {{0, 1, 4, 1}, {0, 1, 0, 1}});
   const auto two = [&](const std::shared_ptr<const Graph>& g, std::optional<RouteAllocation> k,
                        Admission a = Admission::Lossless) {
-    return FlowPolicyConfig {.routing = pinned_dags(*g, 0, 1, {dag_of(*g, {0}), dag_of(*g, {1})}, k), .admission = a};
+    return FlowPolicyConfig {pinned_dags(*g, 0, 1, {dag_of(*g, {0}), dag_of(*g, {1})}, k), a};
   };
   const auto first = place_once(p0, {0}, {1}, two(p0, std::nullopt), std::nullopt);
   EXPECT_EQ(first.r.call_delivered, 0);
@@ -429,10 +429,10 @@ TEST(ZeroCapacity, PinnedRoutesKeepTheirZeroLinks) {
   const auto weighted_lossy = place_once(p0, {0}, {1}, two(p0, RouteAllocation::Weighted, Admission::Lossy), 4);
   EXPECT_EQ(weighted_lossy.r.call_delivered, 2);
   EXPECT_EQ(weighted_lossy.r.call_source_drops, 2);
-  EXPECT_EQ(place_once(p0, {0}, {1}, FlowPolicyConfig {.routing = centralized(SourceAllocation::Optimized, dag_of(*p0, {0, 1}))}, std::nullopt).r.call_delivered,
+  EXPECT_EQ(place_once(p0, {0}, {1}, FlowPolicyConfig {centralized(SourceAllocation::Optimized, dag_of(*p0, {0, 1}))}, std::nullopt).r.call_delivered,
             4);
   const auto alone =
-      place_once(p0, {0}, {1}, FlowPolicyConfig {.routing = pinned_dags(*p0, 0, 1, {dag_of(*p0, {0})})}, 3);
+      place_once(p0, {0}, {1}, FlowPolicyConfig {pinned_dags(*p0, 0, 1, {dag_of(*p0, {0})})}, 3);
   EXPECT_EQ(alone.r.call_delivered, 0);
   EXPECT_EQ(alone.r.termination, Termination::Exhausted);
   ASSERT_EQ(alone.records.size(), 1U);
@@ -497,7 +497,7 @@ TEST(ZeroCapacity, EvaluatorsCountZeroCapacityRoutesAndCandidates) {
   EXPECT_EQ(entries(ca), (std::vector<std::pair<EdgeId, Amount>> {{0, -10}, {1, 0}}));
   const auto p0 = ordered(2, {{0, 1, 0, 1}, {0, 1, 4, 1}});
   const Pinned pin = pinned_dags(*p0, 0, 1, {dag_of(*p0, {0}), dag_of(*p0, {1})});
-  const auto ps = evaluate_edge_failures(*p0, v({0}), v({1}), EvaluationOptions {{.routing = pin}}, 1);
+  const auto ps = evaluate_edge_failures(*p0, v({0}), v({1}), EvaluationOptions {{pin}}, 1);
   EXPECT_EQ(ps.baseline.call_delivered, 0);
   EXPECT_EQ(entries(ps), (std::vector<std::pair<EdgeId, Amount>> {{0, -4}, {1, 0}}));
 }

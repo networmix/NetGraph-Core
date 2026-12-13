@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -26,6 +27,10 @@ namespace {
 
 constexpr const char* kNotPhysical = "to_units takes physical numbers (a float or an array of floats)";
 constexpr const char* kNotOneDimensional = "to_units takes a float or a 1-D array of floats";
+
+std::string value_position(std::size_t i) {
+  return "to_units: x[" + std::to_string(i) + "]: ";
+}
 
 std::string dtype_text(const py::array& a) {
   return "to_units takes physical numbers (got dtype " + std::string(py::str(a.dtype())) + ")";
@@ -159,6 +164,7 @@ PhysicalValues physical_values(const py::handle& x) {
     const char kind = given.dtype().kind();
     if (kind != 'f' && kind != 'i' && kind != 'u') throw py::type_error(dtype_text(given));
     if (given.ndim() > 1) throw py::type_error(kNotOneDimensional);
+    reject_missing(given, "x");
     const auto doubles = numpy_conversion<double, py::array::c_style | py::array::forcecast>(given);
     out.scalar = given.ndim() == 0;
     out.values.assign(doubles.data(), doubles.data() + doubles.size());
@@ -180,38 +186,44 @@ PhysicalValues physical_values(const py::handle& x) {
     return checked(PySequence_GetItem(x.ptr(), static_cast<Py_ssize_t>(i)));
   };
   // A refusal is worded on the entries as a list: the sequence itself, or a checked copy.
-  const auto refuse = [&]() {
-    if (in_place) refuse_physical(x);
-    const py::object copy = checked(PyList_New(size));
-    for (std::size_t i = 0; i < n; ++i) PyList_SET_ITEM(copy.ptr(), static_cast<Py_ssize_t>(i), entry(i).release().ptr());
-    refuse_physical(copy);
+  const auto refuse = [&](std::size_t first) {
+    try {
+      if (in_place) refuse_physical(x);
+      const py::object copy = checked(PyList_New(size));
+      for (std::size_t i = 0; i < n; ++i) PyList_SET_ITEM(copy.ptr(), static_cast<Py_ssize_t>(i), entry(i).release().ptr());
+      refuse_physical(copy);
+    } catch (const py::type_error& e) {
+      throw py::type_error(value_position(first) + e.what());
+    }
   };
   out.values.reserve(n);
   std::size_t bools = 0;
-  std::size_t wides = 0;
+  std::size_t first_bool = n;
+  std::size_t first_wide = n;
   for (std::size_t i = 0; i < n; ++i) {
     switch (scalar_kind(entry(i), value)) {
       case Kind::Number:
         out.values.push_back(value);
         break;
       case Kind::Wide:
-        ++wides;
+        if (first_wide == n) first_wide = i;
         break;
       case Kind::Bool:
+        if (first_bool == n) first_bool = i;
         ++bools;
         break;
       case Kind::Other:
-        refuse();
+        refuse(i);
     }
   }
   // NumPy's order: its dtype first (bools alone: bool; an int beyond 64 bits: object, a value
   // error only among numbers alone), then a bool among numbers.
-  if (bools == n && n > 0) throw py::type_error("to_units takes physical numbers (got dtype bool)");
-  if (wides > 0) {
-    if (bools > 0) throw py::type_error(wide);
-    throw py::value_error(wide);
+  if (bools == n && n > 0) throw py::type_error(value_position(first_bool) + "to_units takes physical numbers (got dtype bool)");
+  if (first_wide != n) {
+    if (bools > 0) throw py::type_error(value_position(std::min(first_bool, first_wide)) + wide);
+    throw py::value_error(value_position(first_wide) + wide);
   }
-  if (bools > 0) throw py::type_error(kNotPhysical);
+  if (bools > 0) throw py::type_error(value_position(first_bool) + kNotPhysical);
   return out;
 }
 
@@ -253,12 +265,17 @@ void register_units(py::module_& m) {
         const int k = resolution_exponent(resolution);  // before the shape: an empty array is no exemption
         const PhysicalValues v = physical_values(x);
         if (v.scalar) return int_object(to_units(v.values[0], resolution));
-        // At this scale the nearest double below 2^62 is hundreds of units
-        // away: rounding cannot cross the boundary. Validate with the physical
-        // bound, then leave the scaling/rounding kernel to the detached phase.
+        // Validate in input order before entering the detached rounding loop.
         const double limit = 4611686018427387904.0 * static_cast<double>(resolution);
-        for (double x : v.values) {
-          if (!(x >= 0.0 && x < limit)) (void)to_units(x, resolution);
+        for (std::size_t i = 0; i < v.values.size(); ++i) {
+          const double item = v.values[i];
+          if (item == 0.0 || (item >= resolution && item < limit)) continue;
+          try {
+            (void)to_units(item, resolution);
+          } catch (const std::invalid_argument& e) {
+            constexpr std::string_view prefix = "to_units: ";
+            throw py::value_error(value_position(i) + std::string(std::string_view(e.what()).substr(prefix.size())));
+          }
         }
         auto result = native_call([&] {
           std::vector<std::int64_t> values(v.values.size());
@@ -271,23 +288,17 @@ void register_units(py::module_& m) {
       },
       py::arg("x"), py::arg("resolution"),
       "Physical value(s) to whole units of the resolution q: each input is read as its binary64 value b,\n"
-      "and b/q is rounded half up to an integer, exactly. Converted back, a result differs from b by at\n"
-      "most q/2 (+q/2 exactly at a tie, which goes up).\n"
+      "and the result is floor(b/q). Converted back, a result differs from b by an error in (-q, 0].\n"
       "float32 widens exactly; integers become the nearest double, ties to even, so an integer above 2^53\n"
-      "can change before the rounding (2^53+1 at q=1 gives 2^53). The result is floor(b/q + 1/2),\n"
-      "evaluated exactly, never by floating addition of 1/2 or by reading the printed decimal. Ties are\n"
-      "b=(2n+1)*q/2, 0 <= n < 2^52; each gives n+1, never the even neighbour.\n"
+      "can change before the rounding (2^53+1 at q=1 gives 2^53).\n"
       "A scalar or 0-d array gives an int; a sequence or 1-d array gives an int64 array. Negative\n"
-      "zero gives 0. NaN, infinity, negative values, an integer too large for NumPy and results\n"
+      "zero gives 0. NaN, infinity, negative values, positive values below q, integers too large for NumPy and results\n"
       "at or above 2^62 units raise ValueError. A bool, string, wrong dtype/rank or type other\n"
       "than int, float or NumPy numbers raises TypeError; int/float subclasses use stored values.\n"
+      "A masked entry raises TypeError. An invalid vector entry identifies its index.\n"
       "q must be a power of two in [2^-32, 2^32]: a float, NumPy float or integer (another type\n"
       "raises TypeError, an integer beyond the float range ValueError).\n"
-      "N separately rounded values have a total error in (-N*q/2, N*q/2], with no promised sign: round a\n"
-      "demand once, then split whole units. A decimal and the double it parses to give the same units\n"
-      "only when both lie in the same half-up cell: 5501195.1796 at q=2^-21 gives 11536842473289, whereas\n"
-      "its decimal reading would give 11536842473288 (docs/semantics.md, section 1, has the full rule).\n"
-      "CostStretch deliberately reads printed decimals for ratios; physical amounts use b.");
+      "Round a demand once, then split whole units.");
 
   m.def(
       "as_float",
@@ -331,7 +342,7 @@ void register_units(py::module_& m) {
       "[0,2^62) exactly when x is a double. The first failure is 2^53+1; 2^62-1 rounds to\n"
       "2^62*q and reconversion raises the to_units domain ValueError. A successful to_units\n"
       "result is always exact here; its error against the promoted binary64 input is in\n"
-      "(-q/2,q/2]. Choose q before Graph construction, then use Graph.resolution().");
+      "(-q, 0]. Choose q before Graph construction, then use Graph.resolution().");
 }
 
 } // namespace netgraph::core::bindings

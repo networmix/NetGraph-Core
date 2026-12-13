@@ -171,7 +171,7 @@ void register_placement_result(py::module_& m) {
           [](const TunnelPlan& p) -> py::object {
             return p.headroom_penalty.has_value() ? counter_int(*p.headroom_penalty) : py::none();
           },
-          "T2 with prefer_headroom: the sum over the links' tunnel slots j of floor(2^32 (B - V + j*u) / B)\n"
+          "T2 with prefer_headroom: the sum over nonexempt links' tunnel slots j of floor(2^32 (B - V + j*u) / B)\n"
           "(B: static capacity; V: free capacity); None without prefer_headroom and for T1")
       .def_property_readonly("max_lossless_offer", optional_int_reader(&TunnelPlan::max_lossless_offer),
                     "T2: F, the program's lossless maximum on the view it was planned on (a dead head's share blocks\n"
@@ -188,8 +188,9 @@ void register_placement_result(py::module_& m) {
       "[(EdgeId, units)], call_source_drops, termination, routes_changed, weights_changed and\n"
       "reservations_changed. The\n"
       "demand's state after the call (totals of the epoch): program (the installed ForwardingProgram;\n"
-      "evaluate: the computed one; None unless requested, and before the first preparation), plan (a TunnelPlan for T1 and T2;\n"
-      "None for every other model), requested (float('inf') after an infinite request), offered (LOSSY: the traffic sent; None when LOSSLESS), admitted, delivered, unadmitted\n"
+      "evaluate: the computed one; None unless requested, and before the first preparation), plan (the TunnelPlan\n"
+      "of a T1 or T2 policy or of the single set bound to a captured priority row; None otherwise),\n"
+      "requested (float('inf') after an infinite request), offered (LOSSY: the traffic sent; None when LOSSLESS), admitted, delivered, unadmitted\n"
       "(LOSSLESS: requested - delivered, None after an infinite request; LOSSY: 0), source_drops,\n"
       "edge_drops [(EdgeId, units)], by_source (when requested: one SourceFlow per normalized input source, ascending\n"
       "NodeId), by_tunnel (one TunnelFlow per program tunnel, ascending entry_id; an alternative view, never\n"
@@ -238,8 +239,7 @@ void register_placement_result(py::module_& m) {
       .def_property_readonly(
 
           "plan", [](const PlacementResult& r) { return optional_of(r.plan); },
-          "T1 and T2: the TunnelPlan of the program after the call; None for every other model (Pinned over\n"
-          "a tunnel program too)")
+          "The TunnelPlan of a T1 or T2 policy, or of the single set bound to a captured priority row. None otherwise.")
       .def_property_readonly(
 
           "requested",

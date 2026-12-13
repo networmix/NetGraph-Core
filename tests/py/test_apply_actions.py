@@ -44,6 +44,7 @@ ORDERED = ngc.BatchMode.ORDERED
 SIMULTANEOUS = ngc.BatchMode.SIMULTANEOUS
 W62 = L62 - 1
 OFFER = "offer must be an integer in [0, 2^62) or permitted +inf"
+CONVERGENCE = ngc.ForwardingConvergenceError
 PERIOD_TWO = "lossy forwarding iteration entered a period-2 cycle"
 ROUND_LIMIT = (
     "lossy forwarding iteration did not reach a fixed point within the round limit"
@@ -525,11 +526,49 @@ def test_invalid_last_action_changes_nothing():
         == "SIMULTANEOUS does not accept Place"
     )
     # Controls: without the last action, the computation's error.
-    assert refused(w, ordered) == PERIOD_TWO
-    assert refused(w, simultaneous, SIMULTANEOUS) == PERIOD_TWO
+    assert refused(w, ordered, error=CONVERGENCE) == PERIOD_TWO
+    assert refused(w, simultaneous, SIMULTANEOUS, error=CONVERGENCE) == PERIOD_TWO
 
 
 # -- ORDERED -----------------------------------------------------------------------------------
+
+
+def test_retired_conditional_keyword_is_rejected():
+    w = World(g1())
+    with pytest.raises(TypeError):
+        ngc.apply_actions(w.ledger, [], require_complete=True)
+    assert ngc.apply_actions(w.ledger, []) == []
+
+
+def test_single_path_service_bound():
+    g = graph(4, [(0, 1, 6, 1), (0, 2, 9, 2), (1, 3, 7, 1), (2, 3, 4, 2)])
+    for mask, width, loads in (
+        (None, 6, [6, 0, 6, 0]),
+        (no_edges(g, [0]), 4, [0, 4, 0, 4]),
+        (no_nodes(g, [1]), 4, [0, 4, 0, 4]),
+        (no_nodes(g, [1, 2]), 0, [0, 0, 0, 0]),
+    ):
+        a = World(g).add(0, 3, t2(LL), mask)
+        r = a.replace(9, design_demand=1, outputs=ALL)
+        assert r.plan.planned_bandwidth_per_tunnel == (1 if width else 0)
+        assert r.call_delivered == width and r.edge_flows.tolist() == loads
+
+    # The cheap path has width 4; the other has width 6. Both carry more than their design.
+    fork = graph(4, [(0, 1, 4, 1), (0, 2, 7, 2), (1, 3, 9, 1), (2, 3, 6, 2)])
+    for model in (t1, t2):
+        for design, width, loads, holds in (
+            (1, 4, [4, 0, 4, 0], [1, 0, 1, 0]),
+            (5, 6, [0, 6, 0, 6], [0, 5, 0, 5]),
+        ):
+            a = World(fork).add(0, 3, model(LL))
+            r = a.replace(20, design_demand=design, outputs=ALL)
+            assert r.call_delivered == width and r.edge_flows.tolist() == loads
+            if model is t1:
+                assert r.edge_reservations.tolist() == holds
+                assert r.plan.planned_bandwidth_per_tunnel is None
+            else:
+                assert r.edge_reservations.tolist() == [0, 0, 0, 0]
+                assert r.plan.planned_bandwidth_per_tunnel == design
 
 
 def test_earlier_actions_are_served_first():
@@ -556,8 +595,11 @@ def test_flow_ids_in_list_order():
     a = w.add(0, 1, ecmp())
     b = w.add(0, 1, ecmp())
     run(w, [ngc.Replace(b, 1), ngc.Replace(a, 1)])
-    assert b.records()[0].flow_id == (w.ledger.uid(), 0)
-    assert a.records()[0].flow_id == (w.ledger.uid(), 1)
+    first, second = (row.flow_id for row in w.ledger.records())
+    assert first[0] == second[0]
+    assert (first[1], second[1]) == (0, 1)
+    assert b.records()[0].flow_id == first
+    assert a.records()[0].flow_id == second
 
 
 def test_ordered_outputs_after_each_action():
@@ -634,7 +676,10 @@ def test_error_leaves_everything_unchanged():
     pc = w.pin(pc_program(w.g))
     a.place(2)
     old = a.records()[0].flow_id
-    assert refused(w, [ngc.Replace(a, 5), ngc.Replace(pc, 3)]) == PERIOD_TWO
+    assert (
+        refused(w, [ngc.Replace(a, 5), ngc.Replace(pc, 3)], error=CONVERGENCE)
+        == PERIOD_TWO
+    )
     assert a.delivered() == 2 and a.records()[0].flow_id == old
 
 
@@ -1057,7 +1102,7 @@ def test_iteration_errors_change_nothing():
     for x in (a, b, c):
         x.replace(1)
     actions = [ngc.Replace(a, 1), ngc.Replace(b, 1), ngc.Replace(c, 2)]
-    assert refused(w, actions, SIMULTANEOUS) == PERIOD_TWO
+    assert refused(w, actions, SIMULTANEOUS, error=CONVERGENCE) == PERIOD_TWO
 
 
 def test_dark_arrivals_add_no_barrier():
@@ -1099,12 +1144,15 @@ def test_dark_arrivals_add_no_barrier():
     b = w.pin(tunnel(g, 13, 1, ids([14, 7, 9, 11, 12, 2, 3, 0])))
     c = w.pin(tunnel(g, 14, 7, ids([15, 0, 1, 7])))
     three = [ngc.Replace(a, 13), ngc.Replace(b, 11), ngc.Replace(c, 10)]
-    assert refused(w, three, SIMULTANEOUS) == ROUND_LIMIT
+    assert refused(w, three, SIMULTANEOUS, error=CONVERGENCE) == ROUND_LIMIT
     d = w.pin(
         tunnel(g, 16, 1, ids([16, 7, 9, 11, 12, 2, 3, 0])),
         black_holes=no_edges(g, ids([16, 11])),
     )
-    assert refused(w, [*three, ngc.Replace(d, 1)], SIMULTANEOUS) == ROUND_LIMIT
+    assert (
+        refused(w, [*three, ngc.Replace(d, 1)], SIMULTANEOUS, error=CONVERGENCE)
+        == ROUND_LIMIT
+    )
     (r,) = run(w, [ngc.Replace(d, 1)], SIMULTANEOUS)
     assert r.call_edge_drops == [(i[16], 1)] and r.by_tunnel[0].status == BLACKHOLED
 
@@ -1154,7 +1202,7 @@ def test_zero_shares_add_no_arc():
             p = w.pin(tunnel(g, s, d, [i[k] for k in path]))
             p.replace(1)
             actions.append(ngc.Replace(p, offer))
-        assert refused(w, actions, SIMULTANEOUS) == PERIOD_TWO, count
+        assert refused(w, actions, SIMULTANEOUS, error=CONVERGENCE) == PERIOD_TWO, count
     # sA 0, sB 1, sZ 2, n1..n6 3..8, dA 9, dB 10, dZ 11; rows X, L0, L1 first.
     rows = [
         (3, 4, 1, 1),
@@ -1182,7 +1230,7 @@ def test_zero_shares_add_no_arc():
             actions.append(ngc.Replace(zt, 0))
         if z == "shortest paths":
             actions.append(ngc.Replace(w.add(2, 11, ecmp()), 0))
-        assert refused(w, actions, SIMULTANEOUS) == PERIOD_TWO, z
+        assert refused(w, actions, SIMULTANEOUS, error=CONVERGENCE) == PERIOD_TWO, z
     # A member that can carry nothing in a program that is not pooled: Z's program from sZ has a
     # supplied DAG route (sZ's exit to dZ0 below its L0 branch, L0 then X) and a tunnel over that
     # exit; offer 2 gives each entry 1 and the DAG route's unit takes the exit, so the L0 branch never
@@ -1214,7 +1262,7 @@ def test_zero_shares_add_no_arc():
     ]
     z = w.pin(ngc.ForwardingProgram.from_routes(g, [2], [3, 12], routes))
     actions = [ngc.Replace(a, 2), ngc.Replace(b, 2), ngc.Replace(z, 2)]
-    assert refused(w, actions, SIMULTANEOUS) == PERIOD_TWO
+    assert refused(w, actions, SIMULTANEOUS, error=CONVERGENCE) == PERIOD_TWO
 
 
 def test_members_that_carry_nothing_change_nothing():
@@ -1337,7 +1385,7 @@ def test_dead_tails_take_no_part():
             program = ngc.ForwardingProgram.from_routes(g, [2], [3], routes)
             offer = 2 if z == "DAG route and tunnel" else 1
             actions.append(ngc.Replace(w.pin(program, LY, black), offer))
-        assert refused(w, actions, SIMULTANEOUS) == PERIOD_TWO, z
+        assert refused(w, actions, SIMULTANEOUS, error=CONVERGENCE) == PERIOD_TWO, z
 
 
 def test_maximal_offers_share_a_link():

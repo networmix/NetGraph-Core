@@ -64,7 +64,7 @@ std::shared_ptr<const Graph> ordered(std::int32_t n, const std::vector<InEdge>& 
 
 FlowPolicyConfig t1(std::int64_t n, Admission a = LOSSLESS, std::optional<CostCeiling> ceiling = std::nullopt,
                     Amount minimum = 0, RouteTieBreak tie = RouteTieBreak::FewerHops, bool parallel_edges = true) {
-  return FlowPolicyConfig {.routing = DistributedTE {TunnelCount {n}, ceiling, minimum, tie, parallel_edges}, .admission = a};
+  return FlowPolicyConfig {DistributedTE {TunnelCount {n}, ceiling, minimum, tie, parallel_edges}, a};
 }
 
 Amount lo(const Counter128& c) {
@@ -763,7 +763,7 @@ TEST(T1Operations, NoIncrementsAndForwardNeedsAProgram) {
 TEST(T1Operations, DesignValidationAndTerminations) {
   const auto g = one10();
   for (const auto& c : {shortest_paths_config(), global_config(),
-                        FlowPolicyConfig {.routing = pinned_paths(*g, {0}, {1}, {{0, {0}, 1}})}}) {
+                        FlowPolicyConfig {pinned_paths(*g, {0}, {1}, {{0, {0}, 1}})}}) {
     auto p = make(g, {0}, {1}, c);
     const std::string model = detail::model_name(c.routing);
     EXPECT_EQ(error_of([&] { (void)p->replace(5, 5); }), model + " does not accept design_demand");
@@ -789,7 +789,7 @@ TEST(T1Operations, DesignValidationAndTerminations) {
   EXPECT_EQ(ly->replace(11, 10).termination, Termination::Complete);
   // A zero-weight route, the case rule (3) keeps: one supplied path of weight 0, both admissions.
   for (const auto a : {LOSSLESS, LOSSY}) {
-    auto z = make(g, {0}, {1}, FlowPolicyConfig {.routing = pinned_paths(*g, {0}, {1}, {{0, {0}, 0}}), .admission = a});
+    auto z = make(g, {0}, {1}, FlowPolicyConfig {pinned_paths(*g, {0}, {1}, {{0, {0}, 0}}), a});
     const auto r = z->replace(4);
     EXPECT_EQ(r.termination, Termination::NoActiveWeight);
     if (a == LOSSY) EXPECT_EQ(r.call_source_drops, 4);
@@ -805,7 +805,7 @@ TEST(T1Operations, NoCertificatesAndPlanOnlyForT1) {
   const auto r = p->replace(INF, 12, result_outputs(OutputOptions {.min_cut = true}, true, false));
   EXPECT_FALSE(r.total_cost.has_value() || r.min_cut.has_value() || r.marginal_cost_curve.has_value());
   ASSERT_TRUE(r.plan.has_value());
-  auto pin = make(g, {0, 1}, {2}, FlowPolicyConfig {.routing = Pinned {r.program, nullptr}});
+  auto pin = make(g, {0, 1}, {2}, FlowPolicyConfig {Pinned {r.program, nullptr}});
   EXPECT_FALSE(pin->replace(12, std::nullopt, OutputOptions {.program = true}).plan.has_value());
   for (const auto& c : {shortest_paths_config(), global_config()}) {
     auto q = make(g, {0, 1}, {2}, c);
@@ -980,7 +980,7 @@ TEST(LedgerProjections, OutputsImportsAndBottleneck) {
   EXPECT_EQ(*c->place(4, result_outputs(kHolds, true, false)).edge_reservations, (Amounts {0, 0}));
   auto p = make(g, {0, 1}, {2}, t1(2, LOSSY));
   const auto r = p->replace(12, 12, OutputOptions {.program = true});
-  auto pin = make(g, {0, 1}, {2}, FlowPolicyConfig {.routing = Pinned {r.program, nullptr}, .admission = LOSSY});
+  auto pin = make(g, {0, 1}, {2}, FlowPolicyConfig {Pinned {r.program, nullptr}, LOSSY});
   const auto q = pin->replace(12, std::nullopt, result_outputs(kHolds, true, false));
   EXPECT_EQ(*q.edge_reservations, (Amounts {0, 0}));
   EXPECT_EQ(pin.ledger->reserved(), (Amounts {0, 0}));
@@ -1047,7 +1047,7 @@ TEST(TunnelPrograms, PinnedOverT1ReservesNothing) {
   EXPECT_EQ(down->tunnels()[0].requested_bandwidth, 20);
   for (const auto& prog : {up, down}) {
     for (int op = 0; op < 3; ++op) {
-      auto p = make(g, {0}, {1}, FlowPolicyConfig {.routing = Pinned {prog, nullptr}});
+      auto p = make(g, {0}, {1}, FlowPolicyConfig {Pinned {prog, nullptr}});
       const auto r = op == 0 ? p->evaluate(1, std::nullopt, OutputOptions {.program = true}) : op == 1 ? p->replace(1, std::nullopt, OutputOptions {.program = true}) : p->place(1, OutputOptions {.program = true});
       EXPECT_FALSE(r.reservations_changed) << op;
       EXPECT_FALSE(r.plan.has_value()) << op;
@@ -1083,12 +1083,12 @@ TEST(TunnelPrograms, T1Replay) {
   auto p = make(g, {0}, {1}, t1(4, LOSSY));
   const auto prog = p->replace(13, 12, OutputOptions {.program = true, .by_source = true}).program;
   const auto mask = g->eligibility({}, std::vector<EdgeId> {0});
-  auto ly = make(g, {0}, {1}, FlowPolicyConfig {.routing = Pinned {prog, nullptr}, .admission = LOSSY}, &mask);
+  auto ly = make(g, {0}, {1}, FlowPolicyConfig {Pinned {prog, nullptr}, LOSSY}, &mask);
   const auto r = ly->replace(13, std::nullopt, OutputOptions {.program = true, .by_source = true});
   EXPECT_EQ(rows(r), (Rows {{0, 0, FAILED, 0, 0, 0}, {1, 0, FAILED, 0, 0, 0}, {2, 0, UP, 7, 3, 4}, {3, 0, UP, 6, 3, 3}}));
   EXPECT_EQ(r.call_delivered, 6);
   EXPECT_EQ(r.call_edge_drops, (Pairs {{1, 7}}));
-  auto ll = make(g, {0}, {1}, FlowPolicyConfig {.routing = Pinned {prog, nullptr}}, &mask);
+  auto ll = make(g, {0}, {1}, FlowPolicyConfig {Pinned {prog, nullptr}}, &mask);
   EXPECT_EQ(ll->replace(13, std::nullopt, OutputOptions {.program = true, .by_source = true}).call_delivered, 6);
   // The replay roster comes from the topology basis, not from the surviving tunnels: REPLAY, N = 1,
   // D = 10: head 0's tunnel e0 fails, but head 0
@@ -1099,7 +1099,7 @@ TEST(TunnelPrograms, T1Replay) {
   const auto rp = t->replace(10, 10, OutputOptions {.program = true, .by_source = true}).program;
   EXPECT_EQ(routes(*rp), (std::vector<Edges> {{0}, {2}}));
   const auto m0 = rg->eligibility({}, std::vector<EdgeId> {0});
-  auto replay = make(rg, {0, 1}, {2}, FlowPolicyConfig {.routing = Pinned {rp, nullptr}, .admission = LOSSY}, &m0);
+  auto replay = make(rg, {0, 1}, {2}, FlowPolicyConfig {Pinned {rp, nullptr}, LOSSY}, &m0);
   const auto x = replay->replace(10, std::nullopt, OutputOptions {.program = true, .by_source = true});
   EXPECT_EQ(x.call_delivered, 5);
   EXPECT_EQ(x.call_source_drops, 5);
@@ -1116,12 +1116,12 @@ TEST(TunnelPrograms, T1Stale) {
   auto p = make(g, {0}, {3}, t1(2, LOSSY));
   const auto prog = p->replace(10, 10, OutputOptions {.program = true}).program;
   const auto dark = std::make_shared<const Eligibility>(g->eligibility(std::vector<NodeId> {2}, {}));
-  auto ly = make(g, {0}, {3}, FlowPolicyConfig {.routing = Pinned {prog, dark}, .admission = LOSSY});
+  auto ly = make(g, {0}, {3}, FlowPolicyConfig {Pinned {prog, dark}, LOSSY});
   const auto r = ly->replace(10, std::nullopt, OutputOptions {.program = true});
   EXPECT_EQ(rows(r), (Rows {{0, 0, UP, 5, 5, 0}, {1, 0, BLACKHOLED, 5, 0, 5}}));
   EXPECT_EQ(r.call_edge_drops, (Pairs {{1, 5}}));
   EXPECT_EQ(r.call_delivered, 5);
-  auto ll = make(g, {0}, {3}, FlowPolicyConfig {.routing = Pinned {prog, dark}});
+  auto ll = make(g, {0}, {3}, FlowPolicyConfig {Pinned {prog, dark}});
   EXPECT_EQ(ll->replace(10, std::nullopt, OutputOptions {.program = true}).call_delivered, 1);
   const auto holds_before = p.ledger->reserved();
   const auto f = p->forward(10, dark.get(), OutputOptions {.program = true});
@@ -1138,7 +1138,7 @@ TEST(TunnelPrograms, T1DownTunnels) {
   const auto g = twoh(2, 10);
   auto p = make(g, {0, 1}, {2}, t1(2, LOSSY));
   const auto live = p->replace(12, 12, OutputOptions {.program = true});
-  auto pin = make(g, {0, 1}, {2}, FlowPolicyConfig {.routing = Pinned {live.program, nullptr}, .admission = LOSSY});
+  auto pin = make(g, {0, 1}, {2}, FlowPolicyConfig {Pinned {live.program, nullptr}, LOSSY});
   const auto r = pin->replace(12, std::nullopt, OutputOptions {.program = true});
   EXPECT_EQ(r.call_delivered, 6);
   EXPECT_EQ(r.call_source_drops, 6);
@@ -1152,7 +1152,7 @@ TEST(TunnelPrograms, T1DownTunnels) {
   auto d = make(dg, {0}, {3}, t1(2, LOSSY));
   const auto down = d->replace(5, 14, OutputOptions {.program = true}).program;
   const auto mask = dg->eligibility({}, std::vector<EdgeId> {2});
-  auto replay = make(dg, {0}, {3}, FlowPolicyConfig {.routing = Pinned {down, nullptr}, .admission = LOSSY}, &mask);
+  auto replay = make(dg, {0}, {3}, FlowPolicyConfig {Pinned {down, nullptr}, LOSSY}, &mask);
   const auto x = replay->replace(5, std::nullopt, OutputOptions {.program = true});
   EXPECT_EQ(rows(x), (Rows {{0, 0, NB, 0, 0, 0}, {1, 0, NB, 0, 0, 0}}));
   EXPECT_EQ(x.termination, Termination::Complete);
@@ -1255,7 +1255,7 @@ TEST(TunnelZero, PinnedT1AllFailedOrNoRoster) {
   const auto no_e1 = g->eligibility({}, std::vector<EdgeId> {1});
   const auto no_heads = g->eligibility(std::vector<NodeId> {0, 1}, {});
   for (const auto a : {LOSSLESS, LOSSY}) {
-    auto pin = make(g, {0, 1}, {2}, FlowPolicyConfig {.routing = Pinned {prog, nullptr}, .admission = a}, &no_e1);
+    auto pin = make(g, {0, 1}, {2}, FlowPolicyConfig {Pinned {prog, nullptr}, a}, &no_e1);
     const auto r = pin->replace(12, std::nullopt, OutputOptions {.program = true, .by_source = true});
     EXPECT_EQ(r.termination, Termination::NoActiveWeight);
     if (a == LOSSY) {
@@ -1265,7 +1265,7 @@ TEST(TunnelZero, PinnedT1AllFailedOrNoRoster) {
     EXPECT_EQ(rows(r), (Rows {{0, 0, NB, 0, 0, 0}, {1, 1, FAILED, 0, 0, 0}, {2, 0, NB, 0, 0, 0}, {3, 1, FAILED, 0, 0, 0}}));
     EXPECT_EQ(pin->replace(0, std::nullopt, OutputOptions {.program = true, .by_source = true}).termination, Termination::Complete);
     EXPECT_EQ(entries(pin->records()), (std::vector<std::optional<std::int32_t>> {0, 1, 2, 3}));
-    auto none = make(g, {0, 1}, {2}, FlowPolicyConfig {.routing = Pinned {prog, nullptr}, .admission = a}, &no_heads);
+    auto none = make(g, {0, 1}, {2}, FlowPolicyConfig {Pinned {prog, nullptr}, a}, &no_heads);
     EXPECT_EQ(none->replace(12, std::nullopt, OutputOptions {.program = true, .by_source = true}).termination, Termination::NoRoute);
     EXPECT_EQ(none->replace(0, std::nullopt, OutputOptions {.program = true, .by_source = true}).termination, Termination::Complete);
     EXPECT_EQ(none->records().size(), 4U);
@@ -1319,7 +1319,7 @@ TEST(TunnelEvaluators, T1Capacity) {
     EXPECT_EQ(error_of([&] { (void)evaluate_pairs(*g, pairs, o, {}, 1); }),
               std::string(detail::model_class(c.routing)) + " does not accept design_demand");
   }
-  EvaluationOptions pin {FlowPolicyConfig {.routing = pinned_paths(*g, {0}, {1}, {{0, {0}, 1}})}};
+  EvaluationOptions pin {FlowPolicyConfig {pinned_paths(*g, {0}, {1}, {{0, {0}, 1}})}};
   pin.design_demand = Amount {5};
   EXPECT_EQ(err(pin), "Pinned does not accept design_demand");
   // Each pair sets up on a fresh ledger: ONE10, N = 1, design 6, twice the same pair: 10 and 10.
@@ -1399,8 +1399,8 @@ TEST(TunnelValidation, T1Matrix) {
   ShortestPathCache cache(*g);
   rejects(t1(2), "DistributedTE does not use ShortestPathCache", &cache);
   rejects(t1(0), "DistributedTE does not use ShortestPathCache", &cache);  // the cache before the count
-  rejects({.routing = DistributedTE {TunnelCount {2, true}}}, "DistributedTE requires an exact tunnel count");
-  rejects({.routing = DistributedTE {TunnelCount {0, true}}}, "tunnel count must be in [1, 10000]");  // the count first
+  rejects({DistributedTE {TunnelCount {2, true}}}, "DistributedTE requires an exact tunnel count");
+  rejects({DistributedTE {TunnelCount {0, true}}}, "tunnel count must be in [1, 10000]");  // the count first
   for (const std::int64_t n : {std::int64_t {0}, std::int64_t {10001}, std::int64_t {-1}}) rejects(t1(n), "tunnel count must be in [1, 10000]");
   EXPECT_EQ(error_of([&] { FlowPolicy p(fg, v({0}), v({1}), t1(10000)); }), "");
   EXPECT_EQ(error_of([&] { FlowPolicy p(fg, v({0}), v({1}), t1(2, LOSSY)); }), "");

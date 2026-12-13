@@ -105,7 +105,7 @@ FlowPolicyConfig shortest_paths_policy(RouteAllocation k = RouteAllocation::Equa
 }
 // CentralizedTE with the source allocation `o` (OPTIMIZED when absent, the exact maximum flow).
 FlowPolicyConfig glob(std::optional<SourceAllocation> o = std::nullopt) {
-  return FlowPolicyConfig {.routing = centralized(o.value_or(SourceAllocation::Optimized))};
+  return FlowPolicyConfig {centralized(o.value_or(SourceAllocation::Optimized))};
 }
 
 const ShortestPaths kPreferPath = sel(RouteTieBreak::HigherCapacity, false);
@@ -151,17 +151,17 @@ std::string construct_error(const std::vector<InEdge>& edges, std::vector<NodeId
 // have none, so their old texts are gone).
 TEST(ConfigOrigin, MatrixTexts) {
   const std::vector<std::pair<FlowPolicyConfig, std::string>> rows = {
-      {FlowPolicyConfig {.routing = ShortestPaths {}}, ""},
+      {FlowPolicyConfig {ShortestPaths {}}, ""},
       {shortest_paths_policy(RouteAllocation::Equal, Admission::Lossless, {}, SourceAllocation::Optimized),
        "ShortestPaths with EQUAL or WEIGHTED requires source_allocation=EQUAL"},
       {shortest_paths_policy(RouteAllocation::Weighted, Admission::Lossless, {}, SourceAllocation::Optimized),
        "ShortestPaths with EQUAL or WEIGHTED requires source_allocation=EQUAL"},
       {shortest_paths_policy(RouteAllocation::Optimized, Admission::Lossy), "ShortestPaths OPTIMIZED requires admission=LOSSLESS"},
-      {FlowPolicyConfig {.routing = centralized(), .admission = Admission::Lossy},
+      {FlowPolicyConfig {centralized(), Admission::Lossy},
        "CentralizedTE without tunnel_count requires admission=LOSSLESS"},
-      {FlowPolicyConfig {.routing = centralized(SourceAllocation::Equal), .admission = Admission::Lossy},
+      {FlowPolicyConfig {centralized(SourceAllocation::Equal), Admission::Lossy},
        "CentralizedTE without tunnel_count requires admission=LOSSLESS"},
-      {FlowPolicyConfig {.routing = centralized(SourceAllocation::Optimized, {}, TunnelCount {2}), .admission = Admission::Lossy},
+      {FlowPolicyConfig {centralized(SourceAllocation::Optimized, {}, TunnelCount {2}), Admission::Lossy},
        "CentralizedTE with tunnel_count and several sources requires source_allocation=EQUAL"},
   };
   const auto g = graph(kB1);
@@ -175,15 +175,15 @@ TEST(ConfigOrigin, MatrixTexts) {
     FlowLedger fg(g);
     return error_of([&] { FlowPolicy p(fg, v({0}), v({3}), c); });
   };
-  EXPECT_EQ(pinned_error(FlowPolicyConfig {.routing = pin, .admission = Admission::Lossy}), "");
-  EXPECT_EQ(pinned_error(FlowPolicyConfig {.routing = pin}), "");
+  EXPECT_EQ(pinned_error(FlowPolicyConfig {pin, Admission::Lossy}), "");
+  EXPECT_EQ(pinned_error(FlowPolicyConfig {pin}), "");
   // Only ShortestPaths reads a cache (policy and evaluators).
   ShortestPathCache cache(*g);
   FlowLedger fg(g);
   const std::vector<std::tuple<FlowPolicyConfig, std::vector<NodeId>, std::string>> cached = {
       {glob(), {0, 1}, "CentralizedTE does not use ShortestPathCache"},
-      {FlowPolicyConfig {.routing = DistributedTE {TunnelCount {1}}}, {0, 1}, "DistributedTE does not use ShortestPathCache"},
-      {FlowPolicyConfig {.routing = pin}, {0}, "Pinned does not use ShortestPathCache"},
+      {FlowPolicyConfig {DistributedTE {TunnelCount {1}}}, {0, 1}, "DistributedTE does not use ShortestPathCache"},
+      {FlowPolicyConfig {pin}, {0}, "Pinned does not use ShortestPathCache"},
   };
   for (const auto& [cfg, s, text] : cached) {
     EXPECT_EQ(error_of([&] { FlowPolicy p(fg, s, v({3}), cfg, nullptr, &cache); }), text);
@@ -205,7 +205,7 @@ TEST(ConfigOrigin, MatrixOrder) {
   ShortestPathCache cache(*g);
   FlowLedger fg(g);
   EXPECT_EQ(error_of([&] {
-              FlowPolicy p(fg, v({0, 1}), v({3}), FlowPolicyConfig {.routing = centralized(), .admission = Admission::Lossy},
+              FlowPolicy p(fg, v({0, 1}), v({3}), FlowPolicyConfig {centralized(), Admission::Lossy},
                            nullptr, &cache);
             }),
             "CentralizedTE without tunnel_count requires admission=LOSSLESS");
@@ -382,7 +382,7 @@ TEST(Pooled, ResidualWeightsOnTheCommonView) {
 TEST(Pooled, WeightsFrozenForTheEpoch) {
   const auto g = graph(kSnap);
   FlowLedger fg(g);
-  auto other = std::make_unique<FlowPolicy>(fg, v({2}), v({3}), FlowPolicyConfig {.routing = pinned_dags(*g, 2, 3, {dag_of(*g, {2})})});
+  auto other = std::make_unique<FlowPolicy>(fg, v({2}), v({3}), FlowPolicyConfig {pinned_dags(*g, 2, 3, {dag_of(*g, {2})})});
   EXPECT_EQ(other->place(8).call_delivered, 8);
   auto residual_basis = sel(RouteTieBreak::FewerHops);
   residual_basis.weight_basis = WeightBasis::ResidualSnapshot;
@@ -1076,13 +1076,13 @@ TEST(ResultShape, RowsForEveryInputSource) {
     EXPECT_FALSE(FlowPolicy(fg, v({0, 1}), v({3}), cfg).place(1, OutputOptions {.by_source = true}).total_cost.has_value());
   }
   FlowLedger ft(g);
-  EXPECT_FALSE(FlowPolicy(ft, v({0, 1}), v({3}), FlowPolicyConfig {.routing = DistributedTE {TunnelCount {1}}})
+  EXPECT_FALSE(FlowPolicy(ft, v({0, 1}), v({3}), FlowPolicyConfig {DistributedTE {TunnelCount {1}}})
                    .replace(1, std::nullopt, OutputOptions {.by_source = true})
                    .total_cost.has_value());
   FlowLedger fg(g);
-  EXPECT_FALSE(FlowPolicy(fg, v({0}), v({3}), FlowPolicyConfig {.routing = pin}).place(1, OutputOptions {.by_source = true}).total_cost.has_value());
+  EXPECT_FALSE(FlowPolicy(fg, v({0}), v({3}), FlowPolicyConfig {pin}).place(1, OutputOptions {.by_source = true}).total_cost.has_value());
   FlowLedger fs(g);
-  EXPECT_EQ(*FlowPolicy(fs, v({0}), v({3}), FlowPolicyConfig {.routing = centralized(SourceAllocation::Optimized, dag_of(*g, {0}))}).place(1, OutputOptions {.by_source = true}).total_cost,
+  EXPECT_EQ(*FlowPolicy(fs, v({0}), v({3}), FlowPolicyConfig {centralized(SourceAllocation::Optimized, dag_of(*g, {0}))}).place(1, OutputOptions {.by_source = true}).total_cost,
             c(1));
   Case mf(kB1, {0, 1}, {3}, shortest_paths_policy(RouteAllocation::Optimized));
   EXPECT_EQ(*mf.place(12, OutputOptions {.by_source = true}).total_cost, c(32));
@@ -1093,8 +1093,8 @@ TEST(ResultShape, PinnedInTheNewShape) {
   const auto g = graph(kZero);
   FlowLedger fg(g);
   FlowPolicy w(fg, v({0}), v({1}),
-               FlowPolicyConfig {.routing = pinned_dags(*g, 0, 1, {dag_of(*g, {0})}, RouteAllocation::Weighted),
-                                 .admission = Admission::Lossy});
+               FlowPolicyConfig {pinned_dags(*g, 0, 1, {dag_of(*g, {0})}, RouteAllocation::Weighted),
+                                 Admission::Lossy});
   const auto r = w.place(2, OutputOptions {.by_source = true});
   EXPECT_EQ(r.call_delivered, 0);
   EXPECT_EQ(r.termination, Termination::NoActiveWeight);
@@ -1104,7 +1104,7 @@ TEST(ResultShape, PinnedInTheNewShape) {
   EXPECT_EQ(rows(r), (std::vector<Row> {{0, 2, 2, 0, 2, 0}}));
   FlowLedger fg2(g);
   FlowPolicy eb(fg2, v({0}), v({1}),
-                FlowPolicyConfig {.routing = pinned_dags(*g, 0, 1, {dag_of(*g, {0})}), .admission = Admission::Lossy});
+                FlowPolicyConfig {pinned_dags(*g, 0, 1, {dag_of(*g, {0})}), Admission::Lossy});
   const auto e = eb.place(2, OutputOptions {.by_source = true});
   EXPECT_EQ(e.edge_drops, (Counters {{0, c(2)}}));
   EXPECT_EQ(e.termination, Termination::Complete);

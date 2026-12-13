@@ -1,13 +1,16 @@
 # Round robin and traffic that arrives in several calls
 
-Status: mathematical model proofs. Native comparisons cover stated finite cases; they do not
-prove that the C++ implementation agrees for every machine input.
+With three sources and five units, the split is `[2, 2, 1]`. If a sixth unit arrives,
+source 2 gets it. This page explains the Lean proofs of that rule and its limits.
+The [native checks](../../../proofs/README.md) compare selected examples with the package.
 
 ## The question and the quantities
 
-Suppose three sources take turns sending whole units. The first unit belongs to source 0,
-the second to source 1, the third to source 2, and the fourth starts the circle again at 0.
-If traffic arrives in several calls, the next call must continue that circle.
+The [placement call](../../semantics.md#the-placement-call) uses cumulative
+source shares for incremental lossy offers. For equal source weights, each source
+takes one unit per turn. Within an epoch the next call continues the source order.
+This argument applies to that injection step. Downstream routers split the traffic
+arriving in each lossy call separately.
 
 Here `total` is the number of units distributed so far, `members` is the number of sources,
 and `recipient` is a source's position in the fixed order, starting at zero. The same arithmetic
@@ -21,7 +24,7 @@ one recipient also state when its index must be below `members`. Zero recipients
 index: that case is handled by the calling operation's empty-roster rules, not by dividing by
 zero or claiming that a positive offer has been distributed.
 
-The Lean definitions live in `proofs/NetGraphCore/Apportionment/RoundRobin.lean`:
+See the [Lean definitions](../../../proofs/NetGraphCore/Apportionment/RoundRobin.lean).
 
 - `sequential` counts how often one recipient is selected by the circle, one unit at a time.
 - `roundRobin` uses division once: complete circles, plus one for each early leftover recipient.
@@ -29,9 +32,9 @@ The Lean definitions live in `proofs/NetGraphCore/Apportionment/RoundRobin.lean`
   signed subtraction. Its nonnegativity is proved, rather than assumed by using a natural type.
 - `amountLimit` is `2^62`, the exclusive bound on one native traffic amount.
 
-Examples are checked by Lean in `Checks/Examples.lean` and compared with independently recorded
-exact inputs and outputs in `proofs/cases.json`. The sequence example is also used by the native
-bridge on both `ShortestPaths` and replay through `Pinned`.
+[Executable examples](../../../proofs/Checks/Examples.lean) and
+[expected values](../../../proofs/cases.json) cover the arithmetic. The native
+comparison uses both `ShortestPaths` and `Pinned` for the sequence of calls.
 
 ## NGC-AP-001: the formula describes the actual circle
 
@@ -77,8 +80,7 @@ the others keep their counts (`inc-continue`). Adding zero changes nothing (`inc
 
 The proof starts with an addition of zero. Helper `roundRobin_succ` says each following unit
 adds either zero or one to a recipient. Combining those steps proves the claim for any addition.
-This is the arithmetic monotonicity needed for later no-drop load arguments. It says nothing
-about a roster change: five units over two members give `[3, 2]`, while five over three give
+This monotonicity requires a fixed roster. For example, five units over two members give `[3, 2]`, while five over three give
 `[2, 2, 1]`, reducing the first member's share. It also does not by itself prove admission search.
 
 ## NGC-AP-003: all input units are accounted for
@@ -150,10 +152,6 @@ at most one, so an addition of `extra` cannot increase its share by more than `e
 those facts yields both inequalities. This proves the output bound; it does not yet establish
 the behaviour of a particular C++ subtraction instruction.
 
-For example, the `inc-wrap` addition raises source 0's count from one to two. Its gain is one,
-which is no more than the two added units. Source 1 gains zero and source 2 gains one; neither
-can gain more than the whole offer. With a single source, its gain equals the offer.
-
 ## NGC-AP-006: the remainder calculation has room in the native amount domain
 
 Claim (`native_increment_bounds`): if there are fewer than `2^31` recipients and an offer smaller
@@ -176,15 +174,9 @@ the stated upper bounds on recipient count and offer to bound the intermediate. 
 then bounds each final increment by the offer. Numeric normalization computes the fixed powers
 of two inside a checked proof; it does not approximate them with floating point.
 
-The model does not prove the implementation of `mod_u128`, the representation of `Counter128`,
-pointer accesses or exception safety. The native bridge exercises cumulative offers past `2^64`
-through actual public calls, and records that finite coverage explicitly. Values near `2^127`
-are model examples here, not a claim that the public bridge reaches that total in a few calls.
+## Scope of the proofs
 
-## How these results help the next stages
-
-These proofs establish a precise arithmetic building block for source injection and ordered
-equal splits. To prove a forwarding bound, we still need fixed-program load definitions and
-their composition rules. To cover WCMP, we need separate highest-averages proofs. To certify
-native behaviour for every input, we need a further refinement argument relating the model to
-the actual program and its machine representation.
+The theorems concern equal splits over a fixed order. They do not prove weighted
+allocation, admission on a whole forwarding program, or the implementation of
+`mod_u128` and `Counter128`. The native comparison exercises the public API past
+`2^64` cumulative units. The example near `2^127` concerns only the mathematical model.

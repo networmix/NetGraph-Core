@@ -26,10 +26,9 @@ struct ProgramBlock;
 // A tunnel's state: Up; InsufficientBandwidth and CostCeilingExceeded (T1 setup found no path passing the bandwidth
 // filter, or the cheapest one exceeds the cost ceiling: the tunnel is down, has no path and weight
 // 0, and stays down in every forwarding of its program); and, in one forwarding only (a by_tunnel
-// row), Failed (the path touches a node or an edge the forwarding policy's Eligibility excludes:
-// the tunnel gets nothing and its head splits over its other entries) and Blackholed (up, but its
-// path reaches a black hole of stale forwarding: its traffic is dropped on the first link that is
-// one or enters one).
+// row), Failed (withdrawn by its head's switchover or by a Pinned policy's Eligibility: the
+// tunnel gets nothing) and Blackholed (kept in the split, but its path reaches a down or
+// black-holed element: its traffic is dropped at the first break).
 enum class TunnelStatus { Up, InsufficientBandwidth, CostCeilingExceeded, Failed, Blackholed };
 
 // One tunnel (a path entry) of a program. entry_id: the entry identifier (T1 and T2: j * H + i for

@@ -126,12 +126,10 @@ def test_absolute_inclusive():
 # CostStretch(f): the exact f times the pool minimum c0
 def test_stretch_pool_baseline():
     # X8 with CostStretch(2): c0 = 1 (head 0's zero-capacity link), ceiling 2 < 3.
-    s = orc.setup(X8, [0, 1], [2], 4, 1, stretch=2.0)
+    s = orc.setup(X8, [0, 1], [2], 4, 1, stretch=2)
     assert (s.c0, statuses(s)) == (1, [NB, CC])
-    # CostStretch(1.2) on SX: c0 = 5 and 1.2 is exactly 6/5 (the decimal it prints, not its binary
-    # value, which times 5 is below 6), so the cost-6 path is admitted at equality; 11/10 is not.
-    s = orc.setup(SX, [0], [1], 1, 1, stretch=1.2)
-    assert Fraction(1.2) * 5 < 6 == Fraction("1.2") * 5
+    # On SX, c0 = 5. The factor 6/5 includes the cost-6 path at equality.
+    s = orc.setup(SX, [0], [1], 1, 1, stretch=Fraction(6, 5))
     assert (s.c0, statuses(s)) == (5, [UP])
     s = orc.setup(SX, [0], [1], 1, 1, stretch=Fraction(11, 10))
     assert (s.c0, statuses(s)) == (5, [CC])

@@ -5,13 +5,17 @@ built from the sdist (zero diagnostics expected), then runs it. assert_type pins
 types of the generated stub: a wrong dtype, a lost Optional or a widened result fails here.
 """
 
+from collections.abc import Mapping
 from fractions import Fraction
+from pathlib import Path
 from typing import SupportsIndex, assert_type
 
 import numpy as np
 import numpy.typing as npt
 
 import netgraph_core as ng
+
+assert_type(ng.import_files(), tuple[Path, ...])
 
 # The graph: integers as lists, tuples or NumPy arrays of any integer dtype.
 g = ng.Graph(
@@ -21,6 +25,7 @@ g = ng.Graph(
     [10, 5, ng.to_units(2.5, 1.0), 4],
     np.array([1, 2, 1, 1], dtype=np.uint8),
     1.0,
+    headroom_exempt_input_positions=np.array([0], dtype=np.uint32),
 )
 assert_type(g.edge_capacity_units(), npt.NDArray[np.int64])
 assert_type(g.edge_costs(), npt.NDArray[np.int64])
@@ -34,6 +39,18 @@ assert_type(eligibility.edge_allowed(), npt.NDArray[np.bool_])
 both = ng.Eligibility.intersect(eligibility, g.eligibility())
 assert_type(both, ng.Eligibility)
 
+marks = g.eligibility(excluded_edges=[0])
+assert_type(
+    ng.DistributedTE(ng.TunnelCount(1), last_resort=marks).last_resort,
+    ng.Eligibility | None,
+)
+assert_type(
+    ng.CentralizedTE(
+        source_allocation=ng.SourceAllocation.OPTIMIZED, last_resort=marks
+    ).last_resort,
+    ng.Eligibility | None,
+)
+
 # Graph resolutions take concrete Python and NumPy number scalars.
 for resolution in (1, 1.0, np.int32(1), np.uint64(1), np.float32(1), np.float64(1)):
     numeric_graph = ng.Graph(2, [0], [1], [10], [1], resolution)
@@ -42,7 +59,7 @@ for resolution in (1, 1.0, np.int32(1), np.uint64(1), np.float32(1), np.float64(
 
 # Units: scalars and Python sequences have known shapes; ndarray rank needs narrowing.
 assert_type(ng.to_units(1.5, 0.5), int)
-assert_type(ng.to_units(np.float32(0.1), np.int64(1)), int)
+assert_type(ng.to_units(np.float32(1.1), np.int64(1)), int)
 assert_type(ng.to_units(3, np.float32(0.5)), int)
 assert_type(ng.to_units([1.5, 2.0], 0.5), npt.NDArray[np.int64])
 assert_type(ng.to_units((np.int64(3), np.float32(2)), 0.5), npt.NDArray[np.int64])
@@ -140,7 +157,9 @@ policy = ng.FlowPolicy(
     0,
     [3],
     ng.FlowPolicyConfig(
-        routing=ng.DistributedTE(ng.TunnelCount(2), cost_ceiling=ng.CostStretch(1.5)),
+        routing=ng.DistributedTE(
+            ng.TunnelCount(2), cost_ceiling=ng.CostStretch(Fraction(3, 2))
+        ),
         admission=ng.Admission.LOSSLESS,
     ),
 )
@@ -230,6 +249,15 @@ program = ng.ForwardingProgram.from_routes(
     allocation=ng.RouteAllocation.WEIGHTED,
 )
 assert_type(program, ng.ForwardingProgram)
+installed = ng.ForwardingReplay(program, [(0, np.int64(4))])
+assert_type(installed.injections, tuple[tuple[int, int], ...])
+(delivery,) = ng.replay_forwarding(
+    g, [installed], down=eligibility, local_repair=np.array([0]), capacities=None
+)
+assert_type(delivery, ng.ForwardingDelivery)
+assert_type(delivery.edge_drops, tuple[tuple[int, int], ...])
+assert_type(delivery.by_source, tuple[ng.SourceFlow, ...])
+assert delivery.by_source[0].offered == 4
 pooled = ng.ForwardingProgram.from_dag(
     g, [0], np.array([3]), full.dag, allocation=ng.RouteAllocation.EQUAL
 )
@@ -302,17 +330,14 @@ if isinstance(routing, ng.CentralizedTE):
     print("CentralizedTE routing:", routing)
 print(call_delivered, len(batch), len(paths), ng.UNREACHABLE, ng.__version__)
 
-# CostStretch takes a Fraction, a float, a NumPy floating value or an integer; factor is a Fraction.
+# CostStretch takes a Fraction or an integer. The factor is a Fraction.
 stretches = [
     ng.CostStretch(Fraction(6, 5)),
-    ng.CostStretch(1.2),
-    ng.CostStretch(np.float32(1.2)),
     ng.CostStretch(2),
 ]
 assert_type(stretches[0].factor, Fraction)
 
-# Several policies in one operation: the actions keep their offers as given, the list returns one
-# result per action.
+# Several policies in one operation: the actions keep their offers as given.
 listed = ng.FlowLedger(g)
 lossy_cfg = ng.FlowPolicyConfig(
     routing=ng.ShortestPaths(), admission=ng.Admission.LOSSY
@@ -327,6 +352,19 @@ together = ng.apply_actions(listed, actions, mode=ng.BatchMode.SIMULTANEOUS)
 assert_type(together, list[ng.PlacementResult])
 in_order = ng.apply_actions(listed, (ng.Place(first_policy, 1),))
 assert_type(in_order[0].call_delivered, int)
+
+# One controlled priority, including a captured replay and both post-state vectors.
+controlled = ng.place_priority(
+    g,
+    {7: ng.Claim(0, 3, 2, ng.ShortestPaths())},
+    outputs=ng.OutputOptions(program=True),
+)
+assert_type(controlled, ng.PriorityPlacement)
+assert_type(controlled.rows[7], ng.PlacementResult)
+assert_type(controlled.lsp_plans, Mapping[int, ng.TunnelPlan])
+assert_type(controlled.service, npt.NDArray[np.int64])
+assert_type(controlled.reservable, npt.NDArray[np.int64])
+assert_type(ng.replay_forwarding(g, controlled), tuple[ng.ForwardingDelivery, ...])
 
 # Units' floating branches describe allowed positive infinity, including NumPy float32.
 units_inf = np.float32(np.inf)

@@ -16,9 +16,8 @@ struct GraphAccess;
 } // namespace detail
 
 // Convert a physical value to units of resolution q (the physical size of one unit).
-// Round to the nearest integer, with exact halves rounded up. This is the only way a physical
-// value enters Core. Throw std::invalid_argument for NaN, infinity, a negative value, a result
-// >= 2^62, or a resolution that is not a power of two in [2^-32, 2^32].
+// Round down. Throw std::invalid_argument for NaN, infinity, a negative value, a positive value
+// below one unit, a result >= 2^62, or a resolution that is not a power of two in [2^-32, 2^32].
 [[nodiscard]] Amount to_units(double x, double resolution);
 // Units to a physical double (x * q): exact below 2^53 units.
 [[nodiscard]] double as_float(Amount x, double resolution);
@@ -39,7 +38,9 @@ struct GraphAccess;
 // reaches 2^62 reports that sum, the capacity sum before the cost sum at the same edge). The
 // order is part of the interface: a language binding validates in the same order before
 // narrowing any value, so the reported defect does not depend on the representation of the
-// input.
+// input. Finally, headroom_exempt_input_positions contains positions in the input arrays, in
+// [0, E). Duplicates are allowed. The marked edges have zero T2 headroom price but keep their
+// cost, capacity and eligibility. Empty means every edge contributes to the headroom objective.
 //
 // Construction uses N nodes, E edges and K distinct costs. A cost's rank is its position among
 // the sorted distinct costs. Stable counting passes group by each key without changing ties:
@@ -49,7 +50,8 @@ struct GraphAccess;
 // zero-filled offset arrays are needed. Rank costs through a hash table up to 65,536 distinct
 // costs and 8E + 8 x 65,536 examined slots; otherwise sort all costs. Both give the same ranks.
 // Expected O(E + N) for bounded K; O(N + E log(E + 1)) worst case.
-// Retained arrays: 36 bytes per edge plus 8 (N + 1) bytes of offsets.
+// Retained arrays: 36 bytes per edge plus 8 (N + 1) bytes of offsets, and one byte per edge
+// if any edge is marked headroom-exempt.
 //
 // A copy is a new graph: same ids and input map, a new uid. Uids come from one process-wide
 // 64-bit counter and are never reused. A move transfers every array and the uid without
@@ -63,7 +65,8 @@ public:
         std::span<const NodeId> edge_destinations,
         std::span<const Amount> edge_capacity_units,
         std::span<const Cost> edge_costs,
-        double resolution);
+        double resolution,
+        std::span<const std::int32_t> headroom_exempt_input_positions = {});
   Graph(const Graph& other);
   Graph(Graph&& other) noexcept;
   Graph& operator=(const Graph&) = delete;
@@ -125,6 +128,8 @@ private:
   // The source of each reverse slot (edge_sources()[incoming_edges()[slot]]), stored for the
   // reverse search's locality; internal (detail::GraphAccess).
   std::vector<NodeId> incoming_edge_sources_ {};
+  // Input order, so setting named input positions does not need an inverse permutation.
+  std::vector<std::uint8_t> headroom_exempt_ {};
 };
 
 } // namespace netgraph::core
