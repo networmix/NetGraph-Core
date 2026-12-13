@@ -3158,6 +3158,39 @@ In Python, `evaluate_pairs` and `evaluate_edge_failures` use these defaults.
 The C++ calls take a worker count directly. A failed evaluation returns no partial
 batch. [Exceptions and cache effects](#8-failures-threads-and-lifetimes) apply to all workers.
 
+### When routing limits delivery
+
+A can reach C directly on a 10 Gb/s link or via B on two 20 Gb/s links.
+Each directed link costs 1, so the direct route is the only shortest path.
+
+```python
+import netgraph_core as ngc
+
+A, B, C = 0, 1, 2
+triangle = ngc.Graph(
+    num_nodes=3,
+    edge_sources=[A, A, B],
+    edge_destinations=[C, B, C],
+    edge_capacity_units=[10, 20, 20],
+    edge_costs=[1, 1, 1],
+    resolution=1.0,
+)
+controller = ngc.CentralizedTE(source_allocation=ngc.SourceAllocation.OPTIMIZED)
+for routing in (ngc.ShortestPaths(), controller):
+    options = ngc.EvaluationOptions(ngc.FlowPolicyConfig(routing=routing))
+    result = ngc.evaluate_demand(triangle, A, C, options)
+    print(result.call_delivered)
+```
+
+```text
+10
+30
+```
+
+With no offer, lossless admission on the shortest path delivers 10 Gb/s. The
+controller also uses the longer route, bringing delivery to 30 Gb/s, the total
+capacity leaving A.
+
 ### Interpreting edge failures
 
 ```python
