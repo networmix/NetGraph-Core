@@ -7,11 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Failure replay** now checks a priority's graph ownership and capture, then `down`, `local_repair`, and `switchover` before reporting a capacity-length error for an explicitly empty Python capacity sequence on a graph with edges.
+
+## [0.14.0] - 2026-12-13
+
 ### Added
 
-- **Priorities**: `place_priority` shares one priority among `Claim` objects in deterministic whole-unit Webster turns and returns the budgets for the next priority. Use `LspSet` for shared tunnels. With `OutputOptions(program=True)`, each claim reports its installed tunnels, `lsp_plans` holds the plans of physical LSP sets, and the forwarding is saved for replay. In C++, construct `Claim(sources, destinations, offer, routing)` and `LspSet(sources, destinations, routing)`.
+- **Priorities**: `place_priority` shares one priority among `Claim` objects in deterministic whole-unit Webster turns and returns the budgets for the next priority. Use `LspSet` for shared tunnels. With `OutputOptions(program=True)`, the result captures forwarding for replay. `lsp_plans` holds the plans of physical LSP sets. Each claim bound to a single set also reports its plan. In C++, construct `Claim(sources, destinations, offer, routing)` and `LspSet(sources, destinations, routing)`.
 - **Failure replay**: `replay_forwarding` delivers fixed per-source injections through a captured priority or `ForwardingReplay` rows on a failure case, without recomputing routes or booking holds. A router in `local_repair` drops a down member from its own group while another remains. A tunnel head in `switchover` withdraws a broken tunnel, even its last. Each `ForwardingDelivery` reports delivery and losses.
-- **Traffic engineering**: `DistributedTE` and `CentralizedTE` accept an edge-only `last_resort` mask and prefer fewer crossings of marked edges before ordinary cost. Tunnel policies keep the ordinary layout if it admits more under `LOSSLESS` or delivers more under `LOSSY`. Graph metrics, ceilings and reported costs stay ordinary.
+- **Traffic engineering**: `DistributedTE` and `CentralizedTE` accept an edge-only `last_resort` mask and prefer fewer crossings of marked edges before ordinary cost. Tunnel policies keep the ordinary layout if it admits more under `LOSSLESS` or delivers more under `LOSSY`. Graph metrics, cost ceilings and reported costs exclude the mark penalty. With `last_resort`, the ordinary costs in `marginal_cost_curve` can decrease or be negative.
 - **Tunnel planning**: With `TunnelCount(limit, up_to=True)`, the controller breaks score ties by fewest marked planned units, then smallest count. `Graph`'s `headroom_exempt_input_positions` leaves synthetic links out of headroom scoring and the reported penalty. Their costs, capacities and eligibility still apply. By default every edge counts.
 - **Forwarding errors**: Catch `ForwardingConvergenceError` for a two-state cycle or a round limit in lossy forwarding. Existing handlers for Python `ValueError` and C++ `std::invalid_argument` still work.
 - **Installation**: `netgraph_core.import_files()` returns the absolute paths of the loaded Python package and native extension.
@@ -19,7 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - **Units**: **BREAKING** `to_units` rounds down. Choose a finer resolution if a positive input is smaller than one unit. Such inputs now raise `ValueError` in Python and `std::invalid_argument` in C++.
-- **Cost ceilings**: **BREAKING** Pass an integer or `fractions.Fraction` to Python `CostStretch`. Replace `CostStretch(1.2)` with `CostStretch(Fraction(6, 5))`. Floats raise `TypeError`.
+- **Cost ceilings**: **BREAKING** Pass an integer or `fractions.Fraction` to Python `CostStretch`. Replace `CostStretch(1.2)` with `CostStretch(fractions.Fraction(6, 5))`. Floats raise `TypeError`.
 - **Worker counts**: **BREAKING** Set `NGRAPH_CORE_BATCH_THREADS` and `NGRAPH_CORE_SENSITIVITY_THREADS` to integers in `[1, 4096]` or unset them. Invalid values raise `ValueError` naming the variable when read. On Windows, assigning an empty string removes the variable, so the evaluator uses one worker. C++ evaluators take an explicit worker count.
 - **C++ configuration**: **BREAKING** Use `FlowPolicyConfig(routing)` and `EvaluationOptions(config)` with optional trailing arguments. These types no longer support aggregate or designated initialization. Construct `Routing` with a model and select alternatives by type because the variant order changed.
 
@@ -33,7 +39,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - **Forwarding**: Equal and weighted next-hop splits now break ties by destination node ID, then link input order, in both placement and replay. First-hop cost no longer decides who gets the extra unit.
-- **Python inputs**: Numeric readers report the index of a masked or invalid vector entry. `repr(FlowPolicyConfig(...))` shows the actual code of an unknown admission value.
+- **Python inputs**: Numeric readers reject masked NumPy entries with `TypeError`. `to_units` identifies invalid vector entries by index.
+- **Python diagnostics**: `repr(FlowPolicyConfig(...))` shows the actual code of an unknown admission value.
 
 ## [0.13.0] - 2026-11-04
 

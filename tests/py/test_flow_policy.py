@@ -230,7 +230,7 @@ def test_configurations_are_structural_and_explicit():
     with pytest.raises(TypeError):
         ngc.DistributedTE(
             ngc.TunnelCount(1), min_flow_bandwidth=2
-        )  # T0's field is gone
+        )  # The setup threshold is min_unreserved_bandwidth.
 
 
 class _ConversionFailed(Exception):

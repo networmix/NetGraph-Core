@@ -267,4 +267,20 @@ TEST(ForwardingReplay, InvalidInputsAreRefusedBeforeDelivery) {
   EXPECT_EQ(one(g, row).edge_flows, (Pairs {{0, 5}, {1, 5}}));
 }
 
+TEST(ForwardingReplay, PriorityUsesInstalledCapacitiesOrNativeOverride) {
+  const auto g = std::make_shared<const Graph>(graph(2, {{0, 1, 6}}));
+  const std::array claims {std::pair {ClaimId {0}, Claim {{0}, {1}, 3, ShortestPaths {}}}};
+  const auto priority = place_priority(g, claims, {}, {}, {}, OutputOptions {.program = true});
+  const auto rows = replay_forwarding(*g, priority, nullptr, {}, {}, {});
+  ASSERT_EQ(rows.size(), 1U);
+  EXPECT_EQ(rows[0].delivered, 3);
+  EXPECT_EQ(rows[0].edge_flows, (Pairs {{0, 3}}));
+
+  const auto limited = replay_forwarding(*g, priority, nullptr, {}, {}, std::array<Amount, 1> {1});
+  ASSERT_EQ(limited.size(), 1U);
+  EXPECT_EQ(limited[0].delivered, 1);
+  EXPECT_EQ(limited[0].edge_flows, (Pairs {{0, 1}}));
+  EXPECT_EQ(limited[0].edge_drops, (Pairs {{0, 2}}));
+}
+
 } // namespace

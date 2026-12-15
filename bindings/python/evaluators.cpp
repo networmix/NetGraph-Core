@@ -130,17 +130,18 @@ void register_evaluators(py::module_& m) {
         return std::move(obj);
       },
       py::arg("graph"), py::arg("sources"), py::arg("destinations"), py::arg("options"),
-      "The evaluation of a fresh FlowPolicy with options.config on a fresh ledger of graph at options.offer\n"
-      "(None: +inf; DistributedTE and CentralizedTE with tunnel_count: evaluate(offer, design_demand=...))\n"
-      "-> PlacementResult. LOSSLESS delivers up to a finite offer; LOSSY accounts for exactly that offer\n"
-      "(ShortestPaths EQUAL/WEIGHTED LOSSY without an offer: the first-hop experiment). The options are checked as\n"
-      "the EvaluationOptions docstring states.\n"
+      "Evaluate options.config on a fresh ledger for graph and return a PlacementResult.\n"
+      "Tunnel models use FlowPolicy.evaluate. Other models use FlowPolicy.place.\n"
+      "With a finite offer, LOSSLESS delivers up to that amount and LOSSY accounts for it in full.\n"
+      "An omitted offer requests uncapped LOSSLESS delivery. DistributedTE requires a finite\n"
+      "`design_demand` and also a finite `offer` under LOSSY. For CentralizedTE with `tunnel_count`,\n"
+      "LOSSY can use a finite `design_demand` as its offer. See `EvaluationOptions` for the other cases.\n"
+      "Without an offer, ShortestPaths EQUAL/WEIGHTED under LOSSY runs the first-hop experiment.\n"
       "Without an offer, CentralizedTE(source_allocation=OPTIMIZED) gives the exact maximum flow (a finite offer below\n"
       "it stops the solve there, with no cut); with source_allocation=EQUAL, the largest\n"
       "total whose round-robin source shares are all carried; with WEIGHTED (CentralizedTE without tunnel_count),\n"
       "the largest total whose highest-averages shares of source_weights are all carried.\n"
-      "A supplied frozen cache raises ShortestPathCacheMiss\n"
-      "for an absent key, unchanged.\n"
+      "A missing key in a frozen cache raises ShortestPathCacheMiss and counts one miss.\n"
       "A failed call raises; a supplied ShortestPathCache then behaves as the ShortestPathCache docstring states.");
 
   m.def(

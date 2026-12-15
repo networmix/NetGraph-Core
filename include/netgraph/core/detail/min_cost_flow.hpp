@@ -31,8 +31,8 @@ namespace netgraph::core::detail {
 // Potential of a vertex that no Dijkstra run of the call settled. Potentials are otherwise
 // non-negative path costs, so the sentinel never collides.
 inline constexpr Cost kNeverReached = -1;
-// Upper bound of the internal value cap; also the capacity of the virtual source and sink arcs,
-// strictly above every attainable value (below 2^62), so a virtual arc never saturates.
+// Upper bound of the internal value cap and default capacity of virtual arcs. Only
+// source arcs with explicit caps can saturate, since every flow value is below 2^62.
 inline constexpr Amount kMaxFlowCap = INT64_MAX - 1;
 
 // Repeatable work counters for one call; they detect changes in work, not correctness.
@@ -248,7 +248,8 @@ private:
 // std::invalid_argument, before the solver sizes anything, for a network beyond the limits of
 // network_vertices(): the graph's nodes, the eligible edges, the eligible sources and
 // destinations. `source_caps` (aligned with `sources`; empty: unlimited) gives each source's
-// virtual arc its capacity, the equal source allocation's round-robin shares; it is not captured.
+// virtual arc its capacity (round robin for Equal, highest averages for Weighted). Solves
+// with prescribed source caps do not request a capture.
 // A nonempty edge-only `last_resort` minimizes flow on that mask's excluded edges before ordinary
 // cost without changing admission. The caller validates it. A marked solve is not captured.
 [[nodiscard]] MinCostFlowResult solve_min_cost_flow(const Graph& graph, std::span<const Amount> view,

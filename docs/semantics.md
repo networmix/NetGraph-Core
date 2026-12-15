@@ -386,11 +386,10 @@ parallel edges). Both are immutable, bound to their graph and checked once when 
   the walk. `to_dag()` gives the equivalent `PredecessorDAG`. A single-member walk is `[[e1], [e2], ...]`.
 - **`resolve_to_paths(graph, dag, source, destination, split_parallel_edges=False,
   max_paths=None)`** lists the `source -> destination` walks of a DAG as `Path` values in
-  increasing `(cost, hop count, edge-id
-  sequence)`, where a hop costs its cheapest member and is represented in the key by its lowest
+  increasing `(cost, hop count, EdgeId sequence)`, where a hop costs its cheapest member and is represented in the key by its lowest
   member id. With `split_parallel_edges=False` the parallel members of a pair stay together in
   one hop (ascending); with `True` every member combination is a separate path, and the paths are
-  sorted by each path's own `(cost, hop count, edge-id sequence)`. `max_paths` (at least 1) keeps
+  sorted by each path's own `(cost, hop count, EdgeId sequence)`. `max_paths` (at least 1) keeps
   the first paths of that order. An out-of-range endpoint, `source == destination`, a foreign DAG or
   `max_paths < 1` raises `ValueError`. Valid graph endpoints with no walk in the DAG give `[]`.
 
@@ -1184,8 +1183,10 @@ WEIGHTED 8 [(0, 2), (1, 2), (2, 4)]
 controller, and each head (a roster source) sets up its own N tunnels. A design demand D is split
 equally over the heads and each head's share equally over its N tunnels; each tunnel asks for
 that bandwidth. One tunnel at a time, in rounds over the heads, the head keeps the links with
-enough unreserved bandwidth and takes the shortest path: the tunnel comes up and holds exactly its
-request on every link of its path, or it stays down and holds nothing. Real traffic then enters
+enough unreserved bandwidth and takes the shortest path by default. With
+[`last_resort`](#last-resort-te-edges) it prefers fewer marked traversals within the ceiling.
+A tunnel that comes up holds its request on every link of its path. A down tunnel holds nothing.
+Real traffic then enters
 equally at the heads and splits equally over each head's tunnels that are up; a head with no
 tunnel up loses its share, and no one moves it elsewhere. Holds are the ledger's second
 projection ([section 6](#6-the-ledger)): they decide which tunnels come up, never what traffic
@@ -1414,12 +1415,11 @@ its 4, and the wide branch carries 10 of its 12 and drops 2.
   then roster position `i`, with the entry identifier `j * H + i` (`H` counts dead heads too, so
   a dead head leaves holes). Every tunnel is `UP` with weight 1, `planned_bandwidth = u` and
   `requested_bandwidth = reserved_bandwidth = 0`; a plan books no hold.
-- **Up to L.** For each `k` in `1..L` the program at `U(k)` scores `G(min(D, F'(k)))`: `G(z)` is
+- **Up to L.** For each `k` in `1..L` the **unmarked** program at `U(k)` scores `G(min(D, F'(k)))`: `G(z)` is
   the part of a round-robin total `z` that the live heads receive, `F'(k)` the largest total whose
   live shares fit on that program (dead shares ignored); an unlimited design scores `G(F'(k))`.
-  Count scoring uses the ordinary cost layout without the mark price. Of the counts with the best
-  score, prefer the fewest marked units (marked edge-slots times that count's working size `u`),
-  then the smallest `k`. Without marks this selects the smallest count with the best score.
+  Of the counts with the best score, prefer the fewest marked units (marked edge-slots times
+  that count's working size `u`), then the smallest `k`. Without marks this selects the smallest count with the best score.
   The chosen count is laid out at its own `u` (`plan.tunnels_per_head`). If the policy
   without marks admits or delivers more under the rule above, its ordinary count and layout
   replace the marked result. Delivery is not monotone in `k`; the selector uses score bounds to
@@ -1649,7 +1649,7 @@ print(r.call_delivered, r.plan.max_lossless_offer)
   sum of the record's `edge_flows` entering it.
 - **`ShortestPaths` split routing pools its sources.** Each record (one per roster source) holds the
   part of the program's traffic that is that source's. At every router the members' amounts are
-  given back to the sources member by member, in member order, by highest averages over what each
+  attributed to sources in [next-hop order](#which-link-gets-the-extra-unit) by highest averages over what each
   source still holds there; on an edge that drops traffic (Lossy), what the edge carries is
   divided by highest averages over what each source brought to it
   ([splitting whole units](#splitting-whole-units)). So the records sum exactly to the totals, and
@@ -1953,9 +1953,10 @@ delivers installed programs without recomputing routes or admitting traffic agai
 holds or changes the graph or programs. Each `ForwardingReplay(program, injections, *, synthetic_ingress=())`
 gives the exact `(physical_source, amount)` pairs the row sends. Amounts and their sum per row must
 be in `[0, 2^62)`. List each physical source at most once. Omitted sources send zero. The program and the `down` Eligibility must belong
-to the graph. The optional `capacities` default to graph capacities and use EdgeId order, between zero and the graph capacity
-on each edge. Use zero capacity for loss that the devices do not see. It drops traffic at the
-edge without changing any split or tunnel status.
+to the graph. `capacities=None` uses the graph's capacities. An explicit sequence must give one
+amount per edge in EdgeId order, from zero to the installed capacity of that edge. An empty
+sequence is valid on a graph with no edges. Use zero capacity for loss that the devices do not
+see. It drops traffic at the edge without changing any split or tunnel status.
 
 - A sender in `local_repair` removes down members from each of its installed next-hop groups
   that has another member left. Surviving members keep their weights and tie order. A group with
@@ -2728,9 +2729,11 @@ print([r.edge_flows for r in ngc.replay_forwarding(g, p, down=down, switchover=[
 Pass the captured priority itself to [`replay_forwarding`](#per-device-reaction-with-fixed-injection)
 on the original graph. This preserves the distribution across shared sets. The replay
 redistributes each set's original entitlement once, without admission or new holds.
-Replay checks graph ownership first. A priority placed on another graph raises
+After Python argument conversion, replay checks graph ownership first. A priority placed on another graph raises
 `ValueError("priority belongs to another graph")`. On the original graph, a missing
-capture raises `ValueError("priority was not captured")`.
+capture raises `ValueError("priority was not captured")`. A captured priority then checks
+`down`, `local_repair`, `switchover`, the capacity sequence length and the capacity values in
+that order.
 If a claim sends traffic through one active tail to another, replay rejects contention
 on a link used by that row when several rows use the link and traffic drops there
 (`ValueError("contended through-tail replay is not supported")`).
@@ -2838,9 +2841,8 @@ exceed 64 bits.
 
 ## 8. Failures, threads and lifetimes
 
-If a public call fails, every ledger, policy, cache and internal buffer remains
-as it was before the call. The caller's thread receives one exception. Workers
-join first, and no exception escapes a worker. If several pairs or candidates fail,
+If a public call fails, it publishes no partial result and leaves ledgers and policies unchanged.
+The caller's thread receives one exception. Workers join first, and no exception escapes a worker. If several pairs or candidates fail,
 the error with the lowest failing index wins. Two limits apply to this guarantee.
 
 - **Python object allocation.** Some allocations inside pybind11 can crash the process
@@ -2855,8 +2857,9 @@ the error with the lowest failing index wins. Two limits apply to this guarantee
   after some cache lookups succeeded (a policy constructor failing after its lookup, an evaluator
   failing midway), a building cache keeps those complete entries and their statistics. It never holds a
   partial entry, every value it handed out stays valid, and a kept entry never changes any later
-  result. A failed lookup counts one miss. A frozen cache never changes its entries; a failed
-  call changes none of its statistics, except one miss when the call raised `ShortestPathCacheMiss`.
+  result. A failed search or insertion counts one miss. Invalid queries count nothing.
+  A frozen cache keeps its entries. A failed call changes none of its statistics except for
+  one miss when the call raises `ShortestPathCacheMiss`.
 
 ### Sharing state between threads
 
@@ -2925,7 +2928,7 @@ an invalid value for a policy call.
 | Count, node or edge ID, FlowId component or integer amount | An integer or a value with `__index__`, including NumPy integers | A boolean or float raises `TypeError`. An out-of-range integer raises `ValueError`. |
 | Policy offer or design demand | Integer units, or `float('inf')` where permitted | NaN, negative infinity and finite floats raise `ValueError`. An explicit evaluator offer must be finite. |
 | Resolution | Python or NumPy integer or floating scalar | A zero-dimensional array raises `TypeError`. A number outside the allowed powers of two raises `ValueError`. |
-| Physical values for `to_units` | The same scalar types, a sequence or a numeric NumPy array of rank 0 or 1 | A boolean, masked entry, `Decimal` or `Fraction` raises `TypeError`. See the [conversion limits](#the-conversion-exactly). |
+| Physical values for `to_units` | The same scalar types, a sequence of those values or an integer or floating-point NumPy array of rank 0 or 1 | A boolean, masked entry, `Decimal` or `Fraction` raises `TypeError`. See the [conversion limits](#the-conversion-exactly). |
 | Integer vector | A one-dimensional sequence or NumPy integer array | Wrong rank, nested entries and non-integers raise `TypeError`. Wrong length and out-of-range values raise `ValueError`. |
 | Boolean option | `bool` or `numpy.bool_` | Other values, including 0 and 1, raise `TypeError`. |
 | Stretch factor | A [fraction or integer](#cost-ceilings-and-the-exact-stretch) | A floating-point factor raises `TypeError`. |
@@ -2938,7 +2941,7 @@ A missing required argument or unknown keyword raises `TypeError`. An invalid
 combination, foreign object or call in the wrong state raises `ValueError`.
 Other exceptions have more specific meanings.
 
-- `ForwardingConvergenceError` is a `ValueError` for a [loss cycle](#losses-on-shared-edges)
+- `ForwardingConvergenceError` is a `ValueError` for a [two-state cycle](#losses-on-shared-edges)
   or an exhausted round limit.
 - `ShortestPathCacheMiss` is a separate exception for a missing frozen entry.
 - `MemoryError` indicates a checked allocation failure.
@@ -3157,6 +3160,39 @@ In Python, `evaluate_pairs` and `evaluate_edge_failures` use these defaults.
 
 The C++ calls take a worker count directly. A failed evaluation returns no partial
 batch. [Exceptions and cache effects](#8-failures-threads-and-lifetimes) apply to all workers.
+
+### When routing limits delivery
+
+A can reach C directly on a 10 Gb/s link or via B on two 20 Gb/s links.
+Each directed link costs 1, so the direct route is the only shortest path.
+
+```python
+import netgraph_core as ngc
+
+A, B, C = 0, 1, 2
+triangle = ngc.Graph(
+    num_nodes=3,
+    edge_sources=[A, A, B],
+    edge_destinations=[C, B, C],
+    edge_capacity_units=[10, 20, 20],
+    edge_costs=[1, 1, 1],
+    resolution=1.0,
+)
+controller = ngc.CentralizedTE(source_allocation=ngc.SourceAllocation.OPTIMIZED)
+for routing in (ngc.ShortestPaths(), controller):
+    options = ngc.EvaluationOptions(ngc.FlowPolicyConfig(routing=routing))
+    result = ngc.evaluate_demand(triangle, A, C, options)
+    print(result.call_delivered)
+```
+
+```text
+10
+30
+```
+
+With no offer, lossless admission on the shortest path delivers 10 Gb/s. The
+controller also uses the longer route, bringing delivery to 30 Gb/s, the total
+capacity leaving A.
 
 ### Interpreting edge failures
 

@@ -278,6 +278,12 @@ def test_input_validation_and_retry():
         (
             g,
             base,
+            {"down": other.eligibility(), "local_repair": [4], "capacities": []},
+            "down belongs to another graph",
+        ),
+        (
+            g,
+            base,
             {"local_repair": [4]},
             "local_repair: node 4 out of node range [0, 4)",
         ),
@@ -341,6 +347,14 @@ def test_input_validation_and_retry():
             ngc.replay_forwarding(target, [row], **kw)
     with pytest.raises(TypeError, match="injection amount must be an integer"):
         ngc.ForwardingReplay(p, [(0, True)])
+    with pytest.raises(
+        ValueError, match="^capacities must have one amount per graph edge$"
+    ):
+        ngc.replay_forwarding(g, [None], capacities=[])
+    with pytest.raises(
+        TypeError, match="^replays must be a sequence of ForwardingReplay$"
+    ):
+        ngc.replay_forwarding(g, [None], capacities=[10])
     assert ngc.replay_forwarding(g, [base])[0].edge_flows == valid.edge_flows
 
 

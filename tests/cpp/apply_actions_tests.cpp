@@ -1229,7 +1229,7 @@ TEST(ApplyActions, ZeroSharesAddNoArc) {
   // A member that can carry nothing in a program that is not pooled: Z's program from sZ has a
   // supplied DAG route (sZ's exit to dZ0 below its L0 branch, L0 then X) and a tunnel over that
   // exit; offer 2 gives each entry 1 and the DAG route's unit takes the exit (round robin at sZ,
-  // the lower EdgeId first), so the L0 branch never carries anything: the period-2 error at round 3,
+  // node 3 before node 6), so the L0 branch never carries anything: the period-2 error at round 3,
   // as without Z. sA 0, sB 1, sZ 2, dZ0 3, n1..n6 4..9, dA 10, dB 11, dZ 12; rows X, L0, L1 first.
   {
     World w(shared(make_graph(13, {{4, 5, 1, 1},   {6, 7, 1, 1},   {8, 9, 2, 1},   {0, 4, 100, 1}, {5, 6, 100, 1},
@@ -1258,9 +1258,9 @@ TEST(ApplyActions, ZeroSharesAddNoArc) {
 //   its share is 0; with offer 2 each source gets 1 and the new link is B's own black hole (it keeps
 //   its own router arc: one more arc);
 // - a branch from node 10 to a destination of its own, node 13: round robin sends B's unit to link 3
-//   (the lower EdgeId), so the branch carries nothing;
+//   (node 11 before node 13), so the branch carries nothing;
 // - a merge into node 10 from B's source over node 12: round robin sends B's unit to link 2's side
-//   (the lower EdgeId), so that path carries nothing;
+//   (node 8 before node 12), so that path carries nothing;
 // the last two pooled (from_dag) and not (the DAG route beside a tunnel of weight 0 over B's links).
 // Links 2 and 3 stay a pair, and the outcome and the structure are those of B without the member.
 // sA 0, sB 1, sC 2, d 3; link e from 4 + 2e (link 2 into node 10).

@@ -13,8 +13,10 @@ to this file (``py.typed`` marks the package as typed).
 - Forwarding programs: ``ForwardingProgram`` (with its ``Tunnel`` entries,
   ``ForwardingProgram.from_routes`` over ``RouteDefinition`` values and
   ``ForwardingProgram.from_dag``), ``TunnelStatus``.
+- Controlled priorities: ``place_priority`` shares capacity among ``Claim`` objects, with
+  optional shared ``LspSet`` tunnels. ``PriorityPlacement`` holds the rows and remaining budgets.
 - Installed forwarding through failures: ``replay_forwarding`` over
-  ``ForwardingReplay`` rows, returning ``ForwardingDelivery`` rows.
+  ``ForwardingReplay`` rows or a captured ``PriorityPlacement``, returning ``ForwardingDelivery`` rows.
 - The policy engine: ``FlowPolicy``, ``FlowPolicyConfig``, the routings ``ShortestPaths``,
   ``DistributedTE`` (T1, with ``TunnelCount``), ``CentralizedTE`` (with ``tunnel_count``: T2), ``Pinned``, and
   ``PlacementResult`` (with its ``SourceFlow`` and ``TunnelFlow`` rows and its ``TunnelPlan``),
@@ -122,9 +124,9 @@ class RouteAllocation:
     over the free capacity plus the policy's own allocation (it may move its own earlier placement,
     never another's). WEIGHTED (WCMP, weighted-cost multipath): every node splits in proportion to
     weights fixed when the routes are prepared (highest averages (D'Hondt): assign each next unit
-    to the largest weight / (assigned + 1), ties to the lower EdgeId; the weights come from
-    WeightBasis). EQUAL (ECMP, equal-cost
-    multipath): every node splits equally, by round robin.
+    to the largest weight / (assigned + 1)). WeightBasis determines the weights. EQUAL (ECMP,
+    equal-cost multipath) uses round robin. Both rules break next-hop ties by destination node ID,
+    then by link input position.
 
     Members:
 
@@ -296,7 +298,8 @@ class WeightBasis:
 
 class RouteTieBreak:
     """
-    How a route choice breaks a cost tie; cost always comes first. FEWER_HOPS: then fewer hops,
+    How to break an ordinary cost tie. DistributedTE ranks marked-edge counts before cost.
+    FEWER_HOPS: fewer hops,
     then the smaller EdgeId sequence. HIGHER_CAPACITY / HIGHER_AVAILABLE_CAPACITY /
     HIGHER_HEADROOM: then the larger path bottleneck of static capacity / availability /
     availability over static capacity (exact; 0 at static capacity 0), then fewer hops, then the
@@ -1129,9 +1132,8 @@ class TunnelCount:
     """
     The tunnel count of T1 (DistributedTE) and T2, per head: per_head in [1, 10000] (checked when a
     policy or an evaluator uses it). up_to=True (T2 only; T1 rejects it): one common count k in
-    1..per_head for every head: the smallest common count whose program carries the live heads'
-    design shares; if none does, the largest live-share score, then the smallest count. With a
-    CentralizedTE last_resort, counts with the best score first rank by fewest marked planned units.
+    1..per_head for every head. Maximize the ordinary live-share score, capped at the live heads'
+    design shares. Break ties by fewest marked planned units with last_resort, then smallest count.
     This does not promise whole-demand lossless delivery.
     """
 
@@ -1154,9 +1156,8 @@ class TunnelCount:
     @property
     def up_to(self) -> bool:
         """
-        True: the smallest count up to per_head whose program carries the live heads' design shares (else the
-        best live-share score, then the smallest). With a CentralizedTE last_resort, counts with the best
-        score first rank by fewest marked planned units. T2 only.
+        True (T2 only): maximize the ordinary live-share score over counts from 1 to per_head.
+        Break ties by fewest marked planned units with last_resort, then smallest count.
         """
 
 class ShortestPaths:
@@ -1247,11 +1248,13 @@ class DistributedTE:
     tunnel_count.per_head tunnels; in round order (round j, heads ascending: entry_id j*H + i) each tunnel
     keeps the allowed links whose unreserved capacity (the ledger's, minus the holds of every other
     owner and of this setup's earlier tunnels) is at least max(request, min_unreserved_bandwidth) (a
-    request of 0 with a minimum of 0 has no filter) and takes the shortest path in the tie_break's
-    single-path order; it comes up holding exactly its request on every link (UP), or stays down
+    request of 0 with a minimum of 0 has no filter). Among paths within the ceiling, prefer fewer
+    last_resort edges, then lower cost, then use tie_break. A tunnel comes up holding exactly
+    its request on every link (UP), or stays down
     holding nothing: INSUFFICIENT_BANDWIDTH (no path passes the filter) or COST_CEILING_EXCEEDED (the cheapest exceeds
     cost_ceiling: AbsoluteCost is inclusive; CostStretch(f) is f times the smallest static shortest cost over
-    all roster heads). Traffic enters equally at the heads and splits equally over each head's up
+    all roster heads). Keep the unmarked setup if it admits more under LOSSLESS or delivers more
+    under LOSSY. Traffic enters equally at the heads and splits equally over each head's up
     tunnels; a head with no tunnel up loses its share. Holds never police traffic.
     """
 
@@ -1318,9 +1321,10 @@ class CentralizedTE:
     """
     Routing: an ideal central controller that sees the whole network, or only a support DAG. It takes
     no route choice, and its source_allocation is required.
-    Without tunnel_count: a positive place re-solves the minimum-cost flow of what the policy
+    Without tunnel_count: a positive place maximizes delivery up to what the policy
     already delivers plus this call's request (delivered() + offer; what an earlier call could not
-    place is not requested again); evaluate and replace solve their whole offer afresh, and forward
+    place is not requested again). Minimize marked edge use before ordinary cost.
+    evaluate and replace solve their whole offer afresh, and forward
     sends its offer over the installed paths without a solve. A solve runs over the eligible graph,
     or exactly over `support` (a
     PredecessorDAG of the policy's graph, trimmed to the walks from the sources to the allowed
@@ -1337,15 +1341,13 @@ class CentralizedTE:
     allowed by the policy's mask): a controller (like a PCE) lays out, for every live head (one
     reaching a destination over links with free capacity >= 1; the other heads are dead and lose
     their share), N single-path tunnels with one common whole-unit planned bandwidth: first as
-    large as possible (U), then for a finite design no larger than needed (u), then the cheapest
-    routes, then with prefer_headroom=True the routes that leave the most spare capacity, then one
-    fixed unit-by-unit tie. TunnelCount(L, up_to=True): the smallest common count k <= L whose
-    program carries the live heads' design shares (else the largest live-share score, then the
-    smallest count). With last_resort, counts with the best score first rank by fewest marked
-    planned units. If the policy without marks admits more (LOSSLESS) or delivers more (LOSSY),
-    its ordinary layout and count are used. There is no promise of whole-demand lossless
-    delivery. Traffic splits equally over the heads and over each head's tunnels; planned
-    bandwidth is never held.
+    large as possible (U), then capped for a finite design (u). At that size minimize marked
+    edge traversals, then ordinary cost, then the headroom penalty if prefer_headroom=True.
+    TunnelCount(L, up_to=True) selects a common count up to L by the best ordinary live-share
+    score, then fewest marked planned units, then smallest count. If the policy without marks
+    admits more (LOSSLESS) or delivers more (LOSSY), its ordinary layout and count are used.
+    This does not guarantee whole-demand lossless delivery. Traffic splits equally over the
+    heads and over each head's tunnels. Planned bandwidth is never held.
     """
 
     def __init__(
@@ -1694,8 +1696,8 @@ class TunnelPlan:
     """
     The tunnel models' setup summary (read-only): tunnels_per_head (T2 up to: the chosen count),
     design_demand (the design demand D in units), design_by_head ((head, RR(D, H, i)) for every
-    roster head in ascending NodeId) and total_reserved_bandwidth (T1's strict holds, counted once
-    per up tunnel: the sum of their requests; 0 for T2). T2 only (None for T1): heads_with_capacity,
+    roster head in ascending NodeId, empty for an unlimited design) and total_reserved_bandwidth
+    (T1 holds counted once per up tunnel, 0 for T2). T2 only (None for T1): heads_with_capacity,
     insufficient_resolution (live heads exist but no whole unit per tunnel fits, U == 0: the
     program has no tunnels), max_fractional_bandwidth_per_tunnel (the exact fluid optimum s*, a
     Fraction), max_bandwidth_per_tunnel (U), planned_bandwidth_per_tunnel (u),
@@ -1711,7 +1713,7 @@ class TunnelPlan:
     @property
     def design_by_head(self) -> tuple[tuple[int, int], ...]:
         """
-        ((head, share), ...): every roster head's share RR(D, H, i), ascending NodeId
+        ((head, share), ...): RR(D, H, i) in ascending NodeId order, empty for an unlimited design
         """
 
     @property
@@ -1774,7 +1776,7 @@ class TunnelPlan:
     @property
     def total_reserved_bandwidth(self) -> int:
         """
-        the strict holds of the up tunnels, each tunnel's request counted once
+        the sum of reserved bandwidth, counted once per up tunnel
         """
 
     @property
@@ -1901,9 +1903,9 @@ class PlacementResult:
         a zero offer included: the whole offer); place(0) keeps the stored curve (None before the epoch's
         first solve or forward; after a forward, None for a nonempty roster and [] for an empty one);
         a forward with a nonempty roster solves nothing and reports None; with an empty roster every
-        call but place(0) reports []; in ascending cost, delivering `units` more raised the minimum total flow cost by `cost`
-        per unit (more delivery can reroute earlier flow, so these are not the costs of the final
-        paths). None for the other models and prescribed (EQUAL or WEIGHTED) sources
+        call but place(0) reports []. Pairs follow augmentation order. Each cost is the change in ordinary
+        total cost per additional unit, including rerouting of earlier flow. With last_resort it may
+        decrease or be negative. None for other models, a support or prescribed sources.
         """
 
     @property
@@ -1912,7 +1914,7 @@ class PlacementResult:
         if requested (OutputOptions(min_cut=True)), unrestricted CentralizedTE with the optimized source allocation, when the solve
         reached the maximum flow: the minimum cut closest to the sources, every allowed edge leaving
         the nodes the roster sources reach in the residual network (free capacity plus the policy's
-        own allocation), an edge with nothing free (capacity 0, or held by others) included,
+        own allocation), an edge with nothing free (capacity 0, or fully used by others) included,
         ascending EdgeId; [] for an empty roster, place(0) excepted. None otherwise (another model,
         prescribed EQUAL or WEIGHTED sources, a support, a solve stopped below the maximum, place(0),
         a forward with a nonempty roster)
@@ -2878,17 +2880,18 @@ def evaluate_demand(
     options: EvaluationOptions,
 ) -> PlacementResult:
     """
-    The evaluation of a fresh FlowPolicy with options.config on a fresh ledger of graph at options.offer
-    (None: +inf; DistributedTE and CentralizedTE with tunnel_count: evaluate(offer, design_demand=...))
-    -> PlacementResult. LOSSLESS delivers up to a finite offer; LOSSY accounts for exactly that offer
-    (ShortestPaths EQUAL/WEIGHTED LOSSY without an offer: the first-hop experiment). The options are checked as
-    the EvaluationOptions docstring states.
+    Evaluate options.config on a fresh ledger for graph and return a PlacementResult.
+    Tunnel models use FlowPolicy.evaluate. Other models use FlowPolicy.place.
+    With a finite offer, LOSSLESS delivers up to that amount and LOSSY accounts for it in full.
+    An omitted offer requests uncapped LOSSLESS delivery. DistributedTE requires a finite
+    `design_demand` and also a finite `offer` under LOSSY. For CentralizedTE with `tunnel_count`,
+    LOSSY can use a finite `design_demand` as its offer. See `EvaluationOptions` for the other cases.
+    Without an offer, ShortestPaths EQUAL/WEIGHTED under LOSSY runs the first-hop experiment.
     Without an offer, CentralizedTE(source_allocation=OPTIMIZED) gives the exact maximum flow (a finite offer below
     it stops the solve there, with no cut); with source_allocation=EQUAL, the largest
     total whose round-robin source shares are all carried; with WEIGHTED (CentralizedTE without tunnel_count),
     the largest total whose highest-averages shares of source_weights are all carried.
-    A supplied frozen cache raises ShortestPathCacheMiss
-    for an absent key, unchanged.
+    A missing key in a frozen cache raises ShortestPathCacheMiss and counts one miss.
     A failed call raises; a supplied ShortestPathCache then behaves as the ShortestPathCache docstring states.
     """
 

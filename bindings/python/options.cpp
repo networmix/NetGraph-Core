@@ -20,9 +20,9 @@ void register_options(py::module_& m) {
                            "over the free capacity plus the policy's own allocation (it may move its own earlier placement,\n"
                            "never another's). WEIGHTED (WCMP, weighted-cost multipath): every node splits in proportion to\n"
                            "weights fixed when the routes are prepared (highest averages (D'Hondt): assign each next unit\n"
-                           "to the largest weight / (assigned + 1), ties to the lower EdgeId; the weights come from\n"
-                           "WeightBasis). EQUAL (ECMP, equal-cost\n"
-                           "multipath): every node splits equally, by round robin.")
+                           "to the largest weight / (assigned + 1)). WeightBasis determines the weights. EQUAL (ECMP,\n"
+                           "equal-cost multipath) uses round robin. Both rules break next-hop ties by destination node ID,\n"
+                           "then by link input position.")
       .value("EQUAL", RouteAllocation::Equal)
       .value("WEIGHTED", RouteAllocation::Weighted)
       .value("OPTIMIZED", RouteAllocation::Optimized);
@@ -56,7 +56,8 @@ void register_options(py::module_& m) {
       .value("RESIDUAL_SNAPSHOT", WeightBasis::ResidualSnapshot);
 
   py::enum_<RouteTieBreak>(m, "RouteTieBreak",
-                           "How a route choice breaks a cost tie; cost always comes first. FEWER_HOPS: then fewer hops,\n"
+                           "How to break an ordinary cost tie. DistributedTE ranks marked-edge counts before cost.\n"
+                           "FEWER_HOPS: fewer hops,\n"
                            "then the smaller EdgeId sequence. HIGHER_CAPACITY / HIGHER_AVAILABLE_CAPACITY /\n"
                            "HIGHER_HEADROOM: then the larger path bottleneck of static capacity / availability /\n"
                            "availability over static capacity (exact; 0 at static capacity 0), then fewer hops, then the\n"

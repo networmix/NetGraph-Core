@@ -12,7 +12,8 @@
    I128 holds signed costs for deletion repairs: vertex cost offsets (potentials), distance
    keys and sums of each shortest-path search's largest distance (tier maxima). These stay
    within (22 n + 15) C for n vertices and cost sum C < 2^62. Only addition, subtraction and
-   comparison are needed, always using two 64-bit parts.
+   comparison are needed, always using two 64-bit parts. Marked routes also use I128
+   to price each marked traversal at 2^64 plus its ordinary cost.
 */
 #pragma once
 

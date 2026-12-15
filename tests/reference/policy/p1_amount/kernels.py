@@ -1,11 +1,9 @@
-"""Placement kernels in units (APPROACH revision 24, sections 2.1, 7 and 16).
+"""Placement kernels in units.
 
 The kernel names and the admission rule, a flow's plan as a record (its route, its members and,
 for Weighted, its weights), the split graph of a route (``prune``: the edges on the walks from a
-source to the destination set) and a route's cost. The per-flow kernels of the per-source
-transaction (allocation, the T_max search, the per-flow MaxFlow solve, the Lossy split) left with
-``CapacityAware`` when T0 was deleted (README "T1 replaces CapacityAware"): the pooled
-CostOnly program and the controllers of ``policy.py`` forward and solve on their own.
+source to the destination set) and a route's cost. The pooled CostOnly program and the
+controllers in ``policy.py`` implement forwarding and flow optimization.
 """
 
 from __future__ import annotations
@@ -30,7 +28,7 @@ def check_kernel(kernel: str, admission: str) -> None:
     if admission not in (LOSSLESS, LOSSY):
         raise ContractError(f"unknown admission {admission!r}")
     if admission == LOSSY and kernel == MAX_FLOW:
-        raise ContractError("Lossy is rejected with MaxFlow (rule 13)")
+        raise ContractError("Lossy is rejected with MaxFlow")
 
 
 @dataclass

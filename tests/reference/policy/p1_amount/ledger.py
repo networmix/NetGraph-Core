@@ -1,4 +1,4 @@
-"""The integer ledger ``FlowGraph`` (APPROACH revision 24, section 8).
+"""The integer ledger ``FlowGraph``.
 
 The ledger is mutated only through policies: ``_bind`` registers a policy,
 ``_commit`` exchanges a policy's records atomically (feasibility checked before any

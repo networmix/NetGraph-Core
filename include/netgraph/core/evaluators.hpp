@@ -1,5 +1,5 @@
 /* The evaluators: evaluate_demand (a fresh FlowPolicy's evaluation on a fresh ledger, at the offer;
-   the exact maximum flow is evaluate_demand of CentralizedTE with the optimized source allocation),
+   for maximum flow use unrestricted CentralizedTE with optimized sources and no offer),
    evaluate_pairs (evaluate_demand per pair) and evaluate_edge_failures (the delivery reduction of
    deleting each candidate edge). */
 #pragma once
@@ -78,10 +78,11 @@ struct SensitivityResult {
 // per_pair_eligibility[i]; null entries are allowed, and an empty span supplies no per-pair values.
 // The Python binding checks the length of every supplied sequence.
 // Before evaluation workers start, validate in order: workers >= 1;
-// options.eligibility's and the cache's graph; Pinned (rejected: a program has fixed endpoints); the configuration;
+// options.eligibility's and the cache's graph; Pinned (rejected: a program has fixed endpoints);
+// support ownership, last_resort and the configuration;
 // offer and design_demand (the rules of evaluate_demand); and per_pair_eligibility's length. Then validate each pair
 // completely in index order: endpoint sets, overlap, Eligibility's graph, the pooled single-path rule for its sources
-// and, for the tunnel models, the tunnel limit. This reports the lowest failing pair index. Last, under the cache's
+// and, for the tunnel models, T2's source restriction and the tunnel limit. This reports the lowest failing pair index. Last, under the cache's
 // lease: a supplied building cache requires workers == 1. First-pass tunnel searches run in parallel
 // over the checked prefix, before any lease; their immutable rosters are retained for evaluation.
 // A supplied building cache requires workers == 1 because it allows one writer. Workers share
@@ -103,7 +104,7 @@ struct SensitivityResult {
 // its delivery_reduction can be nonzero; with the equal source allocation, a deletion that removes a
 // source from the roster can raise the total, a negative delivery_reduction). delivery_reduction is
 // the baseline's call_delivered minus the call_delivered with that edge deleted, using the same
-// config, offer, design and cache. When the unrestricted optimized CentralizedTE baseline is a
+// config, offer, design and cache. When the unmarked unrestricted optimized CentralizedTE baseline is a
 // maximum flow (no offer, or an offer above what it delivers), a saturated edge whose endpoints
 // lie in different strongly connected components of the residual network loses its whole flow.
 // Any other candidate loses its flow minus what can be rerouted between its endpoints.

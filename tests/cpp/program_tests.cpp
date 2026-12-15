@@ -1077,8 +1077,8 @@ TEST(ProgramCycles, SubdivisionInvariant) {
 // ends at the destination; one Pinned LOSSY program of four tunnels, weights 13, 11, 10, 5, and
 // replace(39) (the heads' amounts 13, 11, 10, 5), black holes on rows 2, 6 and 17. Tunnels 0 and 3
 // reach a black hole (BLACKHOLED); their arrivals there are dropped without a barrier, so the cyclic
-// group keeps its four physical barriers: the round-limit error after 64 * 4 = 256 rounds (the old
-// form, a black-holed link at capacity 0 inside the group, made a fifth barrier: 320). Without the
+// group keeps its four physical barriers: the round-limit error after 64 * 4 = 256 rounds.
+// Counting a black hole as a fifth barrier would allow 320 rounds. Without the
 // black holes the same call settles. LOSSLESS keeps its bound: a black-holed link serves 0, so the bound is
 // 0 (tunnel 0, on a black hole, takes the first unit).
 TEST(ProgramCycles, BlackHolesAddNoBarrier) {
@@ -2518,8 +2518,8 @@ TEST(SharedPreparation, MaskedRecordsUseEachHeadsSmallReachOfTheCommonBasis) {
       }
       private_routes.push_back({sources[static_cast<std::size_t>(i)], dag_of(*g, route), 1});
     }
-    // Independently supplied per-head DAGs are the source-local basis used by the earlier
-    // pooled representation. Their public masked route values must equal the common basis's.
+    // Per-head DAGs provide an independent basis for checking the pooled program's
+    // masked routes.
     const auto separate = ForwardingProgram::from_routes(*g, sources, destinations, private_routes, options);
 #if NETGRAPH_CORE_PRIVATE_HOOKS
     detail::thread_entry_work() = {};

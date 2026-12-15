@@ -65,7 +65,7 @@ namespace abaapi {
 namespace nc = netgraph::core;
 
 // Map explicit detail requests onto either result API for cross-revision comparisons.
-// Earlier APIs retain both fields intrinsically; no product compatibility code is involved.
+// Set flags only when the compared build makes these fields optional.
 template<class Options = nc::OutputOptions>
 inline Options completed_outputs(Options outputs = {}, bool program = true, bool by_source = true) {
   if constexpr (requires { outputs.program; outputs.by_source; }) {
@@ -110,8 +110,7 @@ struct Arrays {
   int num_edges() const { return static_cast<int>(src.size()); }
 };
 
-// The resolution a NetGraph scenario supplies by default: one integer unit is 1/4096 of a
-// capacity unit.
+// Workload resolution: one integer unit represents 1/4096 of a capacity unit.
 inline constexpr double kResolution = 1.0 / 4096.0;
 
 inline nc::Graph graph_of(const Arrays& a) {
@@ -907,8 +906,7 @@ inline nc::OutputOptions entry_outputs(bool edges) {
   out.edge_flows = out.residual = out.edge_reservations = out.saturated_boundary_edges = edges;
   return out;
 }
-// Every aggregate/call field of the ShortestPaths fixtures; optional detail retention
-// deliberately differs between the old and new API and is checked outside timing.
+// Fold aggregate and call fields of the ShortestPaths fixtures. Check optional details outside timing.
 inline void aggregate_digest(Digest& d, const nc::PlacementResult& r) {
   const auto counter = [&](const nc::Counter128& x) { d.add(x.hi); d.add(x.lo); };
   const auto optional_counter = [&](const auto& x) { d.add(x.has_value()); if (x) counter(*x); };
@@ -1095,9 +1093,8 @@ inline std::uint64_t edge_failures_equal_global(const Graph& g, const std::vecto
   return fold_edge_failures(nc::evaluate_edge_failures(g.ref(), sv, tv, completed_outputs(nc::EvaluationOptions {global_equal_config()}, true, true), 1));
 }
 
-// Keep the historical-build adapter compilable against a Core preceding declared
-// source weights. New weighted rows are run only on builds that implement them;
-// the common optimized-increment row executes exactly the same work on both.
+// Weighted rows need declared source weights. The optimized-increment row can
+// also run on a comparison build without that option.
 template<class Model = nc::CentralizedTE>
 inline nc::FlowPolicyConfig captured_config(const std::vector<nc::Amount>& weights, bool weighted) {
   Model model(nc::SourceAllocation::Optimized);

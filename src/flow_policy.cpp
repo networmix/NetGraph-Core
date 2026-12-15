@@ -22,11 +22,12 @@
     when records are read.
   * The controllers (place_optimized_flow): unrestricted CentralizedTE over every eligible edge, CentralizedTE with a
     support over that support trimmed, ShortestPaths Optimized over the union of the roster's routes
-    (prepared as above). A minimum-cost flow of the cumulative value on V = W + own, from one
-    virtual source (the optimized source allocation) or with source i's arc capped at its RR or H share of
-    the largest total whose shares all fit (equal or weighted source allocation, integer bisection), cut into paths
-    per source (decompose()): the program, each path a tunnel weighted by its amount; each source's
-    record is the sum of its paths.
+    (prepared as above). For the cumulative flow on V = W + own, minimize marked edge use before
+    ordinary cost. The virtual source supplies the optimized allocation freely. For prescribed
+    shares, cap source i's arc at its RR or H share of
+    the largest total whose shares all fit (equal or weighted source allocation, integer bisection).
+    decompose() cuts the flow into paths per source. Each path is a tunnel weighted by
+    its amount. Each source's record is the sum of its paths.
   * Pinned (place_pinned): forwarding its program as the policy's view replays it under its mask
     with its black holes, through the forwarding engine (forwarding.hpp), one record per program
     entry (forward_entries); forward() (forward_installed) forwards a computing model's installed
@@ -621,8 +622,8 @@ TunnelPlan distributed_te_plan(const PolicyEngine& pe, Amount D, const Forwardin
   return plan;
 }
 
-// The plan of a T2 layout (zeros without a tunnel) for the design D (nullopt: unlimited), with its
-// K tunnels and its program's forwarding bound F.
+// T2 plan for design D (nullopt: unlimited), K tunnels and forwarding bound F.
+// The fluid optimum can be positive even when no whole-unit tunnel fits.
 TunnelPlan t2_plan(const PolicyEngine& pe, std::optional<Amount> D, const T2Layout& lay, std::size_t K, Amount F) {
   TunnelPlan plan;
   plan.tunnels_per_head = lay.count;
@@ -1746,7 +1747,7 @@ void prepare_arguments(Prepared& pe, const Graph& g, std::span<const NodeId> sou
     std::span<const NodeId> destinations, const Eligibility* eligibility, const ShortestPathCache* cache,
     const detail::TunnelRoster* roster = nullptr, detail::ArgumentWork search = nullptr) {
   // The endpoints, then the ownership of the mask, the program, the support, the cache and the
-  // black holes, then the configuration.
+  // black holes, then last_resort and the configuration.
   pe.sources = detail::node_set(sources, g.num_nodes(), "sources");
   pe.destinations = detail::node_set(destinations, g.num_nodes(), "destinations");
   detail::check_disjoint(pe.sources, pe.destinations, "sources", "destinations");

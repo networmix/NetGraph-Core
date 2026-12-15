@@ -315,6 +315,106 @@ def test_priority_budgets_and_capture_are_independent():
         core.replay_forwarding(other, captured)
 
 
+@pytest.mark.parametrize("capacities", [[], [6, 6]], ids=["empty", "too-long"])
+def test_priority_replay_checks_capture_before_options(capacities):
+    g, _ = graph(2, [(0, 1, 6, 1)])
+    other, _ = graph(2, [(0, 1, 6, 1)])
+    claims = {0: core.Claim(0, 1, 3, core.ShortestPaths())}
+    captured = core.place_priority(g, claims, outputs=core.OutputOptions(program=True))
+    uncaptured = core.place_priority(g, claims)
+    for target, priority, down, message in [
+        (other, captured, g.eligibility(), "priority belongs to another graph"),
+        (other, uncaptured, g.eligibility(), "priority belongs to another graph"),
+        (g, uncaptured, other.eligibility(), "priority was not captured"),
+    ]:
+        with pytest.raises(ValueError) as error:
+            core.replay_forwarding(target, priority, down=down, capacities=capacities)
+        assert str(error.value) == message
+
+
+@pytest.mark.parametrize("capacities", [[], [6, 6]], ids=["empty", "too-long"])
+def test_priority_replay_checks_device_options_before_capacity_length(capacities):
+    g, _ = graph(2, [(0, 1, 6, 1)])
+    other, _ = graph(2, [(0, 1, 6, 1)])
+    captured = core.place_priority(g, {}, outputs=core.OutputOptions(program=True))
+    for down, repair, switch, message in [
+        (other.eligibility(), [2], [-1], "down belongs to another graph"),
+        (g.eligibility(), [2], [-1], "local_repair: node 2 out of node range [0, 2)"),
+        (g.eligibility(), [0], [-1], "switchover: node -1 out of node range [0, 2)"),
+    ]:
+        with pytest.raises(ValueError) as error:
+            core.replay_forwarding(
+                g,
+                captured,
+                down=down,
+                local_repair=repair,
+                switchover=switch,
+                capacities=capacities,
+            )
+        assert str(error.value) == message
+
+
+def test_priority_replay_converts_python_options_before_engine_validation():
+    g, _ = graph(2, [(0, 1, 6, 1)])
+    other, _ = graph(2, [(0, 1, 6, 1)])
+    uncaptured = core.place_priority(g, {})
+    with pytest.raises(TypeError) as error:
+        core.replay_forwarding(other, uncaptured, local_repair=[True], capacities=[])
+    assert str(error.value) == "local_repair[0] must be an integer (got bool)"
+    with pytest.raises(TypeError) as error:
+        core.replay_forwarding(other, uncaptured, capacities=[2.5])
+    assert str(error.value) == "capacities[0] must be an integer (got float)"
+    with pytest.raises(ValueError) as error:
+        core.replay_forwarding(g, uncaptured, capacities=[2**63])
+    assert str(error.value) == "capacities[0] is out of integer range"
+
+
+def test_priority_replay_capacity_values_and_retry():
+    g, _ = graph(2, [(0, 1, 6, 1)])
+    claims = {0: core.Claim(0, 1, 3, core.ShortestPaths())}
+    captured = core.place_priority(g, claims, outputs=core.OutputOptions(program=True))
+    length = "capacities must have one amount per graph edge"
+    bounds = "capacities[0] is outside [0, installed capacity]"
+    for limits, message in [
+        ([], length),
+        ([-1, 7], length),
+        ([-1], bounds),
+        ([7], bounds),
+    ]:
+        with pytest.raises(ValueError) as error:
+            core.replay_forwarding(g, captured, capacities=limits)
+        assert str(error.value) == message
+
+    for options, delivered in [
+        ({}, 3),
+        ({"capacities": None}, 3),
+        ({"capacities": [2]}, 2),
+        ({"capacities": [0]}, 0),
+    ]:
+        (row,) = core.replay_forwarding(g, captured, **options)
+        lost = 3 - delivered
+        assert (row.delivered, row.source_drops, row.by_tunnel) == (delivered, 0, ())
+        assert row.edge_flows == (((0, delivered),) if delivered else ())
+        assert row.edge_drops == (((0, lost),) if lost else ())
+        (source,) = row.by_source
+        assert (source.source, source.offered, source.admitted) == (0, 3, 3)
+        assert (source.delivered, source.source_drops, source.total_edge_drops) == (
+            delivered,
+            0,
+            lost,
+        )
+
+
+def test_priority_replay_accepts_empty_capacities_on_a_graph_without_edges():
+    g = core.Graph(2, [], [], [], [], 1.0)
+    captured = core.place_priority(g, {}, outputs=core.OutputOptions(program=True))
+    assert core.replay_forwarding(g, captured, capacities=None) == ()
+    assert core.replay_forwarding(g, captured, capacities=[]) == ()
+    with pytest.raises(ValueError) as error:
+        core.replay_forwarding(g, captured, capacities=[0])
+    assert str(error.value) == "capacities must have one amount per graph edge"
+
+
 def test_contended_through_tail_replay_refusal():
     g, ids = graph(4, [(0, 2, 1, 1), (0, 1, 2, 1), (1, 2, 2, 1), (2, 3, 2, 1)])
     routing = core.DistributedTE(core.TunnelCount(1))

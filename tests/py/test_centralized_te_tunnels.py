@@ -538,7 +538,7 @@ def test_global_prefer_headroom_texts():
             ngc.FlowPolicy(fg, 0, 2, cfg)
         with pytest.raises(ValueError, match=exact(text)):
             ngc.evaluate_demand(g, 0, 2, ngc.EvaluationOptions(cfg))
-    # No old spelling of the objective is accepted.
+    # T2 uses prefer_headroom for its objective. A route tie-break is invalid here.
     with pytest.raises(TypeError):
         cte(tunnel_count=t2, priority=ngc.RouteTieBreak.HIGHER_HEADROOM)
 

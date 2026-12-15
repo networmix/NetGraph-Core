@@ -435,7 +435,7 @@ TEST(RosterRoutes, MultiRootPruneAndCostsEqualArbitraryDagWalks) {
 }
 
 TEST(RosterRoutes, CollapseUsesCreationScoresAndLowestEdgeIdOnTies) {
-  // M->T capacities100/10, free10/5: capacity and available choose the first, headroom
+  // M->T capacities 100/10, free 10/5: capacity and available choose the first, headroom
   // chooses the second (1/2 > 1/10). Equal scores must choose the first EdgeId.
   const auto g = make_graph(4, {{0, 2, 100, 1}, {1, 2, 100, 1}, {2, 3, 100, 1}, {2, 3, 10, 1}});
   const auto support = PredecessorDAGBuilder::of_edges(g, all_ids(g));
@@ -459,8 +459,8 @@ TEST(RosterRoutes, CollapseUsesCreationScoresAndLowestEdgeIdOnTies) {
   EXPECT_EQ(shortest_union_reference(g, allowed, roots, dsts, choice, W), allowed);
   EXPECT_EQ(shortest_path_routes(g, PredecessorDAGBuilder::of_edges(g, allowed), roots, dsts,
       choice, PriorityReader::of(values)), allowed);
-  // Two sources merge at M. Keeping only its capacity10 link admits10; keeping both
-  // parallel links would give the capacity1 link half the traffic and admit only2.
+  // Two sources merge at M. Keeping only its capacity 10 link admits 10; keeping both
+  // parallel links would give the capacity 1 link half the traffic and admit only 2.
   const auto collapse = make_graph(4, {{0, 2, 100, 1}, {1, 2, 100, 1}, {2, 3, 1, 1}, {2, 3, 10, 1}});
   const PriorityValues cv {&collapse, choice.tie_break, {}};
   const auto U = shortest_path_routes(collapse, *all_edges(collapse), roots, dsts, choice, PriorityReader::of(cv));
@@ -470,8 +470,9 @@ TEST(RosterRoutes, CollapseUsesCreationScoresAndLowestEdgeIdOnTies) {
 }
 
 TEST(RosterRoutes, CanonicalTreeDropsUnusedBranchesAndChoosesFewestHops) {
-  // Both two-hop routes from0 cost2; lowest EdgeId takes 0->3->2, limited to3.
-  // Root1 takes1->4->2: RR(T,2) gives ceil(T/2)<=3, hence T=6, not all-route10.
+  // Both routes from 0 cost 2. The lower EdgeId selects 0->3->2, limited to 3.
+  // Source 1 takes 1->4->2. With one path each, ceil(T/2) <= 3 gives T = 6.
+  // With both paths from 0, ceil(ceil(T/2)/2) <= 3 gives T = 12.
   const auto g = make_graph(5, {{0, 3, 100, 1}, {0, 4, 100, 1}, {3, 2, 3, 1}, {4, 2, 100, 1}, {1, 4, 100, 1}});
   const std::vector<NodeId> roots {0, 1}, dsts {2};
   const auto support = PredecessorDAGBuilder::of_edges(g, all_ids(g));
@@ -483,15 +484,15 @@ TEST(RosterRoutes, CanonicalTreeDropsUnusedBranchesAndChoosesFewestHops) {
   const auto one = shortest_path_routes(g, support, std::vector<NodeId> {0}, dsts,
       {RouteTieBreak::FewerHops, false, true}, {});
   EXPECT_EQ(ids_to_input(g, one), (std::vector<std::int32_t> {0, 2}));
-  // Direct cost2 beats two hops of cost1 despite the two-hop path's lower initial EdgeId.
+  // Direct cost 2 beats two hops of cost 1 despite the two-hop path's lower initial EdgeId.
   const auto hops = make_graph(3, {{0, 1, 10, 1}, {1, 2, 10, 1}, {0, 2, 10, 2}});
   EXPECT_EQ(ids_to_input(hops, shortest_path_routes(hops, *all_edges(hops), std::vector<NodeId> {0},
       std::vector<NodeId> {2}, {RouteTieBreak::FewerHops, false, true}, {})), (std::vector<std::int32_t> {2}));
 }
 
 TEST(RosterRoutes, SingleRootBottleneckKeepsItsPrefixSensitiveContinuation) {
-  // The prefix from0 caps both paths at2, so their hop tie takes the lower-EdgeId branch
-  // through3. From1 the prefix100 exposes bottlenecks5/3, so the branch through4 wins.
+  // The prefix from 0 caps both paths at 2, so their hop tie takes the lower-EdgeId branch
+  // through 3. From 1 the prefix 100 exposes bottlenecks 5/3, so the branch through 4 wins.
   const auto g = make_graph(6, {{0, 2, 2, 1}, {1, 2, 100, 1}, {2, 4, 5, 1},
       {2, 3, 3, 1}, {4, 5, 5, 1}, {3, 5, 3, 1}});
   const auto dag = all_edges(g);
@@ -508,7 +509,7 @@ TEST(RosterRoutes, SingleRootBottleneckKeepsItsPrefixSensitiveContinuation) {
 
 TEST(RosterRoutes, NestedRootsKeepDistinctFullWidthCostsAndAddTheirInjection) {
   // The first source traverses both links; the second begins midway. Their costs are 5/3,
-  // not the minimum distance3 for both; RR(7,2) puts4 on the first link and7 on the last.
+  // not the minimum distance 3 for both; RR(7,2) puts 4 on the first link and 7 on the last.
   const auto g = make_graph(3, {{0, 1, 10, 2}, {1, 2, 10, 3}});
   const std::vector<NodeId> roots {0, 1}, dsts {2};
   const auto route = all_edges(g);
@@ -519,15 +520,15 @@ TEST(RosterRoutes, NestedRootsKeepDistinctFullWidthCostsAndAddTheirInjection) {
   std::vector<Amount> amounts(plan.forwarding_edges.size());
   ASSERT_TRUE(allocate(plan, 7, amounts));
   EXPECT_EQ(amounts, (std::vector<Amount> {4, 7}));
-  // An all-edge cost sum2^62-1 is legal, including path-cost carries beyond32 and48 bits.
+  // An all-edge cost sum 2^62-1 is legal, including path-cost carries beyond 32 and 48 bits.
   const auto wide = make_graph(4, {{0, 2, 1, (Cost {1} << 61) - 1}, {1, 2, 1, 1}, {2, 3, 1, (Cost {1} << 61) - 1}});
   EXPECT_EQ(min_route_costs(wide, *all_edges(wide), roots, std::vector<NodeId> {3}),
       (std::vector<Cost> {(Cost {1} << 62) - 2, Cost {1} << 61}));
 }
 
 TEST(RosterRoutes, SuppliedDagCostsIgnoreDeadEndsAndStopAtFirstDestination) {
-  // Costs0->5: min(1+1,1+1+5)=2; 1->5 costs4. Edge2->4 is a dead end,
-  // and5->6 leaves the first destination. Neither may enter the pruned route.
+  // Costs 0->5: min(1+1,1+1+5)=2; 1->5 costs 4. Edge 2->4 is a dead end,
+  // and 5->6 leaves the first destination. Neither may enter the pruned route.
   const auto g = make_graph(7, {{0, 2, 10, 1}, {1, 2, 10, 3}, {2, 5, 10, 1},
       {2, 3, 10, 1}, {3, 5, 10, 5}, {2, 4, 10, 1}, {5, 6, 10, 1}});
   const auto dag = all_edges(g);
@@ -545,8 +546,8 @@ TEST(RosterRoutes, SuppliedDagCostsIgnoreDeadEndsAndStopAtFirstDestination) {
 }
 
 TEST(RosterRoutes, WeightedMembersDoNotChangeUnprunedRoutesAndCosts) {
-  // All four routes cost2. A zero weight on3->1 removes the whole0->3 branch from
-  // members, leaving capacity10, while U and the source's record route keep all four edges.
+  // Both routes cost 2. A zero weight on 3->1 removes the whole 0->3 branch from
+  // members, leaving capacity 10, while U and the source's record route keep all four edges.
   const auto g = make_graph(4, {{0, 2, 10, 1}, {0, 3, 10, 1}, {2, 1, 10, 1}, {3, 1, 10, 1}});
   const auto U = shortest_path_routes(g, *all_edges(g), std::vector<NodeId> {0}, std::vector<NodeId> {1}, {}, {});
   EXPECT_EQ(U, all_ids(g));
@@ -559,8 +560,8 @@ TEST(RosterRoutes, WeightedMembersDoNotChangeUnprunedRoutesAndCosts) {
   EXPECT_EQ(min_route_costs(g, dag, std::vector<NodeId> {0}, std::vector<NodeId> {1}), (std::vector<Cost> {2}));
   EXPECT_EQ(max_lossless_offer(plan, member_capacities(g, plan)).value, 10);
 
-  // The second root's zero weight leaves its roster position -1; RR(T,2) first gives it a
-  // unit at T=2, so Lossless admits only1. The route and cost remain present for that root.
+  // The second root stays in the roster but has no split position (-1); RR(T,2) first gives it a
+  // unit at T=2, so Lossless admits only 1. The route and cost remain present for that root.
   const auto block = make_graph(3, {{0, 2, 10, 1}, {1, 2, 10, 1}});
   const std::vector<Amount> bw {1, 0};
   const auto bp = prepare_route(block, RouteAllocation::Weighted, Admission::Lossless,
@@ -569,8 +570,8 @@ TEST(RosterRoutes, WeightedMembersDoNotChangeUnprunedRoutesAndCosts) {
   EXPECT_EQ(max_lossless_offer(bp, member_capacities(block, bp)).value, 1);
   EXPECT_EQ(min_route_costs(block, *all_edges(block), std::vector<NodeId> {0, 1}, std::vector<NodeId> {2}), (std::vector<Cost> {1, 1}));
 
-  // Snapshot weights3/9 are aligned with ascending U, not with input position or capacity10/10.
-  // H(12,[3,9])=(3,9) fits exactly; equal capacity weights would admit only6.
+  // Snapshot weights 3/9 are aligned with ascending U, not with input position or capacity 10/10.
+  // H(12,[3,9])=(3,9) fits exactly; equal capacity weights would admit only 6.
   const auto snapshot = make_graph(2, {{0, 1, 10, 1}, {0, 1, 10, 1}});
   const std::vector<Amount> free {3, 9};
   const auto frozen = prepare_route(snapshot, RouteAllocation::Weighted, Admission::Lossless,
@@ -609,8 +610,8 @@ TEST(RosterRoutes, ConcurrentCallsKeepTheirScratchIndependent) {
       EXPECT_EQ(min_route_costs(g, *dag, roots, dsts), costs);
     }
   };
-  // The two roots cost5/7 in the first graph; the second graph's one source has two paths
-  // costing3. A shared unstamped/global scratch would mix their different rows and costs.
+  // The two roots cost 5/7 in the first graph; the second graph's one source has two paths
+  // costing 3. A shared unstamped/global scratch would mix their different rows and costs.
   std::thread a([&] { run(first, {0, 1}, {5, 7}); });
   std::thread b([&] { run(second, {0}, {3}); });
   a.join();
@@ -749,7 +750,7 @@ TEST(ShortestPathsPreparation, IndependentWalksCheckEveryChoiceWeightAndRootShap
 }
 
 TEST(ShortestPathsPreparation, HandCostsPoolingWidthsAndOwnership) {
-  // Prefixes1/3 + suffix2 give3/5 before weighting; zero-weight source1 stays in the roster.
+  // Prefixes 1/3 + suffix 2 give 3/5 before weighting; zero-weight source 1 stays in the roster.
   const auto g = make_graph(5, {{0, 2, 30, 1}, {1, 2, 30, 3}, {2, 3, 30, 2}});
   const auto dag = all_edges(g);
   const std::vector<NodeId> roots {0, 1, 2}, dsts {3, 4};
@@ -797,7 +798,7 @@ TEST(ShortestPathsPreparation, ManyRootsKeepIndividualCostsAndOrderedShares) {
   const auto got = prepare_shortest_path_routes(g, *all_edges(g), roots, std::vector<NodeId> {66}, {}, {}, RouteAllocation::Equal, {}, {});
   EXPECT_EQ(got.costs, costs);
   expect_preparation(g, got, all_ids(g), roots, {66}, RouteAllocation::Equal, {});
-  // RR(67,65) gives2 to the first two heads,1 to every other head, then pools67 at65.
+  // RR(67, 65) gives 2 to the first two heads and 1 to each other head. All 67 units meet at node 65.
   std::vector<Amount> load(got.plan.forwarding_edges.size());
   ASSERT_TRUE(allocate(got.plan, 67, load));
   ASSERT_EQ(load.size(), 66U);

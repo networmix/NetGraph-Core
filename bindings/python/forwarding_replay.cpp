@@ -1,4 +1,4 @@
-#include "netgraph/core/forwarding_replay.hpp"
+#include "netgraph/core/detail/forwarding_replay.hpp"
 #include "netgraph/core/priority_placement.hpp"
 
 #include <limits>
@@ -91,17 +91,18 @@ void register_forwarding_replay(py::module_& m) {
         if (!graph) throw py::type_error("graph must be a Graph");
         const auto repairs = integer_sequence<NodeId>(local_repair, "local_repair");
         const auto switches = integer_sequence<NodeId>(switchover, "switchover");
-        const auto limits = capacities.is_none() ? std::vector<Amount> {} : integer_sequence<Amount>(capacities, "capacities");
-        if (!capacities.is_none() && limits.empty() && graph->num_edges() != 0) {
-          if (py::isinstance<PriorityPlacement>(replays)) throw py::value_error("capacities must have one amount per graph edge");
-          // Native empty means absent. Check the preceding arguments before rejecting an
-          // explicitly empty Python vector, without constructing a delivery.
-          (void)replay_forwarding(*graph, std::span<const ForwardingReplay> {}, down.get(), repairs, switches);
-          throw py::value_error("capacities must have one amount per graph edge");
-        }
+        const auto provided = !capacities.is_none();
+        const auto limits = provided ? integer_sequence<Amount>(capacities, "capacities") : std::vector<Amount> {};
+        const auto capacity_override = provided ? std::optional<std::span<const Amount>>(limits) : std::nullopt;
         if (py::isinstance<PriorityPlacement>(replays)) {
           const auto& placement = replays.cast<const PriorityPlacement&>();
-          return delivery_tuple(native_call([&] { return replay_forwarding(*graph, placement, down.get(), repairs, switches, limits); }));
+          return delivery_tuple(native_call([&] {
+            return detail::PriorityReplay::deliver(*graph, placement, down.get(), repairs, switches, capacity_override);
+          }));
+        }
+        if (provided && limits.empty() && graph->num_edges() != 0) {
+          // Keep the explicit empty override's error ahead of Python row conversion.
+          (void)detail::prepare_replay_options(*graph, down.get(), repairs, switches, capacity_override);
         }
         const auto items = sequence(replays, "replays must be a sequence of ForwardingReplay");
         const auto size = items.size();

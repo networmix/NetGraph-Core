@@ -43,8 +43,8 @@ struct ProgramEntry {
 
 // A split context: one plan whose roots are the heads it serves (a ShortestPaths program: the whole
 // roster, pooled; a supplied split route: its head alone), and per root the entry it carries.
-// `route` (ascending) is the context's edges before weight pruning, the replay basis of its
-// members.
+// prepared_route->support_edges holds the context's edges before weight pruning in ascending
+// EdgeId order. Replay uses them to determine reachability.
 struct SplitContext {
   std::shared_ptr<const PreparedRoute> prepared_route {};  // its route: the context's edges before weight pruning
   // Per plan root: its entry's position in entries (every root has one), in the program's block

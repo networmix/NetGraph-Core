@@ -524,7 +524,7 @@ TEST(WeightedSources, SmallWeightSumsUseWideCumulativeArithmetic) {
     const auto g=std::make_shared<const Graph>(make_graph(count+1,edges));
     const auto program=evaluate_demand(*g,heads,v({count}), result_outputs(EvaluationOptions{weighted(weights)}, true, false)).program;
     const auto view=detail::make_forwarding_view(*g,program,nullptr,v({count}),nullptr);
-    // The sum of four M weights is 2^64-4; X=3M+7 reaches the old product overflow.
+    // Four equal weights sum to 2^64 - 4. Adding M to X = 3M + 7 exceeds 64 bits.
     std::vector<Amount> delta(static_cast<std::size_t>(count));
     detail::source_offer_increments(view,{0,3*static_cast<std::uint64_t>(m)+7},m,delta);
     EXPECT_TRUE(std::all_of(delta.begin(),delta.end(),[](Amount a){return a>=0;}));

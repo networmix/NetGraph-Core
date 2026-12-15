@@ -2320,8 +2320,8 @@ namespace {
 // - kDagBesideExit: that DAG route beside a tunnel on its head's own exit to the destination (a split
 //   route of a program that is not pooled), offered twice the route's offer (each entry gets it);
 // - kZeroBranch: a DAG route of the route's links plus that exit, beside the exit tunnel, offered 2:
-//   each entry gets 1 and round robin sends the DAG route's unit to the exit (a lower EdgeId than
-//   the route's first link), so every member on the route has a whole-unit share of 0 (the route's
+//   each entry gets 1 and round robin sends the DAG route's unit to the exit (the destination's
+//   node ID precedes every link tail), so every member on the route has a whole-unit share of 0 (the route's
 //   offer is not used);
 // - kEntryTunnel, kEntryDag: a tunnel or a DAG route in route 0's program, from route 0's head, of
 //   weight its offer (0: an empty entry); no participant of its own, its black holes not used; route

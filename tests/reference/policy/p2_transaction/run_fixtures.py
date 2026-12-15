@@ -1,7 +1,7 @@
-"""Run every prototype-2 fixture and write ``snapshots/<fixture>.json``.
+"""Run the selected policy fixtures (default: all) and write ``snapshots/<fixture>.json``.
 
-Usage: ``venv/bin/python run_fixtures.py [fixture ...]``; exit status 1 on any
-failed expectation.
+From this directory, run ``python3 run_fixtures.py [fixture ...]``.
+An unknown fixture name or a failed expectation gives exit status 1.
 """
 
 from __future__ import annotations
@@ -29,18 +29,25 @@ def run_one(fx) -> dict:
 
 def main(argv: list[str]) -> int:
     only = set(argv[1:])
-    out = HERE / "snapshots"
-    out.mkdir(exist_ok=True)
-    failed, steps, checks = [], 0, 0
-    t0 = time.perf_counter()
     names = {fx.name for fx in FIXTURES}
+    unknown = only - names
+    if unknown:
+        for name in sorted(unknown):
+            print(f"unknown fixture {name!r}", file=sys.stderr)
+        return 1
     missing = sorted(v for v in FIXTURE_MAP.values() if v not in names)
     assert not missing, missing
+
+    out = HERE / "snapshots"
+    out.mkdir(exist_ok=True)
+    ran = failed = steps = checks = 0
+    t0 = time.perf_counter()
     for fx in FIXTURES:
         if only and fx.name not in only:
             continue
         data = run_one(fx)
         (out / f"{fx.name}.json").write_text(json.dumps(data, indent=1) + "\n")
+        ran += 1
         steps += data["counts"]["steps"]
         checks += data["counts"]["checks"]
         print(
@@ -49,11 +56,10 @@ def main(argv: list[str]) -> int:
         for f in data["failures"]:
             print(f"     {f}")
         if not data["passed"]:
-            failed.append(fx.name)
-    n = len(only) if only else len(FIXTURES)
+            failed += 1
     print(
-        f"{n - len(failed)}/{n} fixtures pass ({len(FIXTURE_MAP)} regenerated from the "
-        f"grid set), {steps} operations, {checks} checks, {time.perf_counter() - t0:.1f} s"
+        f"{ran - failed}/{ran} fixtures pass, {steps} operations, "
+        f"{checks} checks, {time.perf_counter() - t0:.1f} s"
     )
     return 1 if failed else 0
 

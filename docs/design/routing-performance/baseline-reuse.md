@@ -44,10 +44,9 @@ demand's links.
 ## Open decisions and recommendations
 
 - **Adoption.** Offer reuse as an opt-in only if one capture lifetime improves
-  the whole [DC-BB workload](measuring.md#choose-a-workload) at eight workers without a slowdown at one.
-- **Lifetime.** Start with one capture per workflow step for clear ownership.
-  Compare reuse across steps only with an explicit release point and a check
-  of memory retained across scenarios.
+  a full [failure study](measuring.md#choose-a-workload) at eight workers without a slowdown at one.
+- **Lifetime.** Start with one capture per placement question. For reuse across
+  questions, define when to release the capture and measure retained memory.
 - **Mixed policies.** Compare effective masks. A support restriction can make
   two policies with the same input mask incompatible. Document this rule to
   avoid retaining an extra mask per policy.
@@ -60,13 +59,13 @@ demand's links.
 
 ## What changes in NetGraph
 
-For ordered, converged placements, compute the baseline before scheduling
-failure cases, capture the policies before removing them and pass a hint for
-each case and policy. This changes converged-only runs that otherwise skip the
-baseline. With reuse disabled, continue to skip that baseline. A process
-pool serving several scenarios must release captures at the chosen boundary.
+For a placement question that recomputes routes after failures, compare
+the cost of capturing a failure-free baseline with the cost of computing
+each case independently. Capture the policies before removing them. Pass
+a hint for each policy in each case. Include the extra baseline in the
+measurement when the question would otherwise skip it.
 
 [Measure](measuring.md) the complete command including the extra baseline,
 mask checks, pruning and release. Vary cases per capture, include small graphs
 where preparation can cost more than a search, and check unchanged calls with
-reuse off, especially `concurrency.delivered`.
+reuse off, especially the `concurrency.delivered` row.

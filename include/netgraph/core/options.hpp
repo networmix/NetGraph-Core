@@ -51,7 +51,7 @@ class CostStretch {
 };
 using CostCeiling = std::variant<AbsoluteCost, CostStretch>;
 
-// How a route choice breaks a cost tie; cost always comes first. FewerHops: then fewer hops, then the
+// How a route choice breaks an ordinary cost tie. DistributedTE ranks marked-edge counts before cost. FewerHops: then fewer hops, then the
 // lexicographically smallest EdgeId sequence (compared at the first differing edge). The other three
 // first prefer the larger bottleneck (the smallest value along the path) of an edge score, then
 // fewer hops, then the EdgeId sequence: HigherCapacity scores static capacity, HigherAvailableCapacity
@@ -65,9 +65,10 @@ using CostCeiling = std::variant<AbsoluteCost, CostStretch>;
 enum class RouteTieBreak { FewerHops, HigherCapacity, HigherAvailableCapacity, HigherHeadroom };
 
 // A route allocation (a kernel) assigns one flow's amounts to its usable route edges (its split graph).
-// Equal splits equally at each node, giving leftover units to edges in ascending EdgeId order.
+// Equal splits equally at each node, giving leftover units to the first next hops in turn.
 // Weighted splits at each node using weights fixed at creation: give each next unit to the edge
-// with largest w / (a + 1), where w is its weight and a its share so far; ties use lower EdgeId.
+// with largest w / (a + 1), where w is its weight and a its share so far. Equal and Weighted
+// order next hops by destination NodeId, then by input position, for remainders and ties.
 // Optimized replaces its allocation with a minimum-cost flow on the split graph over
 // V = W + own, where W is unused capacity and own is this flow's current allocation.
 enum class RouteAllocation { Equal, Weighted, Optimized };

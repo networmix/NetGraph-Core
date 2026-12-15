@@ -3,9 +3,8 @@
     python3 -I -B tests/reference/policy/export_policy_fixtures.py [--check] [--out PATH]
 
 The frozen reference in ``p2_transaction/`` and ``p1_amount/`` computes the expected
-values. See ``README.md`` here for differences from the original modules and from
-Core, and for how to find the original paths and hashes in Git history. Keep the
-JSON ``source`` string intact because it is part of the byte comparison.
+values. See ``README.md`` here for differences from Core. The JSON ``source``
+string is part of the byte comparison.
 
 Before importing ``p2_transaction/fixtures.py``, the recorder replaces
 ``ledger.FlowGraph`` and ``policy.FlowPolicy`` with subclasses that log construction
@@ -62,13 +61,12 @@ CLOSURE = (
     ),
 )
 
-# The original directory held the old-build recorder.py, and prototype 2 has its own recorder
-# module (its fixtures import PSnap from it): the directory leaves sys.path before the prototypes
-# are imported, so no module of the tooling can shadow one of the reference's (kept in the copy).
+# Keep the exporter's directory off the import path so it cannot shadow reference
+# modules such as p2_transaction/recorder.py.
 sys.path[:] = [p for p in sys.path if Path(p or ".").resolve() != HERE]
 sys.path.insert(0, str(P2))
 
-import _p1  # noqa: E402, F401  (prototype 1 appended to sys.path)
+import _p1  # noqa: E402, F401  (p1_amount added to sys.path)
 import ledger  # noqa: E402
 from snap import jsonable  # noqa: E402
 from units import ContractError  # noqa: E402
@@ -346,7 +344,9 @@ def export() -> dict:
         for name in names:
             origin = Path(sys.modules[name].__file__).resolve()
             if origin != directory / f"{name}.py":
-                raise AssertionError(f"{name} came from {origin}, not the prototypes")
+                raise AssertionError(
+                    f"{name} came from {origin}, outside the reference directories"
+                )
     if any(m.split(".")[0] in ("netgraph_core", "_netgraph_core") for m in sys.modules):
         raise AssertionError("the reference imported the build")
     out = []
@@ -354,7 +354,7 @@ def export() -> dict:
         REC = Recorder()
         data = run_one(fx)
         if not data["passed"]:
-            raise AssertionError(f"{fx.name}: the prototype fails its own fixture")
+            raise AssertionError(f"{fx.name}: the reference fails its own fixture")
         out.append({"name": fx.name, "graphs": REC.graphs, "ops": REC.ops})
     return {
         "format": "p2-fixtures/1",
