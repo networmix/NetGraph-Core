@@ -1953,9 +1953,10 @@ delivers installed programs without recomputing routes or admitting traffic agai
 holds or changes the graph or programs. Each `ForwardingReplay(program, injections, *, synthetic_ingress=())`
 gives the exact `(physical_source, amount)` pairs the row sends. Amounts and their sum per row must
 be in `[0, 2^62)`. List each physical source at most once. Omitted sources send zero. The program and the `down` Eligibility must belong
-to the graph. The optional `capacities` default to graph capacities and use EdgeId order, between zero and the graph capacity
-on each edge. Use zero capacity for loss that the devices do not see. It drops traffic at the
-edge without changing any split or tunnel status.
+to the graph. `capacities=None` uses the graph's capacities. An explicit sequence must give one
+amount per edge in EdgeId order, from zero to the installed capacity of that edge. An empty
+sequence is valid on a graph with no edges. Use zero capacity for loss that the devices do not
+see. It drops traffic at the edge without changing any split or tunnel status.
 
 - A sender in `local_repair` removes down members from each of its installed next-hop groups
   that has another member left. Surviving members keep their weights and tie order. A group with
@@ -2728,9 +2729,11 @@ print([r.edge_flows for r in ngc.replay_forwarding(g, p, down=down, switchover=[
 Pass the captured priority itself to [`replay_forwarding`](#per-device-reaction-with-fixed-injection)
 on the original graph. This preserves the distribution across shared sets. The replay
 redistributes each set's original entitlement once, without admission or new holds.
-Replay checks graph ownership first. A priority placed on another graph raises
+After Python argument conversion, replay checks graph ownership first. A priority placed on another graph raises
 `ValueError("priority belongs to another graph")`. On the original graph, a missing
-capture raises `ValueError("priority was not captured")`.
+capture raises `ValueError("priority was not captured")`. A captured priority then checks
+`down`, `local_repair`, `switchover`, the capacity sequence length and the capacity values in
+that order.
 If a claim sends traffic through one active tail to another, replay rejects contention
 on a link used by that row when several rows use the link and traffic drops there
 (`ValueError("contended through-tail replay is not supported")`).

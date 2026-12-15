@@ -42,6 +42,7 @@
   2^62. The per-thread scratch of the general network is rebuilt by every call before it is read.
 */
 #include "netgraph/core/detail/forwarding.hpp"
+#include "netgraph/core/detail/forwarding_replay.hpp"
 #include "netgraph/core/detail/priority_capture.hpp"
 #include "netgraph/core/flow_policy.hpp"
 #include "netgraph/core/priority_placement.hpp"
@@ -2775,20 +2776,15 @@ std::vector<ForwardingDelivery> deliver_views(std::span<const ReplayView> prepar
 }
 
 } // namespace
-} // namespace netgraph::core::detail
 
-namespace netgraph::core {
-
-std::vector<ForwardingDelivery> replay_forwarding(const Graph& graph, std::span<const ForwardingReplay> replays,
-                                                  const Eligibility* down, std::span<const NodeId> local_repair,
-                                                  std::span<const NodeId> switchover, std::span<const Amount> capacities) {
+ReplayOptions prepare_replay_options(const Graph& graph, const Eligibility* down, std::span<const NodeId> local_repair,
+    std::span<const NodeId> switchover, std::optional<std::span<const Amount>> capacity_override) {
   if (down != nullptr && down->graph_uid() != graph.uid()) throw std::invalid_argument("down belongs to another graph");
-  const auto repair = local_repair.empty() ? std::vector<NodeId> {} : detail::node_set(local_repair, graph.num_nodes(), "local_repair");
-  const auto switch_heads = switchover.empty() ? std::vector<NodeId> {} : detail::node_set(switchover, graph.num_nodes(), "switchover");
+  auto repair = local_repair.empty() ? std::vector<NodeId> {} : node_set(local_repair, graph.num_nodes(), "local_repair");
+  auto switches = switchover.empty() ? std::vector<NodeId> {} : node_set(switchover, graph.num_nodes(), "switchover");
   const auto installed = graph.edge_capacity_units();
-  if (capacities.empty()) {
-    capacities = installed;
-  } else {
+  const auto capacities = capacity_override.value_or(installed);
+  if (capacity_override) {
     if (capacities.size() != installed.size()) throw std::invalid_argument("capacities must have one amount per graph edge");
     for (std::size_t i = 0; i < capacities.size(); ++i) {
       if (capacities[i] < 0 || capacities[i] > installed[i]) {
@@ -2796,24 +2792,15 @@ std::vector<ForwardingDelivery> replay_forwarding(const Graph& graph, std::span<
       }
     }
   }
-  if (replays.empty()) return {};
-  std::vector<detail::ReplayView> prepared;
-  prepared.reserve(replays.size());
-  for (const auto& replay : replays) prepared.push_back(detail::make_replay_view(graph, replay, down, repair, switch_heads));
-  return detail::deliver_views(prepared, capacities);
+  return {std::move(repair), std::move(switches), capacities};
 }
 
-std::vector<ForwardingDelivery> replay_forwarding(const Graph& graph, const PriorityPlacement& placement,
+std::vector<ForwardingDelivery> PriorityReplay::deliver(const Graph& graph, const PriorityPlacement& placement,
     const Eligibility* down, std::span<const NodeId> local_repair, std::span<const NodeId> switchover,
-    std::span<const Amount> capacities) {
+    std::optional<std::span<const Amount>> capacity_override) {
   if (!placement.graph_ || graph.uid() != placement.graph_->uid()) throw std::invalid_argument("priority belongs to another graph");
   if (!placement.capture_) throw std::invalid_argument("priority was not captured");
-  // Use the ordinary replay's shared input validation, even for an empty
-  // priority. The normalized switch lists drive both replay kinds.
-  (void)replay_forwarding(graph, std::span<const ForwardingReplay> {}, down, local_repair, switchover, capacities);
-  if (capacities.empty()) capacities = graph.edge_capacity_units();
-  const auto repair = local_repair.empty() ? std::vector<NodeId> {} : detail::node_set(local_repair, graph.num_nodes(), "local_repair");
-  const auto switches = switchover.empty() ? std::vector<NodeId> {} : detail::node_set(switchover, graph.num_nodes(), "switchover");
+  const auto [repair, switches, capacities] = prepare_replay_options(graph, down, local_repair, switchover, capacity_override);
   const auto& capture = *placement.capture_;
   auto rendered = detail::distribute_sets(capture, down, switches);
   std::vector<detail::ReplayView> prepared;
@@ -2830,6 +2817,39 @@ std::vector<ForwardingDelivery> replay_forwarding(const Graph& graph, const Prio
     }
   }
   return detail::deliver_views(prepared, capacities, crossing);
+}
+
+} // namespace netgraph::core::detail
+
+namespace netgraph::core {
+namespace {
+
+std::optional<std::span<const Amount>> native_capacity_override(std::span<const Amount> capacities) {
+  if (capacities.empty()) return std::nullopt;
+  return capacities;
+}
+
+} // namespace
+
+std::vector<ForwardingDelivery> replay_forwarding(const Graph& graph, std::span<const ForwardingReplay> replays,
+    const Eligibility* down, std::span<const NodeId> local_repair, std::span<const NodeId> switchover,
+    std::span<const Amount> capacities) {
+  const auto options = detail::prepare_replay_options(graph, down, local_repair, switchover,
+                                                       native_capacity_override(capacities));
+  if (replays.empty()) return {};
+  std::vector<detail::ReplayView> prepared;
+  prepared.reserve(replays.size());
+  for (const auto& replay : replays) {
+    prepared.push_back(detail::make_replay_view(graph, replay, down, options.repair, options.switches));
+  }
+  return detail::deliver_views(prepared, options.capacities);
+}
+
+std::vector<ForwardingDelivery> replay_forwarding(const Graph& graph, const PriorityPlacement& placement,
+    const Eligibility* down, std::span<const NodeId> local_repair, std::span<const NodeId> switchover,
+    std::span<const Amount> capacities) {
+  return detail::PriorityReplay::deliver(graph, placement, down, local_repair, switchover,
+                                         native_capacity_override(capacities));
 }
 
 } // namespace netgraph::core
