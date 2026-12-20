@@ -1,4 +1,4 @@
-"""Snapshot recording for prototype 2 (prototype 1's ``Snap`` plus policy state)."""
+"""Record policy state alongside the graph and ledger snapshots in ``Snap``."""
 
 from __future__ import annotations
 

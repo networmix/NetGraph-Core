@@ -39,7 +39,7 @@ struct PolicyEpoch {
   std::shared_ptr<const ForwardingProgram> program {};
   std::shared_ptr<const TunnelPlan> plan {};
   // Unrestricted CentralizedTE with the optimized source allocation: the cumulative marginal curve of the last solve
-  // (absent before one, and after a forward).
+  // (absent before a solve or forward, empty after forward with an empty roster, absent after other forwards).
   std::optional<std::vector<std::pair<Cost, Amount>>> marginal_cost_curve {};
   // Pinned, Lossy: per view head, the shares it lost itself (black-holed, no surviving entry).
   std::vector<Counter128> source_drops_by_source {};
@@ -116,11 +116,10 @@ struct PolicyAccess {
   }
 };
 
-// The configuration checks of FlowPolicy, shared with the evaluators' argument checks, in
 // Validate the TE mark mask at public boundaries, including an empty batch.
 void check_last_resort(const Graph& graph, const FlowPolicyConfig& config);
 
-// FlowPolicyConfig's order (flow_policy.hpp): the enumeration values, the model matrix with a
+// Policy and evaluator checks in FlowPolicyConfig's order (flow_policy.hpp): the enumeration values, the model matrix with a
 // supplied ShortestPathCache last (`cache` says whether one is supplied), the tunnel models'
 // parameters, edge_weights against num_edges and source_weights against num_nodes. With num_sources (the
 // normalized input sources) the two source-count rules run at their places in the matrix (T2's

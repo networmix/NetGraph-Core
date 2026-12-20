@@ -20,8 +20,8 @@
    rule, for one program or several demands at once (a SIMULTANEOUS list). A link that receives
    more than its free capacity V shares T = min(V, arrivals) by highest averages over the demands'
    arrivals (in their creation order), then within a demand over its sources', then within a source
-   over its entries'; A+ forwards the loads U0 first (no link shared, each demand's traffic stopped
-   at its own black holes), makes every link with U0 <= V a pass-through and evaluates the other
+   over its entries'. First compute the loads U0 (no link shared, each demand's traffic stopped
+   at its own black holes). Links with U0 <= V pass traffic through. Evaluate the other
    links (barriers) and the split routes' routers once each in dependency order; barriers that wait
    on each other in a cycle are iterated from zero (serial normalization first, then rounds, 64 b
    rounds for b barriers, the period-two and round-limit errors, the independent check of the whole
@@ -60,8 +60,8 @@ struct ForwardingView {
   std::shared_ptr<const ForwardingProgram> program {};
   const ProgramData* data {nullptr};
   // A borrowed view is the program's own state (no mask, no black holes, no record route to
-  // make): every head of the roster injects, every entry is up with the program's route, cost and
-  // plan, and the vectors below stay empty (the accessors read the program). Otherwise they hold
+  // make). Each entry keeps its original status, including a tunnel left down at setup.
+  // The accessors read the program directly. Otherwise the vectors below hold
   // the replay:
   bool borrowed {false};
   // The heads that inject (the replay roster, ascending NodeId) as roster slots; their captured

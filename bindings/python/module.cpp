@@ -2,7 +2,8 @@
   Pybind11 module `_netgraph_core`: the graph on integer units with Eligibility and the unit
   conversions, the route structures (PredecessorDAG, Path), the route choice and placement axes, the
   ledger with its records, the forwarding programs, the policy engine with its configuration
-  and results, several policies' actions in one operation (apply_actions), the ShortestPathCache,
+  and results, several policies' actions in one operation (apply_actions), controlled priorities
+  (place_priority), failure replay (replay_forwarding), the ShortestPathCache,
   the evaluators (evaluate_demand, evaluate_pairs, evaluate_edge_failures) and the public search (spf, ksp,
   resolve_to_paths); and one private entry: the flow core's _solve_min_cost_flow.
   A build with the private hooks (CMake NETGRAPH_CORE_PRIVATE_HOOKS: the editable development
@@ -20,7 +21,7 @@
   - _solve_min_cost_flow is a private entry point for the flow checks: it returns the flow
     core's payload as a dict of Python ints and lists.
   - Amounts and counters cross as Python ints (exact, also beyond 64 bits); per-edge arrays as
-    int64 NumPy arrays in EdgeId order; +inf is accepted only as a request (float('inf')).
+    int64 NumPy arrays in EdgeId order. Positive infinity can specify a request or unlimited T2 design.
   - Python spells constants in UPPER_SNAKE_CASE: UNREACHABLE is the C++ kUnreachable.
 */
 #include <pybind11/pybind11.h>
@@ -33,14 +34,15 @@ using namespace netgraph::core;
 PYBIND11_MODULE(_netgraph_core, m, py::mod_gil_not_used()) {
   m.doc() =
       "NetGraph-Core: the graph on integer units, the route structures, the integer ledger, the forwarding\n"
-      "programs, the policy engine FlowPolicy and its lists of actions (apply_actions), the ShortestPathCache,\n"
+      "programs, the policy engine FlowPolicy and its lists of actions (apply_actions), place_priority,\n"
+      "replay_forwarding, the ShortestPathCache,\n"
       "the evaluators (evaluate_demand, evaluate_pairs, evaluate_edge_failures) and the searches (spf, ksp,\n"
       "resolve_to_paths).\n"
       "One rule for the class of an input error, at every public entry: a type the position never takes\n"
       "(a bool at a numeric position, a float where only an integer is taken, a string, None where none\n"
       "is allowed, another class; for a vector a non-sequence, a nested entry, an array of another rank\n"
-      "or of a non-integer dtype) raises TypeError, a value outside its domain (a range, a length, NaN,\n"
-      "-inf, a finite float where floats are taken only for +inf) ValueError; the text is the same.\n"
+      "or a non-integer dtype for integer input) raises TypeError. A value outside its domain (a range, a length, NaN,\n"
+      "-inf, a finite float where floats are taken only for +inf) raises ValueError.\n"
       "Every public call either completes or raises and leaves Core state as it was, with two limits:\n"
       "(1) pybind11 does not check every allocation when it constructs a bound object from Python, parses\n"
       "the arguments of a call that passes keywords, or converts an attribute or a returned value into a\n"

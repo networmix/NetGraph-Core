@@ -1,9 +1,7 @@
-"""The public surface: the graph on units, Eligibility, the conversions, the route structures,
-the route choice and placement axes, the ledger, the policy engine, the ShortestPathCache, the evaluators
-and the public search; the extension's private entry, which netgraph_core never re-exports;
-the retired spellings and the retired search entry points, which exist nowhere, without
-aliases; and the argument checks of the bindings, each with its exception class and whole
-message."""
+"""Check public names, defaults, representations and argument errors.
+
+Check the package and the native extension separately. The package exports only
+the public API, even when the extension includes test hooks."""
 
 import re
 from pathlib import Path
@@ -167,8 +165,7 @@ def test_enum_declaration_order():
 
 def test_route_choice_defaults_and_strict_bools():
     # ShortestPaths() is ECMP: FEWER_HOPS, every equal-cost route, every parallel edge.
-    # The route choice is keywords only; a bool field takes bool or numpy.bool_ alone, so None
-    # (no longer a multipath value) and 1 are TypeErrors.
+    # Route choices are keyword-only. Boolean fields accept only bool and numpy.bool_.
     sp = ngc.ShortestPaths()
     assert (sp.tie_break, sp.multipath, sp.parallel_edges) == (
         ngc.RouteTieBreak.FEWER_HOPS,
@@ -217,7 +214,7 @@ def test_route_choice_defaults_and_strict_bools():
 
 
 def test_tunnel_values_read_only():
-    # The T1 configuration values have read-only fields and no T0 keyword.
+    # T1 configuration fields are read-only. DistributedTE requires a TunnelCount.
     t = ngc.TunnelCount(2)
     ca = ngc.DistributedTE(t, cost_ceiling=ngc.AbsoluteCost(3))
     assert_read_only(t, "per_head", "up_to")
@@ -298,7 +295,7 @@ def test_signatures_name_registered_types_only():
         assert "::" not in signature, (name, signature)
 
 
-# Retired spellings of this API's names: no alias.
+# Unsupported aliases.
 RETIRED = {
     "StrictMultiDiGraph",
     "FlowGraph",
@@ -315,7 +312,7 @@ RETIRED = {
     "EdgePriority",
 }
 
-# The retired search entry points, their option types and the private name _spf: never bound.
+# Unsupported search names and option types.
 RETIRED_SEARCH = {
     "shortest_paths",
     "shortest_paths_to",
@@ -329,11 +326,9 @@ RETIRED_SEARCH = {
 }
 
 
-# Retired members: PlacementResult's per-source termination list (the result reports one
-# termination and per-source rows in by_source), FlowRecord's kernel (only ever written),
-# FlowPolicy's usable-bundle count and Pinned's bundle list (Pinned forwards a ForwardingProgram;
-# FlowPolicy.program and PlacementResult.by_tunnel report what is forwarded), the growth
-# computation's DistributedTE fields and terminations (T1 sets up its tunnels once per call).
+# Check that each class exposes only the intended controls and results.
+# PlacementResult has one termination and reports source rows in by_source.
+# Pinned takes a ForwardingProgram. DistributedTE sets up its tunnels once per setup.
 RETIRED_MEMBERS = {
     "PlacementResult": {"local_outcomes"},
     "FlowRecord": {"placement"},
@@ -734,7 +729,7 @@ def test_repr_labels_name_current_attributes():
         assert text.startswith(name + "("), text
         for label in _top_level_labels(text):
             assert (name, label) in counts or hasattr(type(obj), label), (text, label)
-    # The labels that once named retired fields, exactly.
+    # Check exact field labels in each representation.
     assert repr(r).startswith("PlacementResult(call_delivered=4, termination=")
     assert repr(r.plan) == "TunnelPlan(tunnels_per_head=2, total_reserved_bandwidth=4)"
     assert repr(r.program.tunnels[0]).startswith("Tunnel(entry_id=0, ")

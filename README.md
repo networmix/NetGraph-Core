@@ -1,12 +1,25 @@
 # NetGraph-Core
 
-NetGraph-Core is a C++ library with Python bindings for network flow analysis.
-Use it to compare routing policies, find the maximum flow between sets of nodes
-or measure how much traffic a link failure would disrupt.
+NetGraph-Core is a C++ network flow engine with Python bindings. Use it to
+calculate maximum flow, compare routing policies and measure link loads.
+
+**How much spare capacity remains after a link fails?** Two data centres
+connect through two points of presence (PoPs). Each directed link
+below has a capacity of 100 Gb/s and a routing cost of 1. Once routes
+converge, one path can carry the full 80 Gb/s from DC1 to DC2 with 20 Gb/s
+to spare. A cut that takes out both exits leaves no path.
+
+```text
+ +--e0--> PoP1 --e2--+
+ |                   v
+DC1                 DC2
+ |                   ^
+ +--e1--> PoP2 --e3--+
+```
 
 ## Installation
 
-With Python 3.11 or later, run
+Install with Python 3.11 or later.
 
 ```bash
 python -m pip install netgraph-core
@@ -17,43 +30,79 @@ requires a C++20 compiler and CMake 3.23 or later.
 
 ## Quick Start
 
-How much can A send to C? The direct link carries 10 Gbit/s. A second route
-via B carries 20 Gbit/s. Each directed link costs 1, so only the direct route
-is a shortest path.
+Save this as `diamond.py` in an empty directory and run `python diamond.py`
+with the same interpreter. Each capacity and traffic amount is a whole number
+of units. Here `resolution=1.0` means one unit is 1 Gb/s.
 
 ```python
 import netgraph_core as ngc
 
-A, B, C = 0, 1, 2
+DC1, POP1, POP2, DC2 = range(4)
 graph = ngc.Graph(
-    num_nodes=3,
-    edge_sources=[A, A, B],
-    edge_destinations=[C, B, C],
-    edge_capacity_units=[10, 20, 20],
-    edge_costs=[1, 1, 1],
-    resolution=1.0,  # 1 Gbit/s per unit. Capacities are already in units.
+    num_nodes=4,
+    edge_sources=[DC1, DC1, POP1, POP2],
+    edge_destinations=[POP1, POP2, DC2, DC2],
+    edge_capacity_units=[100, 100, 100, 100],
+    edge_costs=[1, 1, 1, 1],
+    resolution=1.0,
 )
 
-def capacity(routing):
-    config = ngc.FlowPolicyConfig(routing=routing)
-    options = ngc.EvaluationOptions(config)
-    return ngc.evaluate_demand(graph, A, C, options).call_delivered
+ecmp = ngc.FlowPolicyConfig(routing=ngc.ShortestPaths())
+controller = ngc.FlowPolicyConfig(
+    routing=ngc.CentralizedTE(source_allocation=ngc.SourceAllocation.OPTIMIZED)
+)
 
-controller = ngc.CentralizedTE(source_allocation=ngc.SourceAllocation.OPTIMIZED)
-print(capacity(ngc.ShortestPaths()))  # 10
-print(capacity(controller))  # 30
+
+def report(failed_edges):
+    available = graph.eligibility(excluded_edges=failed_edges)
+    capacity = ngc.evaluate_demand(
+        graph, DC1, DC2, ngc.EvaluationOptions(controller, eligibility=available)
+    )
+    demand = ngc.evaluate_demand(
+        graph,
+        DC1,
+        DC2,
+        ngc.EvaluationOptions(
+            ecmp,
+            eligibility=available,
+            offer=80,
+            outputs=ngc.OutputOptions(edge_flows=True),
+        ),
+    )
+    first_hop_loads = demand.edge_flows[:2].tolist()
+    return capacity.call_delivered, demand.call_delivered, first_hop_loads
+
+
+print(report([]))  # (200, 80, [40, 40])
+print(report([0]))  # (100, 80, [0, 80])
+print(report([0, 1]))  # (0, 0, [0, 0])
 ```
 
-Each call starts with all links free. Without an offer, the default lossless
-policy admits as much traffic as its routes allow. The controller can use both
-routes, filling both links out of A. Their combined capacity of 30 Gbit/s is
-the maximum possible flow.
+Each row gives the maximum flow, how much of the 80 Gb/s demand reaches DC2,
+and the loads on e0 and e1. Those are the first two edge IDs because the graph
+orders these links by source, then by destination at equal cost.
+
+Each call starts with the surviving links free. `ShortestPaths()` uses
+equal-cost multipath (ECMP), which splits the intact demand evenly between the
+two next hops. The default lossless admission accepts only what the selected
+routes and split can carry without drops. The unrestricted `CentralizedTE`
+controller with optimized source allocation and no offer computes the true
+maximum flow on the surviving graph.
+
+If the first 3 km of e0 and e1 share a duct, a cut there removes both exits
+from DC1. Doubling the link capacities still leaves zero delivery. Routing
+the second fibre through a separate duct leaves e1 available after the same
+cut, so DC2 can receive 80 Gb/s again once routes converge.
 
 ## Next steps
 
-- [Choose units, build a graph and model failures](https://github.com/networmix/NetGraph-Core/blob/main/docs/semantics.md)
-- [Share capacity between demands](https://github.com/networmix/NetGraph-Core/blob/main/docs/semantics.md#7-policies) or [evaluate independent pairs](https://github.com/networmix/NetGraph-Core/blob/main/docs/semantics.md#10-evaluators)
-- [Python signatures](https://github.com/networmix/NetGraph-Core/blob/main/python/netgraph_core/__init__.pyi) · [C++ headers](https://github.com/networmix/NetGraph-Core/tree/main/include/netgraph/core) · [Release notes](https://github.com/networmix/NetGraph-Core/blob/main/CHANGELOG.md)
-- [Contributing](https://github.com/networmix/NetGraph-Core/blob/main/CONTRIBUTING.md) · [MIT license](https://github.com/networmix/NetGraph-Core/blob/main/LICENSE)
+- [See when a longer route raises delivery from 10 to 30 Gb/s](https://github.com/networmix/NetGraph-Core/blob/v0.14.0/docs/semantics.md#when-routing-limits-delivery).
+- [Choose units, build a graph and model failures](https://github.com/networmix/NetGraph-Core/blob/v0.14.0/docs/semantics.md).
+- [Evaluate independent pairs or single-link failures](https://github.com/networmix/NetGraph-Core/blob/v0.14.0/docs/semantics.md#10-evaluators), or [share capacity between competing demands](https://github.com/networmix/NetGraph-Core/blob/v0.14.0/docs/semantics.md#7-policies).
+- [Python signatures](https://github.com/networmix/NetGraph-Core/blob/v0.14.0/python/netgraph_core/__init__.pyi) · [C++ headers](https://github.com/networmix/NetGraph-Core/tree/v0.14.0/include/netgraph/core) · [Release notes](https://github.com/networmix/NetGraph-Core/blob/v0.14.0/CHANGELOG.md)
+- [Contributing](https://github.com/networmix/NetGraph-Core/blob/v0.14.0/CONTRIBUTING.md) · [MIT license](https://github.com/networmix/NetGraph-Core/blob/v0.14.0/LICENSE)
 
-For YAML scenarios and reports, use [NetGraph](https://github.com/networmix/NetGraph).
+Use [NetGraph](https://github.com/networmix/NetGraph/blob/v0.28.0/README.md)
+to analyze a topology and failure scenarios from YAML or Python. Use
+[NetLab](https://github.com/networmix/NetLab/blob/v0.8.0/README.md) to run
+batches of scenarios and compare the results.

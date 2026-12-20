@@ -1,10 +1,10 @@
-"""Search semantics of APPROACH revision 24, section 6, as internal routines.
+"""Search routines for the policy reference.
 
 * member graph: static eligibility (capacity is never read: an edge of capacity 0 is a
   member like any other), optional residual gating at ``min_residual``; ``multi_edge = False`` keeps one member per ``(u, v)`` by
-  ``select_adjacency``: minimum cost, then (``PreferHigherPriority``) the highest
+  ``collapse``: minimum cost, then (``PreferHigherPriority``) the highest
   priority value, then the lowest EdgeId;
-* the unique shortest-path DAG (positive costs, 2.4): tight edges; with targets the
+* the unique shortest-path DAG (positive costs): tight edges; with targets the
   walks from the roots to the nearest targets (anycast), one edge set for both
   directions;
 * the staged canonical single path: (1) the tight DAG of the pair, (2) under
@@ -16,8 +16,7 @@
 Priority values: ``Residual`` = residual units, ``Capacity`` = static capacity
 units, ``Headroom`` = the exact rational ``residual / capacity`` (0 on an edge of
 capacity 0). A search without a residual reads the static capacity as the residual:
-``Residual`` and ``Capacity`` the capacity, ``Headroom`` 1 (0 on an edge of capacity 0)
-(contract r8 3.5, step 1 of the next Core change).
+``Residual`` and ``Capacity`` the capacity, ``Headroom`` 1 (0 on an edge of capacity 0).
 """
 
 from __future__ import annotations
@@ -174,7 +173,7 @@ def tight_dag(
 
     The walks of cost ``d* = min dist(S, D)``; destinations and sources are terminal
     (positive costs). Identical for a forward search with targets and a reverse
-    search with the roles swapped (2.4).
+    search with the roles swapped.
     """
     ds = distances(g, edges, sources, False, excluded_nodes)
     dd = distances(g, edges, destinations, True, excluded_nodes)
@@ -210,7 +209,7 @@ def canonical_path(
     prefix_cap=None,
     excluded_nodes=frozenset(),
 ) -> SinglePath | None:
-    """The staged canonical single path (section 6) on the member edges ``edges``.
+    """The staged canonical single path on the member edges ``edges``.
 
     ``prio`` is the priority function under ``PreferHigherPriority`` (``None`` for
     ``Deterministic``); ``prefix_cap`` caps ``B*`` by a Yen root prefix's bottleneck.
@@ -317,7 +316,7 @@ def spf(
         targets = check_node_set(g, targets, "targets")
         check_disjoint(roots, targets)
     elif not selection.multipath:
-        raise ContractError("multipath = false requires targets (rule 13)")
+        raise ContractError("multipath = false requires targets")
     if direction not in ("Forward", "Reverse"):
         raise ContractError(f"unknown direction {direction!r}")
     check_residual(g, residual)

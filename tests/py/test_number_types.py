@@ -356,8 +356,8 @@ def test_the_converter_raises_memory_error_on_every_python_allocation_failure():
 @needs_hooks
 @pytest.mark.filterwarnings("ignore::pytest.PytestUnraisableExceptionWarning")
 def test_a_cold_conversion_raises_memory_error():
-    # The review's witness: a resolution whose own conversion empties the free lists, then each
-    # Python allocation of to_units([1.0, 2.0], q) failing in turn. A failure inside the
+    # Converting the resolution empties the free lists. Fail each Python allocation
+    # of to_units([1.0, 2.0], q) in turn. A failure inside the
     # collection itself is recovered there (the call completes); every other one is a MemoryError.
     import _netgraph_core as ext
 
@@ -560,8 +560,8 @@ def contract_outcome(x, q):
 
 
 def test_the_check_order_over_pairs_and_triples():
-    # The review's order matrix: every pair of a pool of scalars and every triple of a smaller
-    # one, as lists and tuples, at three resolutions, against the contract's order.
+    # Check validation order for every pair of scalars and every triple from a smaller
+    # pool, as lists and tuples, at three resolutions.
     pool = [0, 2.5, -1.0, math.nan, math.inf, 2**62, 2**64, True, np.True_]
     pool += [Decimal(1), "1", None]
     triples = [2.5, -1.0, 2**64, True, Decimal(1)]

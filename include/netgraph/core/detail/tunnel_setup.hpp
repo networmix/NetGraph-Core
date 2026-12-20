@@ -73,7 +73,7 @@ struct T2Layout {
 // T2's objectives of a count vector x over `edges` (x[i] tunnels on edges[i]) at size u >= 1
 // on V (dense, E entries): the route cost J = sum cost x and, with `headroom`, the headroom penalty
 // Phi = the sum over nonexempt links of capacity B > 0 of floor(2^32 (B - V + j u) / B) for
-// j = 1..x (each link's sum in closed form). Exact 128-bit: J < K (cost sum) < 2^92; Phi <= 2^32 sum x, where
+// j = 1..x (each link's sum in closed form). Exact 128-bit: J <= K (cost sum) < 2^92; Phi <= 2^32 sum x, where
 // sum x counts every link of every tunnel (sum x < 2^62; Phi itself can pass 2^64 for valid
 // inputs), so Phi < 2^94. With `headroom`, a link of capacity B > 0 requires V <= B and x u <= V
 // (std::logic_error otherwise).

@@ -1,4 +1,4 @@
-"""Integer units: the one numeric domain (APPROACH revision 24, sections 2.1 and 2.3).
+"""Integer units: the one numeric domain.
 
 Every amount is a Python ``int`` number of units of the graph's resolution ``q``.
 There is no finer grid; physical values enter only through ``to_units`` (round half
@@ -12,17 +12,17 @@ import math
 from fractions import Fraction
 
 LIMIT = 1 << 62  # exclusive bound: capacities, their sum, finite requests, cost sums
-VIRTUAL_CAP = (1 << 63) - 2  # virtual arcs never saturate (2.2, revision 20)
+VIRTUAL_CAP = (1 << 63) - 2  # virtual arcs never saturate
 INT64_MAX = (1 << 63) - 1
 UNREACHABLE = INT64_MAX  # path-cost sentinel (None in Python accessors)
-NEVER_REACHED = -1  # potential sentinel of the private flow-core payload (2.2)
+NEVER_REACHED = -1  # potential sentinel of the private flow-core payload
 INTERNAL_CAP_MAX = (1 << 63) - 2  # internal flow-core cap domain [0, 2^63 - 2]
 COUNTER_LIMIT = 1 << 127  # signed 128-bit cumulative counters (offered, drops)
 INF = math.inf  # the only non-integer request: +inf
 
 
 class ContractError(ValueError):
-    """Invalid input rejected before any mutation (rule 13)."""
+    """Invalid input rejected before any mutation."""
 
 
 def check_resolution(q) -> Fraction:

@@ -56,17 +56,10 @@ On a chain of two identical bidirectional links, each direction reports the
 link nearest its own source. Compute each direction separately for a full
 `PlacementResult`.
 
-## Tried and rejected
+## Constraints on search optimizations
 
-These results apply to the [workloads listed in the measurement guide](measuring.md#choose-a-workload).
-
-- **Replace Dijkstra with a single-source algorithm that beats the sorting bound.** Both implementations tested were slower than Dijkstra with a binary heap.
-- **Remove the node sort within a distance bucket.** The full command showed no gain beyond noise on DC-BB, NSFNET or `backbone_clos`.
-- **Parallelize one search.** Below about 4,000 nodes, parallelism across queries was faster.
-- **Use A\*, landmarks or bidirectional search for `spf`.** These must preserve all ties, and the entire SPF phase accounts for at most 4.2% of Core time in NetGraph's `paths` workload.
-- **Precompute contraction hierarchies (CH or CCH) or hub labels.** Per-call masks can invalidate shortcuts, and distance labels alone omit the tied routes needed for equal splits.
-- **Memoize identical calls.** Exact repeats account for at most 2.5% of DC-BB's native time.
-- **Replace Dinic with push-relabel, pseudoflow, Boykov–Kolmogorov or EIBFS.** All were slower in NSFNET's isolated maximum-flow phase. A maximum-flow value alone also omits the marginal cost curve.
-- **Clear only written admission slots.** The extra bookkeeping gave no speedup on DC-BB.
-- **Use reachability alone to build the controller roster.** The one-worker gain on `backbone_clos` fell below the 3% threshold.
-- **Apply profile-guided optimization to the whole library.** Workloads outside the training set slowed down substantially.
+With `multipath=True` and `parallel_edges=True`, `spf` must preserve every
+shortest route, including tied parallel links.
+A distance label alone cannot recover them. Per-call masks can invalidate
+precomputed shortcuts. A replacement for the controller's flow solver must
+also recover the marginal cost curve and the requested cut.

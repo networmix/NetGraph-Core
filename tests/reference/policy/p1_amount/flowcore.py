@@ -1,4 +1,4 @@
-"""The one integer minimum-cost flow core (APPROACH revision 24, section 2.2).
+"""The one integer minimum-cost flow core.
 
 One objective on every view: minimum cost for the maximum value attainable under the
 value cap. Successive shortest paths with potentials and blocking flows: each tier
@@ -19,7 +19,7 @@ on the view, so potentials 0 are valid.
 ``arc_order`` and ``arc_rank`` are mutant switches for the adjacency-order controls
 only: ``"interleaved"`` is the contract and ``"forward_first"`` visits every forward
 arc before any reverse arc; ``arc_rank[e]`` replaces the EdgeId as the sort key
-(for example the old global ``(cost, src, dst)`` rank of layout B).
+(for example a global ``(cost, src, dst)`` rank).
 """
 
 from __future__ import annotations
@@ -206,7 +206,7 @@ def solve(
 
     # A positive cap always runs the solver; the clamp of the internal domain at the
     # sources' view out-capacity only bounds the arithmetic (Python ints are exact),
-    # so the loop runs on the input cap (revision 20).
+    # so the loop runs on the input cap.
     limit = cap
 
     pi = [0] * (n + 2)
@@ -265,7 +265,6 @@ def solve(
                         level[v] = level[u] + 1
                         q.append(v)
             # every BFS level build counts, the last unsuccessful one of a tier included
-            # (revision 23)
             counters["dinic_phases"] += 1
             if level[T] < 0:
                 break
@@ -300,7 +299,7 @@ def solve(
     for e in active:
         edge_flows[e] = res[edge_arc[e] + 1]
     # ---- full residual closure seeded at the real sources (reverse and virtual
-    # arcs included; revision 20)
+    # arcs included)
     seen = [False] * (n + 2)
     for s in srcs:
         seen[s] = True

@@ -2541,11 +2541,10 @@ def test_mapping():
         ngc.Pinned(None)
 
 
-# ---------------------------------------------------------------- facts of the retired fixtures
+# ---------------------------------------------------------------- Pinned records and admission
 
 
 def test_pinned_facts_of_the_retired_reference_fixtures():
-    # The Pinned facts that the removed reference fixtures held, derived again from the rules.
     # pinned_bundle_rules: a split route's record reports its cheapest walk as min_route_cost: the
     # DAG {0 -> 1 (cost 1), 1 -> 2 (cost 2), 0 -> 2 (cost 4)} has walks of cost 3 and 4.
     g = graph(3, [(0, 1, 5, 1), (0, 2, 5, 4), (1, 2, 5, 2)])
@@ -2815,7 +2814,7 @@ def test_all_failed_entries_still_have_records(admission, offer):
 def test_oracle_witnesses():
     # The reference's replay roster is the saved basis, whatever survives, and the offer
     # that captured weights of 0 do not inject is source loss; each against the library, with the
-    # old rule as a negative control (it must disagree on the same input).
+    # alternative below as a negative control (it must disagree on the same input).
     import program_oracle as orc
 
     rows_ = [
@@ -2843,7 +2842,7 @@ def test_oracle_witnesses():
     roster = orc.replay_roster(specs, rows_, excluded, [5])
     assert roster == [0, 1]
     assert orc.entry_amounts(2, specs, alive, roster=roster) == native == ([0, 0, 1], 1)
-    # The old rule (the heads with a surviving tunnel) gives head 1 both units.
+    # Counting only heads with a surviving tunnel would give head 1 both units.
     assert orc.entry_amounts(2, specs, alive, roster=[1]) == ([0, 0, 2], 0) != native
     # Captured weights all 0 (place(1)'s CentralizedTE program, whose source 1 weighs 0, with source 0
     # masked): the whole offer is lost.

@@ -41,8 +41,8 @@ help:
 	@echo "Setup & Installation:"
 	@echo "  make venv          - Create a local virtualenv (./venv)"
 	@echo "  make dev           - Full development environment (package + dev deps + hooks)"
-	@echo "  make install       - Install package (editable, private hooks; LTO, loop unrolling)"
-	@echo "  make install-native - Install with CPU-specific optimizations (faster, not portable)"
+	@echo "  make install       - Install package (editable, private test hooks)"
+	@echo "  make install-native - Install with CPU-specific optimizations (not portable)"
 	@echo "  make clean-venv    - Remove virtual environment"
 	@echo "  make rebuild       - Clean and rebuild (respects CMAKE_ARGS)"
 	@echo ""
@@ -50,7 +50,7 @@ help:
 	@echo "  make check         - Rebuild the editable extension, then everything check-ci runs"
 	@echo "  make check-ci      - Lint, fixture data check, the pytest guard's rules, C++ tests (hooks on and off), Python tests"
 	@echo "                       (the CI entrypoint)"
-	@echo "                       (check and check-ci only verify: they never edit a file)"
+	@echo "                       (check and check-ci leave source files unchanged)"
 	@echo "  make lint          - Run only linting (non-mutating: ruff + pyright)"
 	@echo "  make format        - Auto-format code with ruff (edits files)"
 	@echo "  make test          - Run Python tests (pytest)"
@@ -132,7 +132,7 @@ install-native:
 	@echo "   Note: Binary will only work on this CPU architecture"
 	@$(DEV_ENV) $(PIP) install -e . -C cmake.define.NETGRAPH_CORE_NATIVE=ON
 
-# Verification only: neither target edits a file (make format and make hooks apply fixes).
+# Verification leaves source files unchanged. make format and make hooks apply fixes.
 check:
 	@$(MAKE) install
 	@$(MAKE) check-ci

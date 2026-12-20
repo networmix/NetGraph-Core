@@ -1,34 +1,14 @@
-"""The policy engine ``FlowPolicy`` in integer units (APPROACH revision 24, 8 and 9).
+"""Reference placement in integer units.
 
-One placement engine for the routing modes ``CostOnly`` and ``Global`` (with or without
-a support), the kernels ``MaxFlow``, ``Weighted`` and ``EqualBalanced`` and the admissions
-``Lossless`` and ``Lossy``. The roster is fixed at construction (eligible sources that
-statically reach a destination, ascending NodeId); there is one commit per call. ``Global``
-is a replacement kernel over the whole eligible graph (or exactly over its support) with the
-canonical per-source decomposition. Epochs follow section 8.
+The roster contains eligible sources that can reach a destination, in ascending
+NodeId order. ``CostOnly`` prepares the routes once per epoch on the residual at
+the first positive call and joins them in one program. EqualBalanced and Weighted
+split the offer equally among sources and forward it once per router. Attribution
+uses highest averages. Weights come from capacity or the residual at preparation.
 
-Step 2 of the next Core change (contract r8, sections 2.2, 4.1, 5.1, 9.1, 10.2, 14.1,
-14.2; README "Pooled sources and the origin"): ``CostOnly`` pools its sources. Its
-routes are prepared once per epoch on the residual at the first positive call's entry
-and joined into one program (``make_program``); EqualBalanced and Weighted forward the
-equal origin over it (``forward``: one split per router, attribution by highest
-averages); MaxFlow and Global are controllers (``_place_controller``) with the optimized
-origin. The result has the 14.1 shape (``PlacementResult``) and the 14.2 termination.
-
-Step 3 (contract r8, sections 4.1, 5.2, 8, 10.4; README "Programs and Global with a
-support"): ``Pinned`` is gone from the reference (its programs are checked by the library's
-own tests); ``Global(support)`` is the controller restricted to a supplied DAG, trimmed to the
-walks from the sources to the allowed destinations; CostOnly Weighted takes its weights from a
-weight basis (``weights``: capacity, or the residual snapshot at preparation) instead of the
-selection's priority; the change flags of CostOnly and the controllers compare programs (a
-CostOnly program is created at the epoch's first positive call; a controller's program is its
-solve cut into paths, compared path by path, with the optimized origin's supplies).
-
-When T0 was deleted (the contract's section 6; README "T1 replaces CapacityAware"), the per-source
-``CapacityAware`` transaction is gone from the reference with the library's (its tunnel
-form, T1, is checked by the library's own tests).
-
-Readings where the contract is silent are listed in ``NOTES.md`` (P-numbers).
+MaxFlow and Global optimize the source allocation. Global uses the eligible graph
+or a supplied DAG trimmed to walks from sources to allowed destinations.
+Change flags compare programs, including each controller path and its amount.
 """
 
 from __future__ import annotations
@@ -70,7 +50,7 @@ class Global:
 @dataclass(frozen=True)
 class FlowPolicyConfig:
     """Global takes no placement and no selection (both None); the origin is the model's
-    default (step 2: EQUAL for CostOnly EqualBalanced and Weighted, OPTIMIZED for CostOnly
+    default (EQUAL for CostOnly EqualBalanced and Weighted, OPTIMIZED for CostOnly
     MaxFlow and Global; the equal origin of the controllers is not modelled here)."""
 
     routing: object
@@ -92,7 +72,7 @@ class Outputs:
 
 @dataclass
 class PlacementResult:
-    """The result of one call (step 2 shape): this call's values, then the demand's state
+    """The result of one call: this call's values, then the demand's state
     after it (epoch totals), then the optional outputs."""
 
     placed: int
@@ -150,7 +130,7 @@ class PlacementResult:
 
 def ha(total: int, weights: list[int]) -> list[int]:
     """Highest averages with zero weights allowed: a zero weight gets nothing, all-zero
-    weights give nothing (step 2: the attribution of pooled traffic to its sources)."""
+    weights give nothing during attribution to sources."""
     out = [0] * len(weights)
     pos = [i for i, w in enumerate(weights) if w > 0]
     if pos and total:
@@ -163,7 +143,7 @@ def ha(total: int, weights: list[int]) -> list[int]:
 
 @dataclass
 class Program:
-    """A CostOnly demand's pooled program (step 2, contract r8 5.1): the union of the roster's
+    """A CostOnly demand's pooled program: the union of the roster's
     routes, its members (EqualBalanced: every route edge; Weighted: the edges of positive weight
     on the walks from a root to a destination), the frozen weights, per node its members in
     ascending EdgeId and a topological order of every node."""
@@ -178,7 +158,7 @@ class Program:
 
 
 def make_program(g, kernel, roots, dsts, union, basis, view) -> Program:
-    """Weighted weights by the weight basis (contract r8 5.2): the static capacity, or the free
+    """Weighted weights by the weight basis: the static capacity, or the free
     capacity `view` at preparation (ResidualSnapshot)."""
     union = tuple(sorted(union))
     snapshot = basis == "ResidualSnapshot"
@@ -219,7 +199,7 @@ def forward(g, prog: Program, inject, W):
     inflow (own injection plus carried arrivals) split once by round robin or highest
     averages; a member's amount attributed to the roots by highest averages over their
     remaining inflows (member by member), then (W given) the member carries min(arrivals, W[e])
-    attributed by highest averages over the roots' arrivals (contract 5.1, 9.1). Returns per
+    attributed by highest averages over the roots' arrivals. Returns per
     root: offered, source loss, delivered and {edge: carried}, {edge: dropped}; and the totals."""
     k = len(prog.roots)
     index = {r: i for i, r in enumerate(prog.roots)}
@@ -332,7 +312,7 @@ class FlowPolicy:
         g = fg.graph
         self.fg, self.g, self.cfg = fg, g, cfg
         if cache is not None:
-            raise ContractError("DagCache is not modelled by prototype 2")
+            raise ContractError("The policy reference does not model DagCache")
         if elig is not None:
             elig.check(g)
         self.elig = elig
@@ -405,7 +385,9 @@ class FlowPolicy:
                 and not sel.multipath
                 and sel.tie_break == search.PREFER
             ):
-                raise ContractError("the pooled single-path rule (Q12)")
+                raise ContractError(
+                    "Multiple sources with a single path require Deterministic tie breaking"
+                )
 
     # ------------------------------------------------------------ state
 
@@ -419,7 +401,7 @@ class FlowPolicy:
         self.program: Program | None = None
         self.union: tuple[int, ...] = ()
         self.curve: list[tuple[int, int]] = []
-        # A controller's program (10.4): its paths (source, walk) and its weights (the paths'
+        # A controller's program: its paths (source, walk) and its weights (the paths'
         # amounts, the optimized origin's supplies); None before the first solve.
         self.paths: tuple | None = None
 
@@ -497,8 +479,8 @@ class FlowPolicy:
     def place(self, volume, outputs: Outputs | None = None) -> PlacementResult:
         req = check_request(volume)
         if self.infinite and req is not None:
-            # validation precedes the zero shortcut (revision 20, section 8)
-            raise ContractError("a finite request after +inf is rejected (rule 13)")
+            # validation precedes the zero shortcut
+            raise ContractError("a finite request after +inf is rejected")
         if req is not None and self.requested + req >= 1 << 127:
             raise ContractError("cumulative request counter overflow")
         outputs = outputs or Outputs()
@@ -507,14 +489,14 @@ class FlowPolicy:
         )
         if req == 0:
             # The current state, every flag false; before the epoch's first positive call it is
-            # all zeros (contract r8 10.3). Global reports its curve once prepared.
+            # all zeros. Global reports its curve once prepared.
             r = PlacementResult(0, 0, "complete", False, False, [])
             if self._dense_global() and self.prepared:
                 r.cost_distribution = list(self.curve)
             return self._finish(r, outputs, None, controller)
         if not self.roster:
             # the epoch's finite-or-infinite state and `requested` record every positive
-            # request, also one that finds no roster (section 8); a Lossy offer is lost before
+            # request, also one that finds no roster; a Lossy offer is lost before
             # it enters (the demand's source loss; every source's row stays zero)
             if req is None:
                 self.infinite = True
@@ -547,7 +529,7 @@ class FlowPolicy:
     def _finish(
         self, result: PlacementResult, outputs: Outputs, sol, controller=False
     ) -> PlacementResult:
-        """The demand's state after the call (contract r8 14.1) from the committed records,
+        """The demand's state after the call from the committed records,
         then the optional outputs."""
         lossy = self.admission == LOSSY
         recs = self.records()
@@ -603,12 +585,12 @@ class FlowPolicy:
         """Global over every eligible edge (no support): the curve and the cut."""
         return self.mode == "Global" and self.support is None
 
-    # ------------------------------------------------------------ CostOnly (step 2)
+    # ------------------------------------------------------------ CostOnly
 
     def _prepare(self, W):
         """The epoch's routes of a CostOnly demand on the residual at the first positive call's
         entry: per roster source its route (record bundle, route cost), their union, and one
-        continuation per router (contract r8 5.1)."""
+        continuation per router."""
         routes = {s: self._cost_only_route(s, W) for s in self.roster}
         union = tuple(sorted({e for r in routes.values() for e in r}))
         for r in routes.values():
@@ -737,7 +719,7 @@ class FlowPolicy:
             term = "complete" if req is not None else "exhausted"
         else:
             term = "complete" if req is not None and placed == req else "exhausted"
-        # The flags compare programs (10.4): the epoch's first call creates one (its routes and
+        # The flags compare programs: the epoch's first call creates one (its routes and
         # its weights); an increment changes neither.
         result = PlacementResult(
             placed,
@@ -812,7 +794,7 @@ class FlowPolicy:
         new_ids = fg._commit(self.owner, drafts)
         self._assign_ids(order, new_ids)
         self.cohorts = new_cohorts
-        # The program (10.4): the paths in decomposition order with their amounts, and the
+        # The program: the paths in decomposition order with their amounts, and the
         # optimized origin's supplies (every roster source, zero included). No program and a
         # program without a path are equal.
         program = (
@@ -872,7 +854,7 @@ class FlowPolicy:
         return self._finish(result, outputs, sol, True)
 
     def _decompose(self, sol):
-        """Canonical per-source decomposition (9.1, contract r8 4.1): sources ascending; the
+        """Canonical per-source decomposition: sources ascending; the
         smallest EdgeId walk with positive remaining flow to the first destination reached,
         saturated by min(walk bottleneck, remaining virtual supply). Returns the per-source shares
         and the paths (source, walk, amount) in that order."""
@@ -939,6 +921,6 @@ class FlowPolicy:
 
 
 def capacity(g, sources, destinations, cfg, elig=None, outputs=None) -> PlacementResult:
-    """``capacity`` = ``place(+inf)`` on a fresh ledger (section 11)."""
+    """``capacity`` = ``place(+inf)`` on a fresh ledger."""
     fg = FlowGraph(g)
     return FlowPolicy(fg, sources, destinations, cfg, elig).place(INF, outputs)

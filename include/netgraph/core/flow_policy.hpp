@@ -48,7 +48,10 @@ struct TunnelCount {
   friend bool operator==(const TunnelCount&, const TunnelCount&) = default;
 };
 
-// Each routing mode has only the fields it uses.
+// For DistributedTE and CentralizedTE, last_resort marks the excluded edges of an edge-only
+// Eligibility. Minimize marked traversals before ordinary cost, within the ordinary cost ceiling.
+// For a T1 or T2 policy, keep the entire unmarked solution if it admits more under Lossless
+// or delivers more under Lossy.
 // ShortestPaths: hop-by-hop routing on each roster source's static shortest routes (all shortest
 //   paths, with no directed cycles, edges of capacity 0 included, or the canonical single
 //   path), fixed for an epoch. With FewerHops or HigherCapacity and static weights the policy
@@ -65,8 +68,9 @@ struct TunnelCount {
 //   tunnel keeps the allowed links whose unreserved capacity U (the ledger's, this policy's own
 //   holds released, minus this setup's earlier up tunnels) is at least max(request,
 //   min_unreserved_bandwidth) (a request of 0 with a minimum of 0 has no filter), collapses
-//   parallel links (parallel_edges = false), and takes the single path in the order of tie_break
-//   on static costs (scores read U: HigherAvailableCapacity U, HigherHeadroom U / C, HigherCapacity
+//   parallel links (parallel_edges = false), and takes the preferred path. With last_resort,
+//   parallel members compete on marks before cost. The tie_break scores read U
+//   (HigherAvailableCapacity U, HigherHeadroom U / C, HigherCapacity
 //   C); it is Up, holding its
 //   request on every link, unless no path passes the filter (InsufficientBandwidth) or the cheapest
 //   exceeds cost_ceiling (CostCeilingExceeded): AbsoluteCost inclusive, CostStretch(f) times c0, the
@@ -221,7 +225,7 @@ struct SourceFlow {
 };
 
 // One program tunnel's forwarding in the epoch: its entry identifier and head, its status in this
-// forwarding (Up, Failed, Blackholed), assigned (its share of the injections: Lossy the shares sent
+// forwarding (Up, a down setup status, Failed or Blackholed), assigned (its share of the injections: Lossy the shares sent
 // to it, Lossless what it carries), delivered and total_edge_drops (its losses on links).
 struct TunnelFlow {
   std::int32_t entry_id {0};
@@ -236,7 +240,7 @@ struct TunnelFlow {
 // The tunnel models' setup summary (PlacementResult::plan): tunnels_per_head (T2 up to: the
 // chosen count), design_demand (nullopt: unlimited), design_by_head ((head, RR(D, H, i)) for every
 // roster head in ascending NodeId; empty for an unlimited design) and total_reserved_bandwidth
-// (T1's strict holds, counted once per up tunnel: the sum of their requests; 0 for T2). T2 only
+// (T1's strict holds, counted once per up tunnel, 0 for T2). T2 only
 // (nullopt for T1): heads_with_capacity (ascending), insufficient_resolution (heads with capacity
 // exist but U = 0: the program has no tunnels), max_fractional_bandwidth_per_tunnel (the exact
 // fluid optimum s* as a reduced fraction (numerator, denominator); 0 / 1 without such a head),
@@ -284,19 +288,20 @@ struct TunnelPlan {
 // Lossy +inf), admitted (Lossless: the total carried; Lossy: offered), delivered, unadmitted
 // (Lossless: requested - delivered, nullopt after +inf; Lossy: 0), source_drops and edge_drops
 // (per edge). Lossy: offered = source_drops + sum(edge_drops) + delivered. When requested, by_source has one row per
-// normalized input source in ascending NodeId; the rows sum to the totals except for Lossy with an
-// empty roster, where the whole offer is source loss of the demand and every row is zero.
+// normalized input source in ascending NodeId. In Lossy forwarding with an empty roster or
+// all remaining captured source weights zero, the entire offer is lost before injection.
+// Every source row is then zero.
 // Without OutputOptions::by_source the field is nullopt; an output flag never changes the live records.
 // by_tunnel has one row per program tunnel in ascending index (empty without tunnels); it is an
 // alternative view of the same traffic, never added to by_source. total_cost (controllers: CentralizedTE
 // and ShortestPaths Optimized) is the exact sum of cost * flow over the policy's allocation (below 2^124;
 // nullopt for the tunnel models and Pinned).
 // marginal_cost_curve: unrestricted CentralizedTE with the optimized source allocation only, the cumulative marginal
-// cost curve: (cost, units) pairs in ascending cost, where delivering `units` more units raised the
-// minimum total cost of the flow by `cost` per unit (more delivery can reroute flow already placed,
-// so the pairs are not the costs of the paths in the final allocation); empty for an empty roster,
-// and absent before the epoch's first positive call. Optional outputs describe the same state as
-// the rest of the result (evaluate: the evaluated state).
+// cost curve in augmentation order. Each (cost, units) records the change in ordinary total
+// cost per additional unit. Rerouting can change earlier paths. With last_resort the marginal
+// cost may decrease or be negative. A solve with an empty roster returns an empty curve.
+// forward returns no curve for a nonempty roster and an empty curve otherwise. place(0) keeps
+// the stored curve, absent before the first solve or forward of the epoch.
 struct PlacementResult {
   Amount call_delivered {0};
   std::optional<Amount> call_undelivered {};
@@ -329,8 +334,8 @@ struct PlacementResult {
   // through residual arcs (free capacity plus this policy's own load, reverse arcs that cancel flow
   // included), whatever their free capacity (an allowed edge of capacity 0 is listed; an excluded
   // edge is not an edge here), ascending EdgeId. That is the minimum cut closest to the sources; an
-  // empty roster returns an empty cut. nullopt otherwise (another model, prescribed Equal/Weighted sources, a
-  // support, a call below the maximum, a zero call, forward).
+  // empty roster returns an empty cut except on place(0). nullopt otherwise (another model,
+  // prescribed sources, a support, a solve below maximum, place(0), forward with a nonempty roster).
   std::optional<std::vector<EdgeId>> min_cut {};
 };
 
@@ -372,18 +377,18 @@ struct PlacementResult {
 //
 // Validation (std::invalid_argument, before anything binds), in this order: the endpoint sets
 // (non-empty, ids in range, disjoint), the ownership of the Eligibility, the program, the support,
-// the ShortestPathCache and the black holes by the ledger's graph, the configuration (FlowPolicyConfig's
-// order), then the roster and count rules (the pooled single-path rule; T2's several-sources
-// rule; the tunnel limit; a Pinned program's endpoints equal to the policy's). A call validates the
-// operation for the model (T1's and T2's place), the request ([0,
+// the ShortestPathCache and the black holes by the ledger's graph, then the graph and edge-only
+// restriction of last_resort. Check the configuration in FlowPolicyConfig's order, including
+// the source-count rules. Check the tunnel limit or a Pinned program's endpoints as applicable.
+// A call validates the operation (no place for T1 or T2, no forward for Pinned), the request ([0,
 // 2^62) units or +inf), a Lossy full offer's finiteness, the design demand (the model accepts one,
-// [0, 2^62) or +inf, T1 finite), a finite place after +inf in the epoch (rejected, also 0) and the black holes' graph
-// (forward) before any change. Argument/immutable checks run first; installed-program, epoch
-// and counter checks then run under the gate, in that order. A solve of the flow core (CentralizedTE, ShortestPaths Optimized, a Optimized flow) whose
+// [0, 2^62) or +inf, T1 finite) and the black holes' graph (forward). Under the gate, forward
+// requires an installed program and place rejects a finite offer after +inf (even 0) before
+// checking counters. A solve of the flow core (CentralizedTE or ShortestPaths Optimized) whose
 // network exceeds the core's int32 numbering throws std::invalid_argument, and the call changes
 // nothing: more than INT32_MAX - 2 nodes, or more than 2^30 - 1 edges, sources and destinations
 // together. A Lossy forwarding whose losses wait on each other in a cycle that alternates between
-// two states or does not settle within its round limit throws std::invalid_argument; a failed
+// two states or does not settle within its round limit throws ForwardingConvergenceError. A failed
 // check of an iterated forwarding throws std::runtime_error; neither publishes anything.
 //
 // Lifetime: the ledger and Eligibility outlive the policy. A cache is read during
@@ -485,7 +490,7 @@ using Action = std::variant<Place, Replace, Forward>;
 // amount to its sources; each participant's black holes are its own (what reaches one is dropped
 // there); losses that wait on each other in a cycle across demands are iterated as for one program,
 // with its two errors. Every entry reports the one residual after the list and its own
-// saturated_boundary_edges on it. An empty list returns nothing after checking the ledger and mode.
+// saturated_boundary_edges on it. An empty list returns an empty vector after checking the ledger and mode.
 //
 // Validation has two passes in the order below: arguments/immutable objects first, then mutable
 // state under the gate. Nothing computes before both passes finish. The ledger (a moved-from one:

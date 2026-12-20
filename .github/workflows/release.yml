@@ -48,7 +48,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # Install uv for faster dependency installation (required on macOS, bundled in manylinux).
+      # Install uv for the wheel build frontend.
       # An exact version, like the Python tools of .github/ci-constraints.txt.
       - uses: astral-sh/setup-uv@v4
         with:
@@ -58,12 +58,11 @@ jobs:
       - name: Build wheels
         uses: pypa/cibuildwheel@v3.3.1
         env:
-          # Build for Python 3.11+
+          # Build for CPython 3.11–3.14, including free-threaded 3.14
           CIBW_BUILD: "cp311-* cp312-* cp313-* cp314-* cp314t-*"
           # Skip PyPy, musllinux, and 32-bit Linux
           CIBW_SKIP: "pp* *-musllinux_* *-manylinux_i686"
 
-          # Use uv for faster dependency installation (10-100x faster than pip)
           CIBW_BUILD_FRONTEND: "build[uv]"
           # The pins of .github/ci-constraints.txt for what uv installs without constraints of
           # cibuildwheel's own: the build requirements of every wheel (scikit-build-core and its

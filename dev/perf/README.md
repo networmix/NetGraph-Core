@@ -6,10 +6,11 @@ runs in CI; only the tool's own tests do (below), and the repository gates (`mak
 `make sanitize-test`, `make tsan-test`) stay the acceptance tests. Verify correctness first
 (bit-identical results where the library is exact, certificates for flows); time second.
 
-**A/B/A** means: the reference build A, the candidate build B, then A again, each block in a
-fresh process, repeated seven times; the candidate's time is compared with the mean of the two
-reference blocks around it, so slow drift of the machine cancels out. A bootstrap interval over
-the seven triples says whether a difference is real.
+**A/B/A** runs the reference build A, the candidate build B and then A again.
+Each block runs in a fresh process. The default is seven triples.
+Compare the candidate's time with the mean of the two
+reference blocks around it to reduce the effect of drift. A bootstrap interval over
+the triples estimates the uncertainty of that comparison.
 
 | File | Role |
 | --- | --- |
@@ -25,26 +26,25 @@ Compare the working tree (candidate) with a revision (reference); both binaries 
 rows, each compiled against its own Core. Run on a quiet machine, nothing else running.
 
 ```sh
-bash dev/perf/build.sh <ref-rev> build/perf/aba/ref       # e.g. HEAD, or main
+bash dev/perf/build.sh HEAD build/perf/aba/ref
 bash dev/perf/build.sh worktree build/perf/aba/cand
 venv/bin/python dev/perf/aba.py \
     --old-bin build/perf/aba/ref/harness --new-bin build/perf/aba/cand/harness \
     --old-label ref --new-label cand --rows "kernel.*,maxflow.*" --out build/perf/aba/run
 ```
 
-`aba.py` needs Python 3.10 or newer (the venv's; macOS's system `python3` 3.9 is refused with a
-message). The run prints a plan (the expected duration of every row) before the first timed
+`aba.py` needs Python 3.10 or newer. Use the project's virtual environment.
+The run prints a plan (the expected duration of every row) before the first timed
 block, then one line per row, and writes `report.json`, `summary.md` (the table to read),
 `blocks.csv` (every block; in an aborted run, those of the finished warm-up pairs and triples)
 and `meta.txt` (every hash) to `--out` (default `dev/perf/results/<timestamp>/`, ignored by
-git). The run's verdict is the worst row verdict, and a row whose results differ between the two
-builds fails: the tool compares two builds of the current Core, so a change it times (an
-optimisation) must leave every result identical. A change that is meant to change results is
-checked for correctness by the test suites, not timed against the old results. The adapter
+git). The verdict of a completed run is its worst row verdict. A row fails if its digests
+differ between builds. Only compare builds that should give identical results. For an
+intentional change in results, verify the new behaviour with the test suites. The adapter
 `aba_api.hpp` is written against the current public API, apart from the queue check of the
 storage search rows, which reads the library's queue rule through the private
-`detail::bucket_width` and `detail::uses_buckets`: a reference revision with another API needs
-the adapter adapted first.
+`detail::bucket_width` and `detail::uses_buckets`: check that the reference revision supports
+these calls before building.
 
 **Across an API change.** To compare with a reference revision whose API this adapter does not
 compile against, build the reference harness in a checkout of that revision instead, with its
@@ -97,13 +97,13 @@ with the compiler's status, and a failure while the build record is written exit
 either leaves neither `harness` nor `harness.json` (a revision's extracted sources stay in
 `OUT_DIR/src`, so a second attempt needs another or an emptied `OUT_DIR`).
 
-Function alignment reduces timing variation due to code placement. Build both sides with
+To control for code placement, build both sides with
 the same flags. The script enables neither `-march=native` nor PGO. These harness flags do not
 change the package wheels' Release flags.
 
 ### Build records
 
-`harness.json` names everything that changes the binary's bytes:
+`harness.json` records the build inputs and the binary hash.
 
 | Field | Meaning |
 | --- | --- |
@@ -338,13 +338,13 @@ failed.
 | `cache` | `cache.cold`, `cache.warm`, `cache.frozen.reads` | 64 direct lookups from a cleared, prepopulated building, or prepopulated frozen cache |
 | `concurrency` | `concurrency.place_zero`, `delivered`, `program`, `config` | 10,000 calls of one operation on a prepared one-link policy (capacity 16, cost 3, q=1, replace(4)); place_zero requests program and source rows; config is the immutable control |
 | `concurrency` | `concurrency.two_ledgers_serial`, `concurrency.two_ledgers_parallel` | 32 evaluate(32) calls with aggregate-default outputs on each independent ledger, reading the static preparation installed during setup; 384-node/2816-edge layered graph, q=1, capacity 64, two thread launches and joins in both modes |
-| `concurrency` | `concurrency.two_ledgers_serial.scaled`, `concurrency.two_ledgers_parallel.scaled` | Same graph, preparation and two thread launches; 512 evaluate(32) calls per ledger with aggregate-default outputs amortize launch cost. Both serial/parallel modes request neither program nor source rows; Core 0.12.0 still retains those details. |
+| `concurrency` | `concurrency.two_ledgers_serial.scaled`, `concurrency.two_ledgers_parallel.scaled` | Same graph, preparation and two thread launches; 512 evaluate(32) calls per ledger with aggregate-default outputs amortize launch cost. Both serial/parallel modes request neither program nor source rows. |
 | `eligibility` | `eligibility.build_intersect` | 64 failure states built and intersected |
 | `construct` | the fourteen storage construction rows (`construct.wgrid256`, `fanout_clos`, `random1m_nat`, `random1m_scat`, `wide65k`, `k65536`, `k65537`, `star1m`, `sparse1m`, `empty1m`, `random65k_bprime`, `random65k_reversed`, `star1m_smallk`, `instar1m_smallk`) | the constructor on prepared input: many short rows, the sort fallback above 65,536 distinct costs and both sides of that limit, very long rows, mostly isolated nodes, an empty graph, input already in or reversed from edge-id order |
 | `spf` | the six storage search rows (`spf.to.{wgrid256,random1m,wide_fallback16k,width65536,width65537}`, `spf.full.random1m`) | 8 full searches each: the bucket queue, a large scattered graph, the heap, and both sides of the bucket-width limit 65,536 |
 
 Every row's `desc` (in `aba-list`) describes its input and its work; the generators, seeds and
-sources are in `aba_rows.hpp`. The row names are fixed (the frozen inputs and earlier reports
+sources are in `aba_rows.hpp`. The row names are fixed (the frozen inputs and saved reports
 name them): `proportional` and `prop` in a name mean the OPTIMIZED route allocation, and `lossy`
 means the EQUAL route allocation with LOSSY admission.
 
@@ -371,7 +371,7 @@ roots must be the rule's `(i * 997 + 1) mod N`. A sampled digest is not correctn
 
 The additional pooled rows keep graph construction and fixed inputs outside timing. Each detailed trial
 includes its policy, ledger, explicitly requested program/source result fields and teardown.
-Aggregate-default rows leave those two flags false; Core 0.12.0 retains them intrinsically.
+Aggregate-default rows leave those two flags false.
 `pooled_fixture` fixes the inputs for both the timed driver and a separate semantic preflight.
 The adapter's optional compile-time observer reads complete results/records only in that
 preflight; its default empty observer does no work in the timed binary.
@@ -407,7 +407,7 @@ not read records. Aggregate-default rows request neither of those fields.
 | Rows | Work per iteration |
 | --- | --- |
 | `ledger.aggregate_default.many`, `.one`, `.edges` | The existing Clos128x32 anycast fixture, 96 sources or one, Lossless replace 4000. `.edges` also requests edge flows, residual, holds and boundary on both sides. |
-| `ledger.record_read.many`, `.one`, `.orphan`, `.repair` | `records()` plus `record(last_id)`, folding all thirteen record fields and destroying snapshots. The first three use the anycast fixture; `.orphan` destroys its policy in setup. `.repair` uses the non-tight Weighted supplied-DAG fixture, excludes its first input edge and destroys the policy and mask in setup. Descriptive rows, with no old-speed budget. |
+| `ledger.record_read.many`, `.one`, `.orphan`, `.repair` | `records()` plus `record(last_id)`, folding all thirteen record fields and destroying snapshots. The first three use the anycast fixture; `.orphan` destroys its policy in setup. `.repair` uses the non-tight Weighted supplied-DAG fixture, excludes its first input edge and destroys the policy and mask in setup. Descriptive rows with no timing threshold. |
 | `pooled.lossy.repeat`, `.one` | Clos32x16, eight sources or one; place 5, place 7, place infinity twice, remove. Infinity uses the remaining first-hop view; a repeated call may inject zero. |
 | `program.stale_then_place.pooled`, `.one` | The same Lossy fixture: replace 4, forward 4 with the first head black-holed, place 2, place 0, remove. The later place uses its ordinary view. |
 | `ledger.copy.many`, `.one` | Copy/destruct an orphaned anycast ledger; fold carried, residual, reserved and unreserved vectors without reading records. |
@@ -424,10 +424,10 @@ uses its allocation kernel without an attributed forwarding. A bulk many-head re
 derives a forwarding once, and the separate last-record read derives it again. These are
 untimed mechanism checks; timing binaries contain no observers or work counters.
 
-All ordinary new rows keep the 3% time budget and existing fresh-process RSS rule. The native
+Ordinary rows use the 3% time budget and the fresh-process RSS rule. The native
 gated call rows retain their 0.1-microsecond added-per-call allowance; config keeps the ordinary
 budget. Two-ledger serial/parallel uses identical work and thread-launch counts with the 1.5
-speedup target. Record-read rows and the existing `pooled.from_dag_build.clos` remain descriptive.
+speedup target. Record-read rows and `pooled.from_dag_build.clos` are descriptive.
 Compare the mapped rows of the candidate with the base release. Short plan-only calibrations
 estimate a requested window; they provide no performance
 verdict and do not replace fresh full warm-ups or A/A controls in the granted window.
@@ -456,7 +456,7 @@ make perf-tool-test          # or: venv/bin/python -B dev/perf/test_tool.py -v
 Run them whenever a file under `dev/perf/` changes. CI runs them on one job (macOS, Python
 3.14): the adapter compiles against the library's API and two private functions, so a library
 change that breaks the tool fails there. They need Python 3.10 or newer, `git`, `tar`, `python3` and `clang++` on
-`PATH` for one unoptimised build of the harness's driver and Core (a few seconds); they time
+`PATH` for one unoptimised build of the harness's driver and Core; they time
 nothing. They test the rules of this file:
 
 * `aba.py` end to end with fake harnesses (short Python scripts that answer like the harness):
@@ -490,26 +490,24 @@ a common baseline/candidate regression row. `program.increment.weighted` exercis
 unequal weights; `.wide` uses five weights `2^62-1` and crosses 64-bit cumulative totals.
 `program.replay.weighted` is the separate full-offer `replace` control. `global.weighted.random`
 and `sens.weighted_global` cover weighted-source optimization and fresh deletion solves.
-The new model rows have no pre-feature baseline; run them separately. Tool correctness checks
-all source quotas and complete row digests against independent ordinary/wide histories.
+The tool checks all source quotas and complete row digests against independent ordinary/wide histories.
 
 ### Completed-result output selection
 
 Detailed rows explicitly request `program` and `by_source` before folding them. The adapter
-maps that request to intrinsically present fields on Core 0.12.0; optional source rows are
-checked before reading, never replaced with an empty vector. Both sides use the same driver
+checks that requested source rows are present before reading them. Both sides use the same driver
 and row definitions. A missing requested field fails the semantic preflight.
 
 `ledger.aggregate_default.{many,one,edges,lossy,lossy_one,lossy_repeat}` folds the common
 aggregate/call values, with the requested edge-output control. It requests neither program nor
-source rows on this Core; Core 0.12.0 still constructs and retains its intrinsic details.
+source rows.
 `result.options.{none,program,by_source,both}` uses the same many-source Lossy replacement
 with each independent output selection. Setup and teardown are included as in the other call
 rows. An untimed observer checks field presence and full semantic values; timing contains no
 record audit. Source attribution and internal Lossy row totals are unchanged by output flags.
 
 `concurrency.place_zero` is a detailed row: its timed zero calls request both `program` and
-`by_source`, just as its reference intrinsically retains them. It keeps the 0.1-microsecond
+`by_source`. It keeps the 0.1-microsecond
 like-for-like allowance above and is not an aggregate-default row. The other three tiny rows
 read live policy getters and create no completed result.
 

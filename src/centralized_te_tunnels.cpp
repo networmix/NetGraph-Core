@@ -25,11 +25,11 @@
   Working size (finite design D): u = min(U, max(1, max over live heads of ceil(RR(D, H, i) / k)))
   with i the head's roster position (dead heads' shares stay in the round robin); unlimited: U.
 
-  Routes at u: count vectors x with x[e] <= b[e] = min(K, floor(V[e] / u)); minimum
-  J = sum cost * x, then (prefer_headroom) minimum Phi = sum over slots of floor(2^32 (B - V + j u) / B)
+  Routes at u: count vectors x with x[e] <= b[e] = min(K, floor(V[e] / u)). Minimize
+  marked edge-slots first, then J = sum cost * x, then (prefer_headroom) Phi = sum over slots of floor(2^32 (B - V + j u) / B)
   (B: static capacity; j u <= V, so a slot price is an integer in [0, 2^32]; exempt edges pay zero), then the canonical
   unit augmentation: K units from zero flow, each on the residual root-to-sink path of minimum
-  (J, Phi) price, then fewest arcs, then the smallest sequence of arc keys ((0, EdgeId, direction)
+  (marked slots, J, Phi) price, then fewest arcs, then the smallest sequence of arc keys ((0, EdgeId, direction)
   for links, (1, head, direction) for root arcs, (2, destination, direction) for sink arcs). One
   Dijkstra per unit with pair-valued potentials (signed 128-bit pairs, compared
   lexicographically): it settles every vertex up to the sink's distance; the arcs whose reduced
@@ -38,7 +38,7 @@
   hop count. Settled vertices add their distance to their potential, the others the sink's
   (reduced prices stay non-negative: a negative one is an internal error). Per link at most two
   residual arcs: forward at slot x + 1 (x < b), reverse at slot x (x > 0); reverse root and sink
-  arcs never lie on a simple root-to-sink path and are not kept. J < K * (cost sum) < 2^92 and
+  arcs never lie on a simple root-to-sink path and are not kept. J <= K * (cost sum) < 2^92 and
   Phi <= 2^32 * sum x < 2^94 (the sum counts only charged links, and Phi can pass 2^64): 128-bit,
   each charged link's slot prices summed in closed form (t2_objectives).
 
@@ -52,9 +52,9 @@
   roster positions the score G(min(D, F'(k))) (G: the live heads' part of a round-robin total;
   F'(k): the largest total whose live shares fit on the program at U(k), dead shares ignored, in
   [M U, M (U + 1)); unlimited D: G(F'(k))) lies between G(min(D, M U)) and G(min(D, M (U + 1) - 1)):
-  a lower bound equal to G(D) selects k without its program, an upper bound at most the
-  incumbent's skips k; nothing else is skipped. The smallest k reaching G(D) wins, else the
-  largest score, then the smallest k. With marks, score the ordinary layout as before, then among
+  without marks a lower bound equal to G(D) selects k without its program and an upper bound
+  at most the incumbent's skips k. Maximize the score, then prefer the smallest count.
+  With marks, score the ordinary layout at U(k), then among
   the best scores minimize marked slots times each count's working size u before the smallest k.
   F'(k), M (U + 1) and the bounds reach 2^92 (dead heads make M larger than K): 128-bit.
 */
@@ -287,7 +287,7 @@ struct Sizing {
 
 // ---------------------------------------------------------------- the canonical augmentation
 
-// A (J, Phi) price, compared lexicographically.
+// The first component encodes marked slots * 2^64 + J for a path. Phi breaks ties.
 struct Pair {
   I128 j {};
   I128 p {};

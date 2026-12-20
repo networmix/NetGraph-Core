@@ -1,8 +1,5 @@
-"""Make prototype 1's library importable (units, apportion, graph, flowcore, search,
-kernels, ledger, pinned, certify).
-
-The directory is appended, not prepended, so this prototype's own ``fixtures``,
-``run_fixtures`` and ``tests`` modules are never shadowed by prototype 1's.
+"""Append the sibling p1_amount directory to the module search path.
+Modules in p2_transaction keep precedence.
 """
 
 import sys
