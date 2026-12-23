@@ -1185,6 +1185,10 @@ PriorityPlacement place_priority(std::shared_ptr<const Graph> graph,
     row.requested = count(offers[i]);
     row.unadmitted = count(offers[i] - grants[i]);
     row.call_undelivered = offers[i] - grants[i];
+    if (rows[i].fixed && rows[i].empty_outcome != Termination::NoRoute) {
+      const auto& view = detail::PolicyAccess::engine(*rows[i].fixed).view;
+      row.call_path_refused = offers[i] - detail::lossless_path_limit(view, grants[i], offers[i]);
+    }
     if (!rows[i].controller) {
       row.termination = offers[i] == grants[i] ? Termination::Complete :
           rows[i].empty_outcome == Termination::NoRoute || rows[i].empty_outcome == Termination::NoActiveWeight

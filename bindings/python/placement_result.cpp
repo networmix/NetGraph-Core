@@ -220,6 +220,8 @@ void register_placement_result(py::module_& m) {
           "this call's drops on links [(EdgeId, units)], ascending EdgeId (empty unless LOSSY)")
       .def_property_readonly("call_source_drops", int_reader(&PlacementResult::call_source_drops),
                     "this call's offered units lost at sources without a usable route (LOSSY)")
+      .def_property_readonly("call_path_refused", int_reader(&PlacementResult::call_path_refused),
+                    "priority placement units refused by explicit zero-weight rows even with unlimited service")
       .def_property_readonly("termination", field_object(&PlacementResult::termination), "the call's outcome (Termination)")
       .def_readonly("routes_changed", &PlacementResult::routes_changed,
                     "True when the call's program differs from the installed one in its ordered heads, paths, split\n"

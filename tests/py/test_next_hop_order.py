@@ -122,6 +122,44 @@ def test_pooled_source_rows_sum_epoch_losses_of_both_kinds():
         assert row.offered == row.delivered + row.source_drops + row.total_edge_drops
 
 
+@pytest.mark.parametrize("kind", ["shortest", "dag", "routes"])
+@pytest.mark.parametrize("all_zero", [False, True])
+def test_priority_placement_distinguishes_path_refusal_from_capacity(kind, all_zero):
+    links = {
+        "sa": (0, 1, 10, 1),
+        "sb": (0, 2, 10, 1),
+        "at": (1, 3, 1, 1),
+        "bt": (2, 3, 10, 1),
+    }
+    g, ids = graph(4, links, list(links))
+    weights = [0 if all_zero else 1] * 4
+    weights[ids["bt"]] = 0
+    if not all_zero:
+        weights[ids["sa"]] = 3
+    options = dict(
+        allocation=ngc.RouteAllocation.WEIGHTED,
+        weight_basis=ngc.WeightBasis.EXPLICIT,
+        edge_weights=weights,
+    )
+    support = dag(g, ids.values())
+    if kind == "shortest":
+        routing = ngc.ShortestPaths(**options)
+    elif kind == "dag":
+        routing = ngc.Pinned(
+            ngc.ForwardingProgram.from_dag(g, 0, 3, support, **options)
+        )
+    else:
+        routing = ngc.Pinned(
+            ngc.ForwardingProgram.from_routes(
+                g, 0, 3, [ngc.RouteDefinition(0, support)], **options
+            )
+        )
+    result = ngc.place_priority(g, {0: ngc.Claim(0, 3, 8, routing)}).rows[0]
+    assert (result.delivered, result.call_path_refused, result.unadmitted) == (
+        (0, 8, 8) if all_zero else (1, 5, 7)
+    )
+
+
 def test_lossy_first_hop_experiment_includes_branch_with_downstream_zero_weight():
     links = {
         "sa": (0, 1, 10, 1),

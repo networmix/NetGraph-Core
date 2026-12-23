@@ -1503,6 +1503,7 @@ TEST(Sensitivity, BaselineComparisonRejectsEveryFieldAndRedistribution) {
       [](auto& x) { ++x.call_delivered; }, [](auto& x) { x.call_undelivered = Amount {0}; },
       [](auto& x) { ++x.delivery_delta; }, [](auto& x) { x.call_edge_drops.emplace_back(0, 0); },
       [](auto& x) { ++x.call_source_drops; }, [](auto& x) { x.termination = Termination::Complete; },
+      [](auto& x) { ++x.call_path_refused; },
       [](auto& x) { x.routes_changed = !x.routes_changed; }, [](auto& x) { x.weights_changed = !x.weights_changed; },
       [](auto& x) { x.reservations_changed = !x.reservations_changed; }, [](auto& x) { x.program.reset(); },
       [](auto& x) { x.plan = TunnelPlan {}; }, [](auto& x) { x.requested = Counter128 {}; },

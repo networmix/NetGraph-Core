@@ -243,6 +243,7 @@ inline void expect_same(const PlacementResult& a, const PlacementResult& b, cons
   EXPECT_EQ(a.delivery_delta, b.delivery_delta) << where;
   EXPECT_EQ(a.call_edge_drops, b.call_edge_drops) << where;
   EXPECT_EQ(a.call_source_drops, b.call_source_drops) << where;
+  EXPECT_EQ(a.call_path_refused, b.call_path_refused) << where;
   EXPECT_EQ(a.termination, b.termination) << where;
   EXPECT_EQ(a.routes_changed, b.routes_changed) << where;
   EXPECT_EQ(a.weights_changed, b.weights_changed) << where;

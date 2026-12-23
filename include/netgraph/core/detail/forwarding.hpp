@@ -212,6 +212,9 @@ void source_offer_increments(const ForwardingView& view, const Counter128& X, Am
 // Lossless: the largest total in [lo, hi] (hi nullopt: unbounded) whose no-drop forwarding fits
 // `free`, with its loads; `lo` must fit.
 [[nodiscard]] ProgramFlow lossless(const ForwardingView& view, const AvailableCapacityFn& free, Amount lo, std::optional<Amount> hi);
+// For a claim with explicit zero next-hop weights, the amount that can fully reach its
+// destinations at the given quantum on the fixed routes with unlimited service.
+[[nodiscard]] Amount lossless_path_limit(const ForwardingView& view, Amount admitted, Amount offer);
 // Lossy: the loss rule over per-head injections (aligned with the view's heads) on `free`.
 [[nodiscard]] ProgramFlow lossy(const ForwardingView& view, const AvailableCapacityFn& free, std::span<const Amount> injections);
 // One demand of a joint forwarding (a SIMULTANEOUS list's participant): its view and its per-head

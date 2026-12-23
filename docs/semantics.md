@@ -2664,6 +2664,12 @@ the graph capacities unless supplied in EdgeId order, within the physical capaci
 of each edge. Pass **both** remaining budgets to the next priority. Here all service
 is used and all reservation bandwidth remains, so the next claim receives nothing.
 
+For fixed weighted routes with explicit zero-weight rows, `call_path_refused`
+counts units beyond the largest prefix whose split delivers all units with
+unlimited service. Other unadmitted units can be due to service competition
+or link capacity. The count uses the same fixed routes and integer splits as
+the placement.
+
 **Rounds.** A failed turn stops that claim for the round. A controller can reroute
 its own traffic while protecting the peak load it has used on each directed edge.
 After a round release unused peaks and retry unfinished claims in key and rank order.

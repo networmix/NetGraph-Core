@@ -50,6 +50,7 @@
 
 #include <algorithm>
 #include <limits>
+#include <numeric>
 #include <queue>
 #include <stdexcept>
 #include <string>
@@ -1437,7 +1438,13 @@ ProgramFlow general_lossless(const ForwardingView& view, const AvailableCapacity
       }
     }
     for (std::size_t l = 0; l < first.size(); ++l) {
-      if (first[l] != 0) top += net.available_capacity[l];
+      if (first[l] == 0) continue;
+      const Amount room = net.available_capacity[l];
+      if (hi && room >= *hi - top) {
+        top = *hi;
+        break;
+      }
+      top += room;
     }
   }
   Amount upper = hi.has_value() ? std::min(*hi, std::max(top, lo)) : std::max(top, lo);
@@ -2383,6 +2390,38 @@ std::vector<ProgramFlow> joint_lossy(std::span<const ForwardingView* const> view
 ProgramFlow lossless(const ForwardingView& view, const AvailableCapacityFn& free, Amount lo, std::optional<Amount> hi) {
   if (view.pooled) return pooled_lossless(view, free, lo, hi);
   return general_lossless(view, free, lo, hi);
+}
+
+Amount lossless_path_limit(const ForwardingView& view, Amount admitted, Amount offer) {
+  if (offer == admitted) return offer;
+  bool has_zero_weight = false;
+  for (std::size_t c = 0; c < view.data->split_contexts.size() && !has_zero_weight; ++c) {
+    const auto& plan = view.prepared_route(c);
+    has_zero_weight = plan && plan->local_weights && plan->forwarding_edges.size() < plan->support_edges.size();
+  }
+  if (!has_zero_weight) return offer;
+  const auto unlimited = [offer](std::span<const EdgeId>, std::span<Amount> amounts) {
+    std::ranges::fill(amounts, offer);
+  };
+  if (!view.pooled) return general_lossless(view, unlimited, admitted, offer).admitted;
+
+  const PreparedRoute& plan = *view.prepared_route(0);
+  if (plan.sources.empty()) return 0;
+  const auto dead = std::ranges::find(plan.source_positions, -1);
+  const Amount root_bound = dead == plan.source_positions.end() ? offer : dead - plan.source_positions.begin();
+  const Amount upper = std::min({offer, root_bound, black_hole_offer_cap(view)});
+  if (upper <= admitted) return admitted;
+  std::vector<Amount> capacity, loads(plan.forwarding_edges.size());
+  if (view.black_holes != nullptr) pooled_view(plan, view, unlimited, capacity);
+  const auto fits = [&](Amount amount) { return allocate(plan, amount, loads, capacity); };
+  if (fits(upper)) return upper;
+  Amount lo = admitted, hi = upper;
+  while (hi - lo > 1) {
+    const Amount mid = std::midpoint(lo, hi);
+    if (fits(mid)) lo = mid;
+    else hi = mid;
+  }
+  return lo;
 }
 
 ProgramFlow lossy(const ForwardingView& view, const AvailableCapacityFn& free, std::span<const Amount> injections) {

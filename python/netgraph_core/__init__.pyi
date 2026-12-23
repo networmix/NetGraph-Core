@@ -1854,6 +1854,12 @@ class PlacementResult:
         """
 
     @property
+    def call_path_refused(self) -> int:
+        """
+        priority placement units refused by explicit zero-weight rows even with unlimited service
+        """
+
+    @property
     def call_source_drops(self) -> int:
         """
         this call's offered units lost at sources without a usable route (LOSSY)

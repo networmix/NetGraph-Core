@@ -334,6 +334,7 @@ CONTRACT_API = {
         "by_tunnel": "attribute",
         "call_delivered": "attribute",
         "call_edge_drops": "attribute",
+        "call_path_refused": "attribute",
         "call_source_drops": "attribute",
         "call_undelivered": "attribute",
         "delivered": "attribute",
