@@ -684,6 +684,9 @@ forwards the whole offer hop by hop, as routers do, and drops on each edge what 
   The tie rule never chooses weights. Weights are never renormalised: a member whose residual
   later shrinks limits the demand. Equal positive weights give exactly round robin:
   `H(x, [w] * k) = RR(x, k)`.
+  With `EXPLICIT` weights, a zero removes that member from the sending router's split. Earlier
+  routers still send their own shares toward it. If traffic reaches a router with no positive
+  next-hop weight, the loss rules below apply there.
 - **`EQUAL`** splits at every node by round robin over its members, which are frozen when the
   program is prepared.
 - **The lossless bound** (`EQUAL`, `WEIGHTED` and every fixed program). A total fits when its
@@ -701,7 +704,7 @@ forwards the whole offer hop by hop, as routers do, and drops on each edge what 
   one program, or of several demands forwarded together, meet on an edge,
   [the loss rule](#losses-on-shared-edges) divides what it carries). The delivery is what reaches
   the destination set. A share that has no edge to go on (a `WEIGHTED` node whose members all have
-  weight 0) is lost where it is: at a source it is a source drop (`source_drops`). Records keep
+  weight 0) is lost where it is. Loss at a source appears in `call_source_drops`. Records keep
   `offered`, `delivered` and per-edge `edge_drops`. Lossy calls are independent: nothing is
   offered again and two calls are not equivalent to one. An infinite Lossy offer is refused
   (`LOSSY forwarding requires a finite offer`) except for `ShortestPaths` `place(float('inf'))`.
@@ -2449,10 +2452,11 @@ returns a `SensitivityResult` whose `baseline` is a `PlacementResult`.
 - **Accounting.** Lossless: `offered` is `None`, `source_drops` 0, no edge drops, `admitted =
   delivered`, and `requested = unadmitted + delivered` for a finite offer (`unadmitted` is `None`
   after an infinite one). Lossy: `offered` is the traffic actually sent, `admitted = offered`,
-  `unadmitted = 0`, and `offered = source_drops + sum(edge_drops) + delivered`; `offered =
-  requested` except in the first-hop experiment, where `requested` is infinite and `offered` the
-  finite injection. `delivered + sum(edge_drops)` is what entered the network. `edge_flows` are
-  carried loads per edge: summing them counts every hop, not the delivery.
+  `unadmitted = 0`, and `offered = source_drops + sum(edge_drops) + delivered`. The cumulative
+  field `source_drops` includes all losses outside edges, including at a downstream router whose
+  explicit weights are all zero. `offered = requested` except in the first-hop experiment, where
+  `requested` is infinite and `offered` is the finite injection. `edge_flows` are carried loads
+  per edge: summing them counts every hop, not the delivery.
 - **`by_source`** is `None` unless `OutputOptions(by_source=True)` is requested; then it is a tuple of `SourceFlow` rows, one per input source in ascending node id, a
   source outside the roster included (a zero row): `source`, `offered` (`None` when Lossless),
   `admitted`, `delivered`, `source_drops` and `total_edge_drops` (its share of `edge_drops`). The

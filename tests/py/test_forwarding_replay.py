@@ -89,6 +89,41 @@ def test_two_ordinary_heads_do_not_inherit():
     ]
 
 
+@pytest.mark.parametrize("pooled", [False, True])
+def test_shared_edges_in_opposite_order_allow_loss_at_a_zero_weight_router(pooled):
+    # The split route and tunnel share edges 0 and 3 in opposite order.
+    # At both edges the demand that starts there carries 4 and the other 2.
+    g = graph(6, [(0, 1, 6), (1, 2, 20), (1, 5, 20), (2, 3, 6), (3, 0, 20), (3, 4, 20)])
+    support = dag(g, [0, 1, 3, 5])
+    weights = dict(
+        allocation=ngc.RouteAllocation.WEIGHTED,
+        weight_basis=ngc.WeightBasis.EXPLICIT,
+        edge_weights=[1, 1, 1, 1, 1, 0],
+    )
+    if pooled:
+        split = ngc.ForwardingProgram.from_dag(g, [0], [4], support, **weights)
+    else:
+        split = ngc.ForwardingProgram.from_routes(
+            g, [0], [4], [ngc.RouteDefinition(0, support)], **weights
+        )
+    tunnel = tunnels(g, [2], [5], [(2, [3, 4, 0, 2], 1)])
+    a, b = ngc.replay_forwarding(
+        g,
+        [ngc.ForwardingReplay(split, [(0, 6)]), ngc.ForwardingReplay(tunnel, [(2, 6)])],
+    )
+    assert (a.delivered, a.source_drops, a.edge_flows) == (
+        0,
+        2,
+        ((0, 4), (1, 4), (3, 2)),
+    )
+    assert (b.delivered, b.source_drops, b.edge_flows) == (
+        2,
+        0,
+        ((0, 2), (2, 2), (3, 4), (4, 4)),
+    )
+    assert a.edge_drops == b.edge_drops == ((0, 2), (3, 2))
+
+
 def test_withdrawal_is_per_installed_context():
     g = graph(3, [(0, 1, 12), (1, 2, 12), (1, 2, 12)])
     p = ngc.ForwardingProgram.from_routes(

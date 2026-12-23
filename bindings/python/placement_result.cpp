@@ -73,8 +73,9 @@ void register_placement_result(py::module_& m) {
                          "One normalized input source's forwarding in the epoch (read-only; zero rows included: a\n"
                          "masked or unreachable source): source, offered (LOSSY: its injections; None when\n"
                          "LOSSLESS), admitted (LOSSLESS: what it delivers; LOSSY: offered), delivered, source_drops\n"
-                         "(offered units lost at the source for lack of a usable route) and total_edge_drops (its losses\n"
-                         "on links). LOSSY: offered = delivered + source_drops + total_edge_drops. Exact ints.")
+                         "(its losses outside edges, including at downstream routers with all explicit weights zero)\n"
+                         "and total_edge_drops (its losses on links). LOSSY: offered = delivered + source_drops +\n"
+                         "total_edge_drops. Exact ints.")
       .def_property_readonly("source", int_reader(&SourceFlow::source), "the source node id")
       .def_property_readonly(
 
@@ -87,7 +88,7 @@ void register_placement_result(py::module_& m) {
       .def_property_readonly("delivered", int_reader(&SourceFlow::delivered), "the units it delivers to the destinations")
       .def_property_readonly(
           "source_drops", [](const SourceFlow& r) { return counter_int(r.source_drops); },
-          "LOSSY: its offered units lost at the source (no usable route); 0 when LOSSLESS")
+          "LOSSY: its offered units lost outside edges; 0 when LOSSLESS")
       .def_property_readonly(
           "total_edge_drops", [](const SourceFlow& r) { return counter_int(r.total_edge_drops); },
           "LOSSY: its units dropped on links; 0 when LOSSLESS")
@@ -196,8 +197,10 @@ void register_placement_result(py::module_& m) {
       "NodeId), by_tunnel (one TunnelFlow per program tunnel, ascending entry_id; an alternative view, never\n"
       "added to by_source), total_cost (controllers: CentralizedTE and ShortestPaths OPTIMIZED; else None)\n"
       "and marginal_cost_curve (unrestricted CentralizedTE with the optimized source allocation only).\n"
-      "LOSSY: offered = source_drops + sum(edge_drops) + delivered. The rows sum to the totals, except, under\n"
-      "LOSSY, for an empty roster and for a forwarding whose remaining captured source weights are all 0\n"
+      "LOSSY: offered = source_drops + sum(edge_drops) + delivered. The cumulative source_drops\n"
+      "includes all losses outside edges, including at downstream routers with all explicit weights\n"
+      "zero. The rows sum to the totals, except under LOSSY for an empty roster and for a forwarding\n"
+      "whose remaining captured source weights are all 0\n"
       "(a controller program that sent nothing, or a mask that left only zero-weight heads): the whole\n"
       "offer is then the demand's source drops and every row is zero. program and by_source are None unless\n"
       "their OutputOptions flag is true; live policy programs and records are independent of these flags.\n"
@@ -264,7 +267,7 @@ void register_placement_result(py::module_& m) {
           "LOSSLESS: requested - delivered, None after an infinite request; LOSSY: 0")
       .def_property_readonly(
           "source_drops", [](const PlacementResult& r) { return counter_int(r.source_drops); },
-          "LOSSY: the offered units lost at sources (no usable route, or an empty roster); 0 when LOSSLESS")
+          "LOSSY: the offered units lost outside edges; 0 when LOSSLESS")
       .def_property_readonly(
           "edge_drops", [](const PlacementResult& r) { return pairs_list(r.edge_drops); },
           "the epoch's drops on links [(EdgeId, units)], ascending EdgeId (empty unless LOSSY)")

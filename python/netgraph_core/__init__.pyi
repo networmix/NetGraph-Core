@@ -256,8 +256,9 @@ class WeightBasis:
     CAPACITY (the default): each member's static capacity. EXPLICIT: edge_weights, one integer per
     edge (a positive weight on an edge of capacity 0 becomes 0). RESIDUAL_SNAPSHOT: each member's free
     capacity read once when the routes are prepared, against one common view, and frozen for the
-    epoch. A member of weight 0 is pruned with the branches it leaves without a destination, inside
-    the route only. The tie rule never chooses weights.
+    epoch. An EXPLICIT zero weight removes the member from its own router's split. Traffic reaching
+    a router with no positive members is lost there. CAPACITY and RESIDUAL_SNAPSHOT also prune
+    branches left without a destination. The tie rule never chooses weights.
 
     Members:
 
@@ -1601,8 +1602,9 @@ class SourceFlow:
     One normalized input source's forwarding in the epoch (read-only; zero rows included: a
     masked or unreachable source): source, offered (LOSSY: its injections; None when
     LOSSLESS), admitted (LOSSLESS: what it delivers; LOSSY: offered), delivered, source_drops
-    (offered units lost at the source for lack of a usable route) and total_edge_drops (its losses
-    on links). LOSSY: offered = delivered + source_drops + total_edge_drops. Exact ints.
+    (its losses outside edges, including at downstream routers with all explicit weights zero)
+    and total_edge_drops (its losses on links). LOSSY: offered = delivered + source_drops +
+    total_edge_drops. Exact ints.
     """
 
     def __init__(self, _no_public_constructor: typing.Never, /) -> None: ...
@@ -1634,7 +1636,7 @@ class SourceFlow:
     @property
     def source_drops(self) -> int:
         """
-        LOSSY: its offered units lost at the source (no usable route); 0 when LOSSLESS
+        LOSSY: its offered units lost outside edges; 0 when LOSSLESS
         """
 
     @property
@@ -1807,8 +1809,10 @@ class PlacementResult:
     NodeId), by_tunnel (one TunnelFlow per program tunnel, ascending entry_id; an alternative view, never
     added to by_source), total_cost (controllers: CentralizedTE and ShortestPaths OPTIMIZED; else None)
     and marginal_cost_curve (unrestricted CentralizedTE with the optimized source allocation only).
-    LOSSY: offered = source_drops + sum(edge_drops) + delivered. The rows sum to the totals, except, under
-    LOSSY, for an empty roster and for a forwarding whose remaining captured source weights are all 0
+    LOSSY: offered = source_drops + sum(edge_drops) + delivered. The cumulative source_drops
+    includes all losses outside edges, including at downstream routers with all explicit weights
+    zero. The rows sum to the totals, except under LOSSY for an empty roster and for a forwarding
+    whose remaining captured source weights are all 0
     (a controller program that sent nothing, or a mask that left only zero-weight heads): the whole
     offer is then the demand's source drops and every row is zero. program and by_source are None unless
     their OutputOptions flag is true; live policy programs and records are independent of these flags.
@@ -1978,7 +1982,7 @@ class PlacementResult:
     @property
     def source_drops(self) -> int:
         """
-        LOSSY: the offered units lost at sources (no usable route, or an empty roster); 0 when LOSSLESS
+        LOSSY: the offered units lost outside edges; 0 when LOSSLESS
         """
 
     @property
@@ -2105,7 +2109,9 @@ class ForwardingReplay:
 
 class ForwardingDelivery:
     """
-    A replay row's delivered units, losses and carried loads.
+    A replay row's delivered units, losses and carried loads. The aggregate
+    `source_drops` includes all losses outside edges, including at downstream
+    routers with no positive next-hop weight.
     """
 
     def __init__(self, _no_public_constructor: typing.Never, /) -> None: ...

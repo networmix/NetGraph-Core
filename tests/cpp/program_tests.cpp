@@ -2436,8 +2436,8 @@ TEST(SharedPreparation, FromDagCostsAndZeroWeightRoutesSurviveMaskAndViewCopies)
   const std::vector<NodeId> sources {0, 1, 2}, dests {5, 6};
   // Source2 is also downstream of the other two. Their cheapest costs are2/4/1; after
   // removing2->5, the non-tight alternative raises them to7/9/6. The dead end2->4 and
-  // the edge leaving destination5 never belong to U. Explicit zero weight on2->3
-  // removes forwarding members but must not erase that surviving record route.
+  // the edge leaving destination5 never belong to U. With zero weight on2->3, nodes
+  // 0 and 1 still forward up to node 2, and the surviving record route remains intact.
   for (auto basis : {WeightBasis::Capacity, WeightBasis::Explicit, WeightBasis::ResidualSnapshot}) {
     RouteOptions options;
     options.allocation = W;
@@ -2469,8 +2469,10 @@ TEST(SharedPreparation, FromDagCostsAndZeroWeightRoutesSurviveMaskAndViewCopies)
     EXPECT_EQ(snapshots[2].min_route_cost, 6);
     EXPECT_EQ(ids_to_input(*g, ascending_edges(*snapshots[0].route)), (std::vector<std::int32_t> {0, 3, 4}));
     EXPECT_EQ(ids_to_input(*g, ascending_edges(*snapshots[1].route)), (std::vector<std::int32_t> {1, 3, 4}));
-    if (basis == WeightBasis::Explicit) EXPECT_TRUE(copy.derived->inputs->plan->forwarding_edges.empty());
-    else EXPECT_FALSE(copy.derived->inputs->plan->forwarding_edges.empty());
+    const auto members = ids_to_input(*g, copy.derived->inputs->plan->forwarding_edges);
+    const std::vector<std::int32_t> expected = basis == WeightBasis::Explicit
+        ? std::vector<std::int32_t> {0, 1} : std::vector<std::int32_t> {0, 1, 3, 4};
+    EXPECT_EQ(members, expected);
   }
 }
 

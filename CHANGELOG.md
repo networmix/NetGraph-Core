@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Explicit next-hop weights** now affect only the sending router. A branch with positive weight can lead to a downstream router whose outgoing weights are all zero. Lossy forwarding loses traffic there, and lossless admission stops before it sends any units there.
+
 - **Failure replay** now checks a priority's graph ownership and capture, then `down`, `local_repair`, and `switchover` before reporting a capacity-length error for an explicitly empty Python capacity sequence on a graph with edges.
 
 ## [0.14.0] - 2026-12-13

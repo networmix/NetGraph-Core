@@ -49,8 +49,9 @@ void register_options(py::module_& m) {
                          "CAPACITY (the default): each member's static capacity. EXPLICIT: edge_weights, one integer per\n"
                          "edge (a positive weight on an edge of capacity 0 becomes 0). RESIDUAL_SNAPSHOT: each member's free\n"
                          "capacity read once when the routes are prepared, against one common view, and frozen for the\n"
-                         "epoch. A member of weight 0 is pruned with the branches it leaves without a destination, inside\n"
-                         "the route only. The tie rule never chooses weights.")
+                         "epoch. An EXPLICIT zero weight removes the member from its own router's split. Traffic reaching\n"
+                         "a router with no positive members is lost there. CAPACITY and RESIDUAL_SNAPSHOT also prune\n"
+                         "branches left without a destination. The tie rule never chooses weights.")
       .value("CAPACITY", WeightBasis::Capacity)
       .value("EXPLICIT", WeightBasis::Explicit)
       .value("RESIDUAL_SNAPSHOT", WeightBasis::ResidualSnapshot);

@@ -31,6 +31,114 @@ def install(g, targets, routing, admission, offer, *, sources=0, **kwargs):
     return p.replace(offer, outputs=OUTPUTS)
 
 
+@pytest.mark.parametrize("kind", ["shortest", "dag", "routes"])
+@pytest.mark.parametrize("admission", [ngc.Admission.LOSSLESS, ngc.Admission.LOSSY])
+def test_downstream_zero_weight_keeps_the_upstream_split(kind, admission):
+    links = {
+        "sa": (0, 1, 10, 1),
+        "sb": (0, 2, 10, 1),
+        "at": (1, 3, 10, 1),
+        "bt": (2, 3, 10, 1),
+    }
+    g, ids = graph(4, links, list(links))
+    support = dag(g, ids.values())
+    weights = [1] * 4
+    weights[ids["bt"]] = 0
+    options = dict(
+        allocation=ngc.RouteAllocation.WEIGHTED,
+        weight_basis=ngc.WeightBasis.EXPLICIT,
+        edge_weights=weights,
+    )
+    if kind == "shortest":
+        routing = ngc.ShortestPaths(**options)
+    elif kind == "dag":
+        routing = ngc.Pinned(
+            ngc.ForwardingProgram.from_dag(g, 0, 3, support, **options)
+        )
+    else:
+        routes = [ngc.RouteDefinition(0, support)]
+        routing = ngc.Pinned(
+            ngc.ForwardingProgram.from_routes(g, 0, 3, routes, **options)
+        )
+
+    result = install(g, 3, routing, admission, 8)
+    lossy = admission == ngc.Admission.LOSSY
+    expected = (
+        {"sa": 4, "sb": 4, "at": 4, "bt": 0}
+        if lossy
+        else {
+            "sa": 1,
+            "sb": 0,
+            "at": 1,
+            "bt": 0,
+        }
+    )
+    assert result.delivered == (4 if lossy else 1)
+    assert result.call_source_drops == 0
+    assert result.source_drops == (4 if lossy else 0)
+    assert dense(ids, result.edge_flows) == expected
+
+    (replay,) = ngc.replay_forwarding(
+        g, [ngc.ForwardingReplay(result.program, [(0, 8)])]
+    )
+    # Replay groups losses outside edges in source_drops, including B's loss.
+    assert replay.delivered == 4 and replay.source_drops == 4
+    assert replay.edge_drops == ()
+    assert sparse(ids, replay.edge_flows) == {"sa": 4, "sb": 4, "at": 4, "bt": 0}
+
+
+def test_lossy_first_hop_experiment_includes_branch_with_downstream_zero_weight():
+    links = {
+        "sa": (0, 1, 10, 1),
+        "sb": (0, 2, 10, 1),
+        "at": (1, 3, 10, 1),
+        "bt": (2, 3, 10, 1),
+    }
+    g, ids = graph(4, links, list(links))
+    weights = [1] * 4
+    weights[ids["bt"]] = 0
+    cfg = ngc.FlowPolicyConfig(
+        routing=ngc.ShortestPaths(
+            allocation=ngc.RouteAllocation.WEIGHTED,
+            weight_basis=ngc.WeightBasis.EXPLICIT,
+            edge_weights=weights,
+        ),
+        admission=ngc.Admission.LOSSY,
+    )
+    policy = ngc.FlowPolicy(ngc.FlowLedger(g), 0, 3, cfg)
+    result = policy.place(float("inf"), outputs=OUTPUTS)
+    assert (result.offered, result.delivered, result.source_drops) == (20, 10, 10)
+    assert result.call_source_drops == 0
+    assert dense(ids, result.edge_flows) == {"sa": 10, "sb": 10, "at": 10, "bt": 0}
+
+
+def test_lossless_pinned_with_separate_entries_rejects_a_share_that_cannot_continue():
+    links = {
+        "sa": (0, 1, 10, 1),
+        "sb": (0, 2, 10, 1),
+        "at": (1, 3, 10, 1),
+        "bt": (2, 3, 10, 1),
+    }
+    g, ids = graph(4, links, list(links))
+    weights = [1] * 4
+    weights[ids["bt"]] = 0
+    program = ngc.ForwardingProgram.from_routes(
+        g,
+        0,
+        3,
+        [
+            ngc.RouteDefinition(0, dag(g, ids.values())),
+            ngc.RouteDefinition(0, dag(g, [ids["sa"], ids["at"]])),
+        ],
+        allocation=ngc.RouteAllocation.WEIGHTED,
+        weight_basis=ngc.WeightBasis.EXPLICIT,
+        edge_weights=weights,
+    )
+    result = install(g, 3, ngc.Pinned(program), ngc.Admission.LOSSLESS, 8)
+    assert result.delivered == 2  # At 3 units the first entry sends one to B.
+    assert dense(ids, result.edge_flows) == {"sa": 2, "sb": 0, "at": 2, "bt": 0}
+
+
 @pytest.mark.parametrize("admission", [ngc.Admission.LOSSLESS, ngc.Admission.LOSSY])
 @pytest.mark.parametrize("swap_metrics", [False, True])
 @pytest.mark.parametrize("reverse_nodes", [False, True])

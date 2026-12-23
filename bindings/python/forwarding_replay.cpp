@@ -77,7 +77,10 @@ void register_forwarding_replay(py::module_& m) {
         return typed_tuple<py::int_>(ints_tuple(std::span<const EdgeId>(r.synthetic_ingress)));
       });
 
-  py::class_<ForwardingDelivery>(m, "ForwardingDelivery", "A replay row's delivered units, losses and carried loads.")
+  py::class_<ForwardingDelivery>(m, "ForwardingDelivery",
+      "A replay row's delivered units, losses and carried loads. The aggregate\n"
+      "`source_drops` includes all losses outside edges, including at downstream\n"
+      "routers with no positive next-hop weight.")
       .def_property_readonly("delivered", int_reader(&ForwardingDelivery::delivered))
       .def_property_readonly("source_drops", int_reader(&ForwardingDelivery::source_drops))
       .def_property_readonly("edge_flows", [](const ForwardingDelivery& r) { return typed_tuple<Pair>(pairs_tuple(r.edge_flows)); })
