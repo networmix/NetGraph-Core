@@ -627,6 +627,7 @@ ProgramFlow pooled_lossy(const ForwardingView& view, const AvailableCapacityFn& 
     if (k > 1) {
       f.delivered = attr.delivered[h];
       f.source_drops = attr.source_drops_by_source[h];
+      if (view.derived_records()) f.pooled_edge_drops = attr.edge_drops_by_source[h];
     } else {
       f.delivered = fw.delivered;
       f.source_drops = fw.source_drops;

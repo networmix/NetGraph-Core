@@ -165,6 +165,8 @@ struct EntryFlow {
   Amount source_drops {0};
   std::vector<std::pair<EdgeId, Amount>> edge_flows {};
   std::vector<std::pair<EdgeId, Amount>> edge_drops {};
+  // Pooled attribution when per-edge vectors are kept only in the aggregate.
+  Amount pooled_edge_drops {0};
 };
 
 // A forwarding's outcome: the heads' injections (offered; with captured weights all 0 a total

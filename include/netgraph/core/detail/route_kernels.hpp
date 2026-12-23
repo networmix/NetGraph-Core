@@ -330,6 +330,7 @@ struct Attribution {
   };
   std::vector<Amount> offered {};
   std::vector<Amount> source_drops_by_source {};
+  std::vector<Amount> edge_drops_by_source {};
   std::vector<Amount> delivered {};
   std::vector<std::vector<Entry>> entries {};
 };

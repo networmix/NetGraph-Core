@@ -76,6 +76,8 @@ def test_downstream_zero_weight_keeps_the_upstream_split(kind, admission):
     assert result.delivered == (4 if lossy else 1)
     assert result.call_source_drops == 0
     assert result.source_drops == (4 if lossy else 0)
+    (source,) = result.by_source
+    assert (source.source_drops, source.total_edge_drops) == (result.source_drops, 0)
     assert dense(ids, result.edge_flows) == expected
 
     (replay,) = ngc.replay_forwarding(
@@ -85,6 +87,39 @@ def test_downstream_zero_weight_keeps_the_upstream_split(kind, admission):
     assert replay.delivered == 4 and replay.source_drops == 4
     assert replay.edge_drops == ()
     assert sparse(ids, replay.edge_flows) == {"sa": 4, "sb": 4, "at": 4, "bt": 0}
+
+
+def test_pooled_source_rows_sum_epoch_losses_of_both_kinds():
+    links = {
+        "s0x": (0, 2, 20, 1),
+        "s1x": (1, 2, 20, 1),
+        "xa": (2, 3, 20, 1),
+        "xb": (2, 4, 20, 1),
+        "at": (3, 5, 2, 1),
+        "bt": (4, 5, 20, 1),
+    }
+    g, ids = graph(6, links, list(links))
+    weights = [1] * len(links)
+    weights[ids["bt"]] = 0
+    cfg = ngc.FlowPolicyConfig(
+        routing=ngc.ShortestPaths(
+            allocation=ngc.RouteAllocation.WEIGHTED,
+            weight_basis=ngc.WeightBasis.EXPLICIT,
+            edge_weights=weights,
+        ),
+        admission=ngc.Admission.LOSSY,
+    )
+    policy = ngc.FlowPolicy(ngc.FlowLedger(g), [0, 1], 5, cfg)
+    policy.place(8)
+    result = policy.place(8, outputs=OUTPUTS)
+    rows = result.by_source
+    assert (result.offered, result.delivered, result.source_drops) == (16, 2, 8)
+    assert result.edge_drops == [(ids["at"], 6)]
+    assert sum(row.source_drops for row in rows) == result.source_drops
+    assert sum(row.total_edge_drops for row in rows) == 6
+    for row, record in zip(rows, policy.records(), strict=True):
+        assert row.total_edge_drops == sum(units for _, units in record.edge_drops)
+        assert row.offered == row.delivered + row.source_drops + row.total_edge_drops
 
 
 def test_lossy_first_hop_experiment_includes_branch_with_downstream_zero_weight():

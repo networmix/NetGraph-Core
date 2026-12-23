@@ -1431,6 +1431,7 @@ Forwarding forward_on(const PreparedRoute& plan, const Injection& in, std::span<
   if constexpr (kAttribute) {
     attr->offered.assign(H, 0);
     attr->source_drops_by_source.assign(H, 0);
+    attr->edge_drops_by_source.assign(H, 0);
     attr->delivered.assign(H, 0);
     attr->entries.assign(H, {});
   }
@@ -1538,6 +1539,9 @@ Forwarding forward_on(const PreparedRoute& plan, const Injection& in, std::span<
         std::copy(a.arrive.begin(), a.arrive.end(), a.keep.begin());
       } else {
         highest_averages(c, a.arrive, a.keep);
+        for (std::size_t j = 0; j < t; ++j) {
+          attr->edge_drops_by_source[static_cast<std::size_t>(a.touched[j])] += a.arrive[j] - a.keep[j];
+        }
       }
       for (std::size_t j = 0; j < t; ++j) {
         if (a.arrive[j] == 0) continue;

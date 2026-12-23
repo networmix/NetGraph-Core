@@ -302,6 +302,7 @@ void fill_state(const PolicyEngine& pe, const LedgerEntry& after, const Counter1
                 bool infinite, const Counter128& offered, PlacementResult& out, const OutputOptions& outputs,
                 std::span<const std::pair<NodeId, Counter128>> lost = {}) {
   const bool lossy = pe.config.admission == Admission::Lossy;
+  Counter128 dropped {};
   if (!infinite) out.requested = requested;
   out.delivered = after.delivered;
   if (!lossy) {
@@ -309,7 +310,6 @@ void fill_state(const PolicyEngine& pe, const LedgerEntry& after, const Counter1
     if (!infinite) out.unadmitted = minus(requested, out.admitted);
   } else {
     out.edge_drops = after.aggregate_drops();
-    Counter128 dropped {};
     for (const auto& [e, x] : after.aggregate_drops()) accumulate_counter(dropped, x, "drops");
     out.offered = offered;
     out.admitted = offered;
@@ -331,7 +331,7 @@ void fill_state(const PolicyEngine& pe, const LedgerEntry& after, const Counter1
       if (lossy) {
         row.offered = d.rows[i].offered;
         row.delivered = d.rows[i].delivered;
-        row.total_edge_drops = minus(minus(*row.offered, c128(row.delivered)), d.rows[i].source_drops);
+        row.total_edge_drops = roots.size() == 1 && source == roots.front() ? dropped : d.rows[i].edge_drops;
       } else {
         const auto it = std::lower_bound(roots.begin(), roots.end(), source);
         if (it != roots.end() && *it == source) row.delivered = round_robin_share(after.delivered, static_cast<Amount>(roots.size()), static_cast<Amount>(it - roots.begin()));
@@ -351,10 +351,15 @@ void fill_state(const PolicyEngine& pe, const LedgerEntry& after, const Counter1
     const auto it = std::lower_bound(pe.sources.begin(), pe.sources.end(), s);
     accumulate_counter(*rows[static_cast<std::size_t>(it - pe.sources.begin())].offered, x, "offered");
   }
+  Counter128 row_edge_drops {};
   for (auto& row : rows) {
     row.admitted = lossy ? *row.offered : c128(row.delivered);
-    if (lossy) row.source_drops = minus(minus(*row.offered, c128(row.delivered)), row.total_edge_drops);
+    if (lossy) {
+      row.source_drops = minus(minus(*row.offered, c128(row.delivered)), row.total_edge_drops);
+      accumulate_counter(row_edge_drops, row.total_edge_drops, "drops");
+    }
   }
+  if (row_edge_drops != dropped) throw std::logic_error("placement: source edge drops differ from total edge drops");
 }
 
 // The exact sum of cost * flow over the records' edges (a controller's total cost; below 2^124:
@@ -844,6 +849,7 @@ PendingPolicyUpdate place_pooled(const PolicyEngine& pe, const PolicyEpoch& cur,
       f.assigned = flow.offered_by_source[h] = view.num_sources() == 1 ? fw.offered : attr.offered[h];
       f.delivered = view.num_sources() == 1 ? fw.delivered : attr.delivered[h];
       f.source_drops = view.num_sources() == 1 ? fw.source_drops : attr.source_drops_by_source[h];
+      if (view.num_sources() > 1) f.pooled_edge_drops = attr.edge_drops_by_source[h];
       if (kTraced && rq.trace) step_trace.set(key(view.source(h)), v ? Trace::integer(inject[h]) : Trace::str("inf"));
     }
   }

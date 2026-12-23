@@ -91,7 +91,7 @@ inline LedgerState ledger_state(const FlowLedger& fg) {
         scalar(derived.rows.size());
         for (const auto& row : derived.rows) {
           scalar(row.offered.hi); scalar(row.offered.lo); scalar(row.delivered);
-          scalar(row.source_drops.hi); scalar(row.source_drops.lo);
+          scalar(row.edge_drops.hi); scalar(row.edge_drops.lo);
         }
         for (auto history = derived.history; history; history = history->previous) {
           scalar(1); scalar(history->offer.has_value()); scalar(history->offer.value_or(0));
