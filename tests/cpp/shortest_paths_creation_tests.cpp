@@ -546,8 +546,8 @@ TEST(RosterRoutes, SuppliedDagCostsIgnoreDeadEndsAndStopAtFirstDestination) {
 }
 
 TEST(RosterRoutes, WeightedMembersDoNotChangeUnprunedRoutesAndCosts) {
-  // Both routes cost 2. A zero weight on 3->1 removes the whole 0->3 branch from
-  // members, leaving capacity 10, while U and the source's record route keep all four edges.
+  // Both routes cost 2. The first unit takes 0->2. The second takes 0->3 and
+  // cannot leave node 3, so Lossless admits only 1. The record route keeps all four edges.
   const auto g = make_graph(4, {{0, 2, 10, 1}, {0, 3, 10, 1}, {2, 1, 10, 1}, {3, 1, 10, 1}});
   const auto U = shortest_path_routes(g, *all_edges(g), std::vector<NodeId> {0}, std::vector<NodeId> {1}, {}, {});
   EXPECT_EQ(U, all_ids(g));
@@ -555,10 +555,10 @@ TEST(RosterRoutes, WeightedMembersDoNotChangeUnprunedRoutesAndCosts) {
   const auto dag = PredecessorDAGBuilder::of_edges(g, U);
   const auto plan = prepare_route(g, RouteAllocation::Weighted, Admission::Lossless,
       {WeightBasis::Explicit, weights}, std::vector<NodeId> {0}, std::vector<NodeId> {1}, dag);
-  EXPECT_EQ(ids_to_input(g, plan.forwarding_edges), (std::vector<std::int32_t> {0, 2}));
+  EXPECT_EQ(ids_to_input(g, plan.forwarding_edges), (std::vector<std::int32_t> {0, 1, 2}));
   EXPECT_EQ(plan.support_edges, U);
   EXPECT_EQ(min_route_costs(g, dag, std::vector<NodeId> {0}, std::vector<NodeId> {1}), (std::vector<Cost> {2}));
-  EXPECT_EQ(max_lossless_offer(plan, member_capacities(g, plan)).value, 10);
+  EXPECT_EQ(max_lossless_offer(plan, member_capacities(g, plan)).value, 1);
 
   // The second root stays in the roster but has no split position (-1); RR(T,2) first gives it a
   // unit at T=2, so Lossless admits only 1. The route and cost remain present for that root.
@@ -620,13 +620,14 @@ TEST(RosterRoutes, ConcurrentCallsKeepTheirScratchIndependent) {
 
 namespace {
 
-// Enumerated walks supply U, per-root costs and positive-weight walks independently. Check every
-// plan array by NodeId/EdgeId: internal topological positions are not part of the routing rule.
+// Enumerated walks supply complete physical routes and their positive-weight prefixes
+// independently. Internal topological positions are checked by their NodeIds and EdgeIds.
 void expect_preparation(const Graph& g, const ShortestPathPreparation& got,
     const std::vector<EdgeId>& route, const std::vector<NodeId>& roots, const std::vector<NodeId>& dsts,
-    RouteAllocation allocation, const std::vector<Amount>& edge_weights) {
+    RouteAllocation allocation, const std::vector<Amount>& edge_weights, bool local_weights = false) {
   const auto& p = got.plan;
   ASSERT_EQ(p.allocation, allocation);
+  ASSERT_EQ(p.local_weights, local_weights);
   ASSERT_EQ(p.support_edges, route);
   ASSERT_EQ(got.costs, walk_costs(g, flags_of(g, route), roots, dsts));
   if (allocation == RouteAllocation::Optimized) {
@@ -639,11 +640,27 @@ void expect_preparation(const Graph& g, const ShortestPathPreparation& got,
   if (allocation == RouteAllocation::Weighted) {
     for (EdgeId e : route) if (edge_weights[static_cast<std::size_t>(e)] == 0) positive[static_cast<std::size_t>(e)] = 0;
   }
-  const auto members = walk_union(g, positive, roots, dsts);
+  std::set<NodeId> nodes, injecting;
+  std::vector<EdgeId> members;
+  if (local_weights) {
+    std::set<EdgeId> prefixes;
+    for (const auto& walk : ref::all_walks(g, flags_of(g, route), roots, dsts)) {
+      if (walk.empty()) continue;
+      nodes.insert(g.edge_sources()[static_cast<std::size_t>(walk.front())]);
+      for (EdgeId e : walk) {
+        if (positive[static_cast<std::size_t>(e)] == 0) break;
+        prefixes.insert(e);
+      }
+    }
+    members.assign(prefixes.begin(), prefixes.end());
+    if (members.empty()) nodes.clear();
+  } else {
+    members = walk_union(g, positive, roots, dsts);
+  }
   ASSERT_EQ(p.forwarding_edges, members);
   std::vector<Amount> weights;
-  std::set<NodeId> nodes;
   for (EdgeId e : members) {
+    injecting.insert(g.edge_sources()[static_cast<std::size_t>(e)]);
     nodes.insert(g.edge_sources()[static_cast<std::size_t>(e)]);
     nodes.insert(g.edge_destinations()[static_cast<std::size_t>(e)]);
     if (allocation == RouteAllocation::Weighted) weights.push_back(edge_weights[static_cast<std::size_t>(e)]);
@@ -673,8 +690,7 @@ void expect_preparation(const Graph& g, const ShortestPathPreparation& got,
     if (outgoing.empty()) EXPECT_EQ(lo, 0);
   }
   for (std::size_t i = 0; i < roots.size(); ++i) {
-    const auto it = position.find(roots[i]);
-    EXPECT_EQ(p.source_positions[i], it == position.end() ? -1 : it->second);
+    EXPECT_EQ(p.source_positions[i], injecting.contains(roots[i]) ? position.at(roots[i]) : -1);
   }
   for (std::size_t k = 0; k < members.size(); ++k) {
     const auto e = static_cast<std::size_t>(members[k]);
@@ -730,7 +746,7 @@ TEST(ShortestPathsPreparation, IndependentWalksCheckEveryChoiceWeightAndRootShap
         if (mode == 4) expected_weights = W;
         SCOPED_TRACE("trial " + std::to_string(trial) + " choice " + std::to_string(static_cast<int>(choice.tie_break)) +
             " multipath " + std::to_string(choice.multipath) + " parallel " + std::to_string(choice.parallel_edges) + " mode " + std::to_string(mode));
-        expect_preparation(g, got, want, selected, dsts, allocation, expected_weights);
+        expect_preparation(g, got, want, selected, dsts, allocation, expected_weights, mode == 3);
         ASSERT_FALSE(::testing::Test::HasFailure());
         EXPECT_EQ(gathered, mode == 4 && !want.empty() ? 1 : 0);
         snapshot_calls += gathered;
@@ -758,7 +774,7 @@ TEST(ShortestPathsPreparation, HandCostsPoolingWidthsAndOwnership) {
   auto got = prepare_shortest_path_routes(g, *dag, roots, dsts, {}, {}, RouteAllocation::Weighted,
       {WeightBasis::Explicit, weights}, {});
   EXPECT_EQ(got.costs, (std::vector<Cost> {3, 5, 2}));
-  expect_preparation(g, got, all_ids(g), roots, dsts, RouteAllocation::Weighted, weights);
+  expect_preparation(g, got, all_ids(g), roots, dsts, RouteAllocation::Weighted, weights, true);
   EXPECT_EQ(got.plan.source_positions[1], -1);
   PreparedRoute copy = got.plan;
   const auto before = PreparedRoute(copy);

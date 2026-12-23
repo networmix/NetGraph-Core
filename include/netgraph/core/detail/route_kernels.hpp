@@ -107,6 +107,7 @@ using AvailableCapacityFn = std::function<void(std::span<const EdgeId> edges, st
 
 struct PreparedRoute {
   RouteAllocation allocation {RouteAllocation::Optimized};
+  bool local_weights {false};  // explicit weights select members at their own router
   std::vector<EdgeId> support_edges {};      // ascending: the plan's route (a single flow's record route)
   std::vector<EdgeId> forwarding_edges {};    // ascending: the split graph
   std::vector<Amount> weights {};    // Weighted: per member (positive), frozen; else empty
@@ -271,9 +272,10 @@ struct ShortestPathPreparation {
 // enters as round robin over the roots (all of it for one root); node by node in topological
 // order, a node's inflow (its own injection plus the sum of its in-member allocations) is split
 // by round robin or highest averages. With `limit` (member-aligned) it stops at the first member
-// above its limit and returns false. A positive share of a root without a member (a share with no
-// route) is a logic error: the Lossless searches stay at or below the number of roots before the
-// first such root.
+// above its limit or the first router that cannot forward its inflow and returns false. Without
+// a limit it reports false for such a router and still records the full load on every member.
+// A positive share of a root without a member is a logic error: the Lossless searches stay at
+// or below the number of roots before the first such root.
 bool allocate(const PreparedRoute& plan, Amount total, std::span<Amount> out, std::span<const Amount> limit = {});
 
 // Find the largest T whose allocation fits each entry of member-aligned view_m. The upper
@@ -328,6 +330,7 @@ struct Attribution {
   };
   std::vector<Amount> offered {};
   std::vector<Amount> source_drops_by_source {};
+  std::vector<Amount> edge_drops_by_source {};
   std::vector<Amount> delivered {};
   std::vector<std::vector<Entry>> entries {};
 };

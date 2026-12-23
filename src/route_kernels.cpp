@@ -185,13 +185,14 @@ PreparedRoute::Layout PreparedRoute::layout(std::span<const NodeId> roots_in, st
 }
 
 PreparedRoute::PreparedRoute(const PreparedRoute& other)
-    : allocation(other.allocation), support_edges(other.support_edges), forwarding_edges(other.forwarding_edges),
+    : allocation(other.allocation), local_weights(other.local_weights), support_edges(other.support_edges),
+      forwarding_edges(other.forwarding_edges),
       weights(other.weights), split_order(other.split_order), store_(other.store_) {
   (void)point(other.sources.size(), other.destinations.size(), other.topological_order.size(), other.edge_destination_positions.size());
 }
 
 PreparedRoute::PreparedRoute(PreparedRoute&& other) noexcept
-    : allocation(other.allocation), support_edges(std::move(other.support_edges)),
+    : allocation(other.allocation), local_weights(other.local_weights), support_edges(std::move(other.support_edges)),
       forwarding_edges(std::move(other.forwarding_edges)), weights(std::move(other.weights)),
       split_order(std::move(other.split_order)), store_(std::move(other.store_)) {
   (void)point(other.sources.size(), other.destinations.size(), other.topological_order.size(), other.edge_destination_positions.size());
@@ -209,6 +210,7 @@ PreparedRoute& PreparedRoute::operator=(const PreparedRoute& other) {
 PreparedRoute& PreparedRoute::operator=(PreparedRoute&& other) noexcept {
   if (this != &other) {
     allocation = other.allocation;
+    local_weights = other.local_weights;
     support_edges = std::move(other.support_edges);
     forwarding_edges = std::move(other.forwarding_edges);
     weights = std::move(other.weights);
@@ -318,12 +320,18 @@ DagScratch& dag_scratch() {
 // A forward pass then marks nodes reachable from the roots. Members ascend by EdgeId, so one
 // tail's members are consecutive. Any topological order gives the same allocation because each
 // node splits only after receiving all its inflow.
+// `keep` determines which edges lead to a destination. `member` can further limit the
+// forward pass, without taking away an earlier router's member toward an all-zero row.
 // With `cost`, the forward pass computes minimum cost to each node from its parents' costs
 // (dynamic programming, DP), giving the minimum root-to-destination cost over members, or
 // kUnreachable if none exist. Without `out` (min_route_cost), stop there and build no plan.
-template <class Keep>
+struct EveryEdge {
+  bool operator()(EdgeId) const noexcept { return true; }
+};
+
+template <class Keep, class Member = EveryEdge>
 void build_split(const Graph& graph, const PredecessorDAG& dag, std::span<const NodeId> roots, std::span<const NodeId> destinations,
-                 Keep keep, PreparedRoute* out, Cost* cost) {
+                 Keep keep, PreparedRoute* out, Cost* cost, Member member = {}) {
   concurrent_event(ConcurrentStage::RouteWalk, &dag);
   if (cost != nullptr) *cost = kUnreachable;
   const auto parents = dag.parents();
@@ -399,7 +407,7 @@ void build_split(const Graph& graph, const PredecessorDAG& dag, std::span<const 
         const NodeId u = parents[ki];
         if (!s.seen(u)) continue;
         const auto& nu = s.at(u);
-        if (nu.fwd == 0 || nu.target != 0 || !keep(via[ki])) continue;
+        if (nu.fwd == 0 || nu.target != 0 || !keep(via[ki]) || !member(via[ki])) continue;
         reached = true;
         if (cost == nullptr) break;
         dv = std::min(dv, nu.dist + edge_cost[static_cast<std::size_t>(via[ki])]);
@@ -431,7 +439,7 @@ void build_split(const Graph& graph, const PredecessorDAG& dag, std::span<const 
     const NodeId u = edge_sources[ei];
     const NodeId v = edge_destinations[ei];
     if (!s.seen(u) || s.at(u).fwd == 0 || s.at(u).target != 0) continue;
-    if (!s.seen(v) || s.at(v).state != 2 || !keep(e)) continue;
+    if (!s.seen(v) || s.at(v).state != 2 || !keep(e) || !member(e)) continue;
     plan.forwarding_edges[n_members] = e;
     s.member_tail[n_members] = u;
     s.member_head[n_members] = v;
@@ -479,11 +487,11 @@ void build_split(const Graph& graph, const PredecessorDAG& dag, std::span<const 
   // Positions follow the postorder (every node after its parents; the DFS rejected cycles), so a
   // member's tail precedes its head.
   for (std::size_t m = 0; m < num_members; ++m) w.edge_destination_positions[m] = s.at(s.member_head[m]).position;
-  // A root with a member has a position (it reaches a destination and is reached); a root
-  // without one keeps -1.
+  // Only a root with an outgoing member can inject. A reachable router without one
+  // can still receive and drop traffic from another router.
   for (std::size_t i = 0; i < roots.size(); ++i) {
     const auto& nr = s.at(roots[i]);
-    if (nr.fwd != 0 && nr.target == 0) w.source_positions[i] = nr.position;
+    if (nr.count != 0) w.source_positions[i] = nr.position;
   }
 }
 
@@ -602,6 +610,7 @@ PreparedRoute plan_of(const Graph& graph, RouteAllocation allocation, Admission 
   const auto capacity = graph.edge_capacity_units();
   PreparedRoute plan;
   plan.allocation = allocation;
+  plan.local_weights = weighted && weights.basis == WeightBasis::Explicit;
   plan.support_edges.assign(edges.begin(), edges.end());
   // A route edge's Weighted weight: its static capacity, its explicit weight (0 on an edge of
   // capacity 0) or its creation view (the route ascends: a binary search).
@@ -618,7 +627,11 @@ PreparedRoute plan_of(const Graph& graph, RouteAllocation allocation, Admission 
   // Membership: Optimized and Equal every route edge (an edge of capacity 0 is a member
   // that carries nothing), Weighted the edges of positive weight.
   auto member = [&](EdgeId e) { return !weighted || weight(e) >= 1; };
-  build_split(graph, route, roots, destinations, member, &plan, cost);
+  if (plan.local_weights) {
+    build_split(graph, route, roots, destinations, EveryEdge {}, &plan, cost, member);
+  } else {
+    build_split(graph, route, roots, destinations, member, &plan, cost);
+  }
   prepare_split_order(graph, plan);
   // The route's cost is the members' only when every route edge is a member.
   if (cost != nullptr && plan.forwarding_edges.size() != plan.support_edges.size()) *cost = min_route_cost(graph, route, roots[0], destinations);
@@ -647,6 +660,7 @@ PreparedRoute prepare_supplied_route(const Graph& graph, RouteAllocation allocat
   const auto capacity = graph.edge_capacity_units();
   PreparedRoute plan;
   plan.allocation = allocation;
+  plan.local_weights = allocation == RouteAllocation::Weighted && basis == WeightBasis::Explicit;
   build_split(graph, dag, {&source, 1}, destinations, [](EdgeId) { return true; }, &plan, cost);
   plan.support_edges = plan.forwarding_edges;
   if (allocation != RouteAllocation::Weighted) {
@@ -663,7 +677,7 @@ PreparedRoute prepare_supplied_route(const Graph& graph, RouteAllocation allocat
     return 0;
   };
   // When every route edge has a positive weight the members are the route itself; otherwise a
-  // second pass keeps the walks over the positive ones (the route and its cost stay).
+  // second pass applies the weights (the route and its cost stay).
   if (std::all_of(plan.support_edges.begin(), plan.support_edges.end(), [&](EdgeId e) { return weight(e) >= 1; })) {
     prepare_split_order(graph, plan);
     plan.weights.resize(plan.forwarding_edges.size());
@@ -671,9 +685,15 @@ PreparedRoute prepare_supplied_route(const Graph& graph, RouteAllocation allocat
     return plan;
   }
   PreparedRoute weighted;
-  build_split(graph, dag, {&source, 1}, destinations, [&](EdgeId e) { return weight(e) >= 1; }, &weighted, nullptr);
+  auto positive = [&](EdgeId e) { return weight(e) >= 1; };
+  if (plan.local_weights) {
+    build_split(graph, dag, {&source, 1}, destinations, EveryEdge {}, &weighted, nullptr, positive);
+  } else {
+    build_split(graph, dag, {&source, 1}, destinations, positive, &weighted, nullptr);
+  }
   prepare_split_order(graph, weighted);
   weighted.allocation = allocation;
+  weighted.local_weights = plan.local_weights;
   weighted.support_edges = std::move(plan.support_edges);
   weighted.weights.resize(weighted.forwarding_edges.size());
   for (std::size_t m = 0; m < weighted.forwarding_edges.size(); ++m) weighted.weights[m] = weight(weighted.forwarding_edges[m]);
@@ -682,15 +702,23 @@ PreparedRoute prepare_supplied_route(const Graph& graph, RouteAllocation allocat
 
 namespace {
 
-template <class Member>
+template <class Keep>
 PreparedRoute kept_prepared_route(const Graph& graph, const PreparedRoute& plan, std::span<const NodeId> roots,
-                                  std::span<const NodeId> destinations, Member member) {
+                                  std::span<const NodeId> destinations, Keep keep) {
   PreparedRoute out;
   out.allocation = plan.allocation;
-  const PredecessorDAG members = PredecessorDAGBuilder::of_edges(graph, plan.forwarding_edges);
-  build_split(graph, members, roots, destinations, member, &out, nullptr);
+  out.local_weights = plan.local_weights;
+  if (plan.local_weights) {
+    std::ranges::copy_if(plan.support_edges, std::back_inserter(out.support_edges), keep);
+    const auto support = PredecessorDAGBuilder::of_edges(graph, out.support_edges);
+    auto positive = [&](EdgeId e) { return std::ranges::binary_search(plan.forwarding_edges, e); };
+    build_split(graph, support, roots, destinations, EveryEdge {}, &out, nullptr, positive);
+  } else {
+    const auto members = PredecessorDAGBuilder::of_edges(graph, plan.forwarding_edges);
+    build_split(graph, members, roots, destinations, keep, &out, nullptr);
+    out.support_edges = plan.support_edges;
+  }
   prepare_split_order(graph, out);
-  out.support_edges = plan.support_edges;
   if (plan.allocation == RouteAllocation::Weighted) {
     // The kept members' frozen weights (both member lists ascend).
     out.weights.resize(out.forwarding_edges.size());
@@ -922,6 +950,7 @@ ShortestPathPreparation prepare_shortest_path_routes(const Graph& graph, const P
   ShortestPathPreparation out;
   PreparedRoute& plan = out.plan;
   plan.allocation = allocation;
+  plan.local_weights = weighted && weights.basis == WeightBasis::Explicit;
   out.costs.assign(roots.size(), kUnreachable);
   plan.support_edges = shortest_path_routes(graph, support, roots, destinations, choice, view);
   const auto& edges = plan.support_edges;
@@ -1021,7 +1050,7 @@ ShortestPathPreparation prepare_shortest_path_routes(const Graph& graph, const P
       if (s.at(tails[e]).target != 0) continue;
       const auto u = static_cast<std::size_t>(s.at(tails[e]).lo);
       if (s.distance[v] != kUnreachable) s.distance[u] = std::min(s.distance[u], costs[e] + s.distance[v]);
-      if (s.active[v] != 0 && member(k)) s.active[u] = 1;
+      if (s.active[v] != 0 && (plan.local_weights || member(k))) s.active[u] = 1;
     }
   }
   for (std::size_t i = 0; i < roots.size(); ++i) out.costs[i] = s.distance[static_cast<std::size_t>(s.at(roots[i]).lo)];
@@ -1075,8 +1104,10 @@ ShortestPathPreparation prepare_shortest_path_routes(const Graph& graph, const P
     layout.outgoing_end[p] = static_cast<std::int32_t>(k + 1);
     layout.edge_destination_positions[k] = s.position[static_cast<std::size_t>(s.at(heads[e]).lo)];
   }
-  for (std::size_t i = 0; i < roots.size(); ++i) layout.source_positions[i] =
-      s.position[static_cast<std::size_t>(s.at(roots[i]).lo)];
+  for (std::size_t i = 0; i < roots.size(); ++i) {
+    const auto p = s.position[static_cast<std::size_t>(s.at(roots[i]).lo)];
+    if (p >= 0 && layout.outgoing_end[static_cast<std::size_t>(p)] != 0) layout.source_positions[i] = p;
+  }
   prepare_split_order(graph, plan);
   return out;
 }
@@ -1134,6 +1165,11 @@ bool allocate(const PreparedRoute& plan, Amount total, std::span<Amount> out, st
     const auto b = static_cast<std::size_t>(plan.outgoing_begin[p]);
     const auto e = static_cast<std::size_t>(plan.outgoing_end[p]);
     const std::size_t k = e - b;
+    if (k == 0) { // a reached router with all explicit weights zero
+      if (limited) return false;
+      routed = false;
+      continue;
+    }
     if (weighted) {
       auto shares = out.subspan(b, k);
       if (!plan.split_order.empty()) {
@@ -1164,7 +1200,7 @@ bool allocate(const PreparedRoute& plan, Amount total, std::span<Amount> out, st
       if (!fits) return false;
     }
   }
-  return true;
+  return routed;
 }
 
 namespace {
@@ -1185,6 +1221,7 @@ double estimate_max_lossless_offer(const PreparedRoute& plan, std::span<const Am
     if (f[p] == 0.0 || plan.is_destination[p] != 0) continue;
     const auto b = static_cast<std::size_t>(plan.outgoing_begin[p]);
     const auto e = static_cast<std::size_t>(plan.outgoing_end[p]);
+    if (e == b) return 0.0;
     double wsum = 0.0;
     if (weighted) {
       for (std::size_t m = b; m < e; ++m) wsum += static_cast<double>(plan.weights[m]);
@@ -1394,6 +1431,7 @@ Forwarding forward_on(const PreparedRoute& plan, const Injection& in, std::span<
   if constexpr (kAttribute) {
     attr->offered.assign(H, 0);
     attr->source_drops_by_source.assign(H, 0);
+    attr->edge_drops_by_source.assign(H, 0);
     attr->delivered.assign(H, 0);
     attr->entries.assign(H, {});
   }
@@ -1452,6 +1490,7 @@ Forwarding forward_on(const PreparedRoute& plan, const Injection& in, std::span<
     const auto b = static_cast<std::size_t>(plan.outgoing_begin[p]);
     const auto e = static_cast<std::size_t>(plan.outgoing_end[p]);
     const std::size_t k = e - b;
+    if (k == 0) continue;
     // The members with a share: round robin writes the first n (the rest receive nothing),
     // highest averages all k; a root of the first-hop experiment injects on every member.
     part.resize(k);
@@ -1500,6 +1539,9 @@ Forwarding forward_on(const PreparedRoute& plan, const Injection& in, std::span<
         std::copy(a.arrive.begin(), a.arrive.end(), a.keep.begin());
       } else {
         highest_averages(c, a.arrive, a.keep);
+        for (std::size_t j = 0; j < t; ++j) {
+          attr->edge_drops_by_source[static_cast<std::size_t>(a.touched[j])] += a.arrive[j] - a.keep[j];
+        }
       }
       for (std::size_t j = 0; j < t; ++j) {
         if (a.arrive[j] == 0) continue;

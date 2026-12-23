@@ -707,10 +707,6 @@ TEST(FlowPolicyRequests, LossyCountersStopBelow2To127) {
     entry.derived->rows[0].offered = below(c.offered_below);
     detail::PolicyAccess::engine(p).epoch.offered = below(c.offered_below);
     if (c.drop_below.has_value()) entry.drops = {{1, below(*c.drop_below)}};
-    Counter128 accounted {0, static_cast<std::uint64_t>(entry.delivered)};
-    for (const auto& [e, x] : entry.drops) detail::accumulate_counter(accounted, x, "drops");
-    const auto offered = entry.derived->rows[0].offered;
-    entry.derived->rows[0].source_drops = {offered.hi - accounted.hi - (offered.lo < accounted.lo ? 1U : 0U), offered.lo - accounted.lo};
     detail::LedgerAccess::commit(fg, owner, entry);
     const auto before = state_of(p, fg);
     if (c.error.has_value()) {
@@ -721,6 +717,9 @@ TEST(FlowPolicyRequests, LossyCountersStopBelow2To127) {
     const auto r = p.place(std::nullopt, OutputOptions {.program = true, .by_source = true});
     EXPECT_EQ(r.call_delivered, 3) << name;
     EXPECT_EQ(r.call_edge_drops, (std::vector<std::pair<EdgeId, Amount>> {{1, 6}})) << name;
+    ASSERT_TRUE(r.by_source && r.by_source->size() == 1) << name;
+    EXPECT_EQ(r.by_source->front().total_edge_drops, (Counter128 {0, 6})) << name;
+    EXPECT_EQ(r.by_source->front().source_drops, r.source_drops) << name;
     const auto records = p.records();
     ASSERT_EQ(records.size(), 1U) << name;
     EXPECT_EQ(records[0].offered, below(1)) << name;

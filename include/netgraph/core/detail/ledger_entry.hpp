@@ -49,7 +49,7 @@ struct ForwardingHistory {
   }
 };
 struct DerivedRow {
-  Counter128 offered, source_drops;
+  Counter128 offered, edge_drops;
   Amount delivered {0};
 };
 struct DerivedRecords {

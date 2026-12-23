@@ -50,6 +50,7 @@
 
 #include <algorithm>
 #include <limits>
+#include <numeric>
 #include <queue>
 #include <stdexcept>
 #include <string>
@@ -627,6 +628,7 @@ ProgramFlow pooled_lossy(const ForwardingView& view, const AvailableCapacityFn& 
     if (k > 1) {
       f.delivered = attr.delivered[h];
       f.source_drops = attr.source_drops_by_source[h];
+      if (view.derived_records()) f.pooled_edge_drops = attr.edge_drops_by_source[h];
     } else {
       f.delivered = fw.delivered;
       f.source_drops = fw.source_drops;
@@ -1047,8 +1049,9 @@ ForwardingNetwork build_forwarding_network(std::span<const ForwardingView* const
 // sums (no_drop takes the plain pass only where nothing is dark and no sum can reach kSumCap, where
 // both give the same loads).
 template <bool Checked>
-void no_drop_pass(const ForwardingNetwork& net, std::span<const std::vector<Amount>> shares, std::vector<Amount>& load,
+bool no_drop_pass(const ForwardingNetwork& net, std::span<const std::vector<Amount>> shares, std::vector<Amount>& load,
                   std::vector<Amount>* occ, std::vector<Amount>& scratch) {
+  bool all_routed = true;
   auto add = [&](std::size_t o, Amount x) {
     if constexpr (Checked) {
       if (net.dark(o)) return;
@@ -1080,6 +1083,7 @@ void no_drop_pass(const ForwardingNetwork& net, std::span<const std::vector<Amou
       }
       if (!any) return false;
       const auto fw = forward(plan, Injection {inject, false}, view_m);
+      all_routed &= fw.delivered == fw.offered;
       scratch.resize(M);
       for (std::size_t m = 0; m < M; ++m) scratch[m] = fw.edge_flows[m] + fw.edge_drops[m];
       return true;
@@ -1109,7 +1113,11 @@ void no_drop_pass(const ForwardingNetwork& net, std::span<const std::vector<Amou
         any = any || share[e] != 0;
       }
       if (!any) continue;
-      if (!dark_forward(it, inject)) scratch = forward(plan, Injection {inject, false}, {}).edge_flows;
+      if (!dark_forward(it, inject)) {
+        auto fw = forward(plan, Injection {inject, false}, {});
+        all_routed &= fw.delivered == fw.offered;
+        scratch = std::move(fw.edge_flows);
+      }
       for (std::size_t m = 0; m < plan.forwarding_edges.size(); ++m) {
         const auto o = static_cast<std::size_t>(net.member_occurrence_offsets[it.first_member + m]);
         const auto end = static_cast<std::size_t>(net.member_occurrence_offsets[it.first_member + m + 1]);
@@ -1156,7 +1164,10 @@ void no_drop_pass(const ForwardingNetwork& net, std::span<const std::vector<Amou
         if (occ != nullptr) (*occ)[o] = s;
         add(o, s);
         // What reaches its own black hole goes no further: the later hops carry nothing.
-        if (Checked && net.dark(o)) break;
+        if (Checked && net.dark(o)) {
+          all_routed = false;
+          break;
+        }
       }
       continue;
     }
@@ -1171,7 +1182,7 @@ void no_drop_pass(const ForwardingNetwork& net, std::span<const std::vector<Amou
     }
     if (!forwarded) {
       scratch.resize(plan.forwarding_edges.size());
-      (void)allocate(plan, s, scratch);
+      all_routed &= allocate(plan, s, scratch);
     }
     for (std::int32_t j = 0; j < it.num_occurrences; ++j) {
       const auto o = static_cast<std::size_t>(it.first_occurrence + j);
@@ -1179,6 +1190,7 @@ void no_drop_pass(const ForwardingNetwork& net, std::span<const std::vector<Amou
       add(o, scratch[static_cast<std::size_t>(j)]);
     }
   }
+  return all_routed;
 }
 
 // The no-drop loads per link of every demand's shares (`shares[d]`: per program entry of demand
@@ -1189,8 +1201,8 @@ void no_drop_pass(const ForwardingNetwork& net, std::span<const std::vector<Amou
 // one, and a dark member's onward traffic, carry nothing. A dark occurrence (its arrival as its
 // amount) loads no link; link sums saturate (kSumCap). An occurrence whose amount is 0 can carry
 // nothing in any evaluation (splits never give less for more): it is dead, and takes no part in
-// the waits or in serial normalization.
-void no_drop(const ForwardingNetwork& net, std::span<const std::vector<Amount>> shares, std::vector<Amount>& load,
+// the waits or in serial normalization. Returns false if an injected share stops before a destination.
+bool no_drop(const ForwardingNetwork& net, std::span<const std::vector<Amount>> shares, std::vector<Amount>& load,
              std::vector<Amount>* occ, std::vector<Amount>& scratch) {
   load.assign(net.edges.size(), 0);
   if (occ != nullptr) occ->assign(net.occurrence_edge_positions.size(), 0);
@@ -1202,10 +1214,9 @@ void no_drop(const ForwardingNetwork& net, std::span<const std::vector<Amount>> 
   }
   const bool plain = !net.any_dark && (net.max_link_occurrences == 0 || total < kSumCap / net.max_link_occurrences);
   if (plain) {
-    no_drop_pass<false>(net, shares, load, occ, scratch);
-  } else {
-    no_drop_pass<true>(net, shares, load, occ, scratch);
+    return no_drop_pass<false>(net, shares, load, occ, scratch);
   }
+  return no_drop_pass<true>(net, shares, load, occ, scratch);
 }
 
 // The router split of a split route's plan position p: round robin or highest averages over
@@ -1405,7 +1416,7 @@ ProgramFlow general_lossless(const ForwardingView& view, const AvailableCapacity
     for (std::size_t e = 0; e < share.size(); ++e) {
       if (share[e] != 0 && positions[e] == -2) return false;  // a share with no route
     }
-    no_drop(net, shares, load, nullptr, scratch);
+    if (!no_drop(net, shares, load, nullptr, scratch)) return false;
     for (std::size_t l = 0; l < load.size(); ++l) {
       if (load[l] > net.available_capacity[l]) return false;
     }
@@ -1427,7 +1438,13 @@ ProgramFlow general_lossless(const ForwardingView& view, const AvailableCapacity
       }
     }
     for (std::size_t l = 0; l < first.size(); ++l) {
-      if (first[l] != 0) top += net.available_capacity[l];
+      if (first[l] == 0) continue;
+      const Amount room = net.available_capacity[l];
+      if (hi && room >= *hi - top) {
+        top = *hi;
+        break;
+      }
+      top += room;
     }
   }
   Amount upper = hi.has_value() ? std::min(*hi, std::max(top, lo)) : std::max(top, lo);
@@ -1456,7 +1473,7 @@ ProgramFlow general_lossless(const ForwardingView& view, const AvailableCapacity
   source_shares(view, best, out.offered_by_source);
   entry_shares(view, out.offered_by_source, share, source_drops_by_source, w, part);
   std::vector<Amount> occ;
-  no_drop(net, shares, load, &occ, scratch);
+  if (!no_drop(net, shares, load, &occ, scratch)) throw std::logic_error("forwarding: the admitted total does not fit");
   for (std::size_t l = 0; l < load.size(); ++l) {
     if (load[l] > net.available_capacity[l]) throw std::logic_error("forwarding: the admitted total does not fit");
   }
@@ -1982,7 +1999,7 @@ void LossyForwardingEvaluator::iterate(std::int32_t scc) {
 // every entry's injection, every router's split of what reaches it (a pooled router's attribution
 // to its heads too), every dark occurrence's drop, every link's loss rule and capacity, every
 // continuation, and the conservation of each entry (each head of a pooled context: delivered +
-// drops = its share).
+// drops on edges and at routers without a next hop = its share).
 void LossyForwardingEvaluator::verify() const {
   const auto fail = [] { throw std::runtime_error("lossy forwarding fixed-point verification failed"); };
   auto check_occ = [&](std::size_t o, Amount arrives) {
@@ -2026,6 +2043,10 @@ void LossyForwardingEvaluator::verify() const {
         }
         const auto b = static_cast<std::size_t>(plan.outgoing_begin[pos]);
         const auto e = static_cast<std::size_t>(plan.outgoing_end[pos]);
+        if (b == e) {
+          dropped += amount;
+          continue;
+        }
         part.resize(e - b);
         split_at(plan, pos, amount, part);
         for (std::size_t slot = b; slot < e; ++slot) {
@@ -2065,6 +2086,13 @@ void LossyForwardingEvaluator::verify() const {
       for (Amount x : remaining) total += x;
       const auto b = static_cast<std::size_t>(plan.outgoing_begin[pos]);
       const auto e = static_cast<std::size_t>(plan.outgoing_end[pos]);
+      if (b == e) {
+        for (auto k = s0; k < s1; ++k) {
+          const auto head = static_cast<std::size_t>(net_.slot_heads[static_cast<std::size_t>(k)]);
+          dropped[head] += slot_in[static_cast<std::size_t>(k)];
+        }
+        continue;
+      }
       part.resize(e - b);
       split_at(plan, pos, total, part);
       row.resize(remaining.size());
@@ -2362,6 +2390,38 @@ std::vector<ProgramFlow> joint_lossy(std::span<const ForwardingView* const> view
 ProgramFlow lossless(const ForwardingView& view, const AvailableCapacityFn& free, Amount lo, std::optional<Amount> hi) {
   if (view.pooled) return pooled_lossless(view, free, lo, hi);
   return general_lossless(view, free, lo, hi);
+}
+
+Amount lossless_path_limit(const ForwardingView& view, Amount admitted, Amount offer) {
+  if (offer == admitted) return offer;
+  bool has_zero_weight = false;
+  for (std::size_t c = 0; c < view.data->split_contexts.size() && !has_zero_weight; ++c) {
+    const auto& plan = view.prepared_route(c);
+    has_zero_weight = plan && plan->local_weights && plan->forwarding_edges.size() < plan->support_edges.size();
+  }
+  if (!has_zero_weight) return offer;
+  const auto unlimited = [offer](std::span<const EdgeId>, std::span<Amount> amounts) {
+    std::ranges::fill(amounts, offer);
+  };
+  if (!view.pooled) return general_lossless(view, unlimited, admitted, offer).admitted;
+
+  const PreparedRoute& plan = *view.prepared_route(0);
+  if (plan.sources.empty()) return 0;
+  const auto dead = std::ranges::find(plan.source_positions, -1);
+  const Amount root_bound = dead == plan.source_positions.end() ? offer : dead - plan.source_positions.begin();
+  const Amount upper = std::min({offer, root_bound, black_hole_offer_cap(view)});
+  if (upper <= admitted) return admitted;
+  std::vector<Amount> capacity, loads(plan.forwarding_edges.size());
+  if (view.black_holes != nullptr) pooled_view(plan, view, unlimited, capacity);
+  const auto fits = [&](Amount amount) { return allocate(plan, amount, loads, capacity); };
+  if (fits(upper)) return upper;
+  Amount lo = admitted, hi = upper;
+  while (hi - lo > 1) {
+    const Amount mid = std::midpoint(lo, hi);
+    if (fits(mid)) lo = mid;
+    else hi = mid;
+  }
+  return lo;
 }
 
 ProgramFlow lossy(const ForwardingView& view, const AvailableCapacityFn& free, std::span<const Amount> injections) {

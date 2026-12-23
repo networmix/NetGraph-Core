@@ -514,7 +514,13 @@ LedgerEntry derived_entry(const Graph&, std::int64_t owner, Admission admission,
       const Amount raw = it != plan.sources.end() && *it == out.record_inventory()[i].source ? flow.offered_by_source[h] : 0;
       const Amount lost = !entry_records ? raw - f.assigned : 0;
       accumulate_counter(d.rows[i].offered, Counter128 {0, static_cast<std::uint64_t>(f.assigned + lost)}, "offered");
-      accumulate_counter(d.rows[i].source_drops, Counter128 {0, static_cast<std::uint64_t>(f.source_drops + lost)}, "drops");
+      if (plan.sources.size() > 1) {
+        auto& drops = d.rows[i].edge_drops;
+        accumulate_counter(drops, Counter128 {0, static_cast<std::uint64_t>(f.pooled_edge_drops)}, "drops");
+        for (const auto& [edge, amount] : f.edge_drops) {
+          accumulate_counter(drops, Counter128 {0, static_cast<std::uint64_t>(amount)}, "drops");
+        }
+      }
       d.rows[i].delivered += f.delivered;
     }
     if (history) history->previous = d.history;

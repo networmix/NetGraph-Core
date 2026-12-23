@@ -308,6 +308,8 @@ struct PlacementResult {
   Amount delivery_delta {0};
   std::vector<std::pair<EdgeId, Amount>> call_edge_drops {};
   Amount call_source_drops {0};
+  // Priority placement's amount refused by explicit zero-weight rows even with unlimited service.
+  Amount call_path_refused {0};
   Termination termination {Termination::Complete};
   bool routes_changed {false};
   bool weights_changed {false};

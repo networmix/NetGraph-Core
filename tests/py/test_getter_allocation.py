@@ -214,6 +214,14 @@ def wide_values():
     )
     out["PlacementResult.lossless"] = lossless
     out["SourceFlow.lossless"] = lossless.by_source[0]
+    zero_weights = ngc.ShortestPaths(
+        allocation=ngc.RouteAllocation.WEIGHTED,
+        weight_basis=ngc.WeightBasis.EXPLICIT,
+        edge_weights=[0] * g.num_edges(),
+    )
+    out["PlacementResult.path_refused"] = ngc.place_priority(
+        g, {0: ngc.Claim(297, 299, cap, zero_weights)}
+    ).rows[0]
     controller = ngc.FlowPolicyConfig(
         routing=ngc.CentralizedTE(source_allocation=ngc.SourceAllocation.OPTIMIZED)
     )

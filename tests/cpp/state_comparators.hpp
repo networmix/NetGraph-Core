@@ -91,7 +91,7 @@ inline LedgerState ledger_state(const FlowLedger& fg) {
         scalar(derived.rows.size());
         for (const auto& row : derived.rows) {
           scalar(row.offered.hi); scalar(row.offered.lo); scalar(row.delivered);
-          scalar(row.source_drops.hi); scalar(row.source_drops.lo);
+          scalar(row.edge_drops.hi); scalar(row.edge_drops.lo);
         }
         for (auto history = derived.history; history; history = history->previous) {
           scalar(1); scalar(history->offer.has_value()); scalar(history->offer.value_or(0));
@@ -243,6 +243,7 @@ inline void expect_same(const PlacementResult& a, const PlacementResult& b, cons
   EXPECT_EQ(a.delivery_delta, b.delivery_delta) << where;
   EXPECT_EQ(a.call_edge_drops, b.call_edge_drops) << where;
   EXPECT_EQ(a.call_source_drops, b.call_source_drops) << where;
+  EXPECT_EQ(a.call_path_refused, b.call_path_refused) << where;
   EXPECT_EQ(a.termination, b.termination) << where;
   EXPECT_EQ(a.routes_changed, b.routes_changed) << where;
   EXPECT_EQ(a.weights_changed, b.weights_changed) << where;
