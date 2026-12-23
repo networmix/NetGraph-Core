@@ -96,13 +96,13 @@ cut, so DC2 can receive 80 Gb/s again once routes converge.
 
 ## Next steps
 
-- [See when a longer route raises delivery from 10 to 30 Gb/s](https://github.com/networmix/NetGraph-Core/blob/v0.14.0/docs/semantics.md#when-routing-limits-delivery).
-- [Choose units, build a graph and model failures](https://github.com/networmix/NetGraph-Core/blob/v0.14.0/docs/semantics.md).
-- [Evaluate independent pairs or single-link failures](https://github.com/networmix/NetGraph-Core/blob/v0.14.0/docs/semantics.md#10-evaluators), or [share capacity between competing demands](https://github.com/networmix/NetGraph-Core/blob/v0.14.0/docs/semantics.md#7-policies).
-- [Python signatures](https://github.com/networmix/NetGraph-Core/blob/v0.14.0/python/netgraph_core/__init__.pyi) · [C++ headers](https://github.com/networmix/NetGraph-Core/tree/v0.14.0/include/netgraph/core) · [Release notes](https://github.com/networmix/NetGraph-Core/blob/v0.14.0/CHANGELOG.md)
-- [Contributing](https://github.com/networmix/NetGraph-Core/blob/v0.14.0/CONTRIBUTING.md) · [MIT license](https://github.com/networmix/NetGraph-Core/blob/v0.14.0/LICENSE)
+- [See when a longer route raises delivery from 10 to 30 Gb/s](https://github.com/networmix/NetGraph-Core/blob/v0.15.0/docs/semantics.md#when-routing-limits-delivery).
+- [Choose units, build a graph and model failures](https://github.com/networmix/NetGraph-Core/blob/v0.15.0/docs/semantics.md).
+- [Evaluate independent pairs or single-link failures](https://github.com/networmix/NetGraph-Core/blob/v0.15.0/docs/semantics.md#10-evaluators), or [share capacity between competing demands](https://github.com/networmix/NetGraph-Core/blob/v0.15.0/docs/semantics.md#7-policies).
+- [Python signatures](https://github.com/networmix/NetGraph-Core/blob/v0.15.0/python/netgraph_core/__init__.pyi) · [C++ headers](https://github.com/networmix/NetGraph-Core/tree/v0.15.0/include/netgraph/core) · [Release notes](https://github.com/networmix/NetGraph-Core/blob/v0.15.0/CHANGELOG.md)
+- [Contributing](https://github.com/networmix/NetGraph-Core/blob/v0.15.0/CONTRIBUTING.md) · [MIT license](https://github.com/networmix/NetGraph-Core/blob/v0.15.0/LICENSE)
 
-Use [NetGraph](https://github.com/networmix/NetGraph/blob/v0.28.0/README.md)
+Use [NetGraph](https://github.com/networmix/NetGraph/blob/v0.29.0/README.md)
 to analyze a topology and failure scenarios from YAML or Python. Use
-[NetLab](https://github.com/networmix/NetLab/blob/v0.8.0/README.md) to run
+[NetLab](https://github.com/networmix/NetLab/blob/v0.9.0/README.md) to run
 batches of scenarios and compare the results.
