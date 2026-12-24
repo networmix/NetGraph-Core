@@ -37,6 +37,7 @@ struct GraphAccess {
            graph.headroom_exempt_[static_cast<std::size_t>(graph.input_positions_[edge])] != 0;
   }
 
+#ifdef NETGRAPH_CORE_TEST_SUPPORT
   // The retained arrays' heap payload: capacity() and size() times the element size, summed.
   struct Retained {
     std::size_t capacity_bytes {0};
@@ -63,6 +64,7 @@ struct GraphAccess {
     if (!graph.headroom_exempt_.empty()) add(graph.headroom_exempt_);
     return r;
   }
+#endif
 };
 
 #if NETGRAPH_CORE_PRIVATE_HOOKS

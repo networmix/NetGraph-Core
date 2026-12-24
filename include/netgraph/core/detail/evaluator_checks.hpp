@@ -20,9 +20,8 @@ namespace netgraph::core::detail {
 #if NETGRAPH_CORE_PRIVATE_HOOKS
 // Native-only controls for comparing edge-failure shortcuts with complete repairs.
 // The caller owns the probe through all worker joins; observers may not use Python.
-enum class SensitivityWork { FullRepair, FirstRepair, Cut };
+enum class SensitivityWork { FirstRepair, Cut };
 struct SensitivityProbe {
-  bool full_repair {false};
   bool cut_edges {true};
   void (*observe)(void*, EdgeId, SensitivityWork) {nullptr};
   void* context {nullptr};

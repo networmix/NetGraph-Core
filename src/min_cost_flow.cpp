@@ -237,7 +237,9 @@ public:
       link(in.destination_forward_arcs[i], virtual_sink_, kMaxFlowCap, 0, take(virtual_sink_), in.destinations[i]);
     }
     potentials_.assign(n, 0);
+#ifdef NETGRAPH_CORE_TEST_SUPPORT
     ever_settled_.assign(n, 0);
+#endif
     distances_.resize(n);
     shadow_ = shadow;
     if (shadow) {
@@ -268,7 +270,9 @@ public:
     std::vector<std::pair<Cost, Amount>> marginal_cost_curve {};
     std::vector<Amount> edge_flows {};
     std::optional<std::vector<std::int32_t>> min_cut_positions {};
+#ifdef NETGRAPH_CORE_TEST_SUPPORT
     std::vector<Cost> potentials {};
+#endif
     MinCostFlowCounters counters {};
   };
 
@@ -289,10 +293,9 @@ public:
     }
   }
 
-  // `closure` adds the cut; `potentials` the per-vertex potentials (the edge-subset entry
-  // needs neither).
+  // A full solve adds the cut and, in tests, per-vertex potentials.
   template <bool Marked = false>
-  Output run(Amount limit, bool closure, bool want_potentials = true) {
+  Output run(Amount limit, bool closure) {
     using P = std::conditional_t<Marked, I128, Cost>;
     Output out;
     auto& c = out.counters;
@@ -329,26 +332,30 @@ public:
     out.edge_flows.resize(network_->edges.size());
     for (std::size_t k = 0; k < network_->edges.size(); ++k) out.edge_flows[k] = flow_of(k);
     if (closure && close_sources()) out.min_cut_positions = cut_edges(-1);
-    if (!Marked && want_potentials) {
+#ifdef NETGRAPH_CORE_TEST_SUPPORT
+    if (!Marked && closure) {
       out.potentials.resize(static_cast<std::size_t>(network_->num_nodes));
       for (std::size_t v = 0; v < out.potentials.size(); ++v) {
         out.potentials[v] = ever_settled_[v] != 0 ? potentials_[v] : kNeverReached;
       }
     }
+#endif
     return out;
   }
 
   // The final state of the last solve (its value and counters given) into `req`.
-  void capture(DeletionCapture& req, Amount value, const MinCostFlowCounters& counters) {
+  void capture(DeletionCapture& req, const MinCostFlowResult& result) {
     DeletionState state;
     state.graph_ = req.graph;
     state.network_ = std::make_shared<const ResidualNetwork>(*network_);
     state.arc_residual_ = arc_residual_;
     state.potentials_.resize(static_cast<std::size_t>(num_vertices_));
     for (std::size_t v = 0; v < state.potentials_.size(); ++v) state.potentials_[v] = I128 {potentials_[v]} + (tier_sum_ - checkpoint_[v]);
-    state.value_ = value;
+    state.value_ = result.flow_value;
     state.maximum_ = close_sources();
-    state.counters_ = counters;
+#ifdef NETGRAPH_CORE_TEST_SUPPORT
+    state.counters_ = result.counters;
+#endif
     req.state = std::move(state);
   }
 
@@ -358,6 +365,7 @@ public:
   void probe(const DeletionProbe* p) noexcept { probe_ = p; }
 #endif
 
+#ifdef NETGRAPH_CORE_TEST_SUPPORT
   // The deletion re-solve of input edge k (a real arc with positive flow) from `state`, whose
   // network this solver holds (load()).
   DeletionResult resolve(const DeletionState& state, std::size_t k) {
@@ -391,6 +399,7 @@ public:
     }
     return out;
   }
+#endif
 
   Amount loss(const DeletionState& state, std::size_t k) {
     MinCostFlowCounters counters;
@@ -545,7 +554,9 @@ private:
     for (std::int32_t v : settled_) {
       const auto vi = static_cast<std::size_t>(v);
       potentials_[vi] += distances_[vi];
+#ifdef NETGRAPH_CORE_TEST_SUPPORT
       ever_settled_[vi] = 1;
+#endif
     }
     if (shadow_) {
 #if NETGRAPH_CORE_PRIVATE_HOOKS
@@ -783,7 +794,9 @@ private:
   std::vector<Amount> arc_residual_ {};
   // A solve from zero.
   std::vector<Cost> potentials_ {};
+#ifdef NETGRAPH_CORE_TEST_SUPPORT
   std::vector<std::uint8_t> ever_settled_ {};
+#endif
   std::vector<Cost> distances_ {};
   RadixHeap<Cost> heap_ {};
   bool shadow_ {false};
@@ -837,7 +850,9 @@ DeletionResolver::~DeletionResolver() = default;
 DeletionResolver::DeletionResolver(DeletionResolver&&) noexcept = default;
 DeletionResolver& DeletionResolver::operator=(DeletionResolver&&) noexcept = default;
 
+#ifdef NETGRAPH_CORE_TEST_SUPPORT
 DeletionResult DeletionResolver::resolve(EdgeId e) { return solver_->resolve(state_, index_of(e)); }
+#endif
 
 Amount DeletionResolver::loss(EdgeId e) { return solver_->loss(state_, index_of(e)); }
 
@@ -933,7 +948,9 @@ MinCostFlowResult solve_min_cost_flow(const Graph& graph,
   if (zero) {
     // The input cap 0 runs nothing: the prescribed zero payload.
     out.edge_flows.assign(num_edges, 0);
+#ifdef NETGRAPH_CORE_TEST_SUPPORT
     out.potentials.assign(static_cast<std::size_t>(graph.num_nodes()), kNeverReached);
+#endif
     if (capture == nullptr) return out;
   }
   // Identity coordinates: every real vertex, the allowed edges and endpoints.
@@ -996,10 +1013,12 @@ MinCostFlowResult solve_min_cost_flow(const Graph& graph,
       for (std::int32_t k : *r.min_cut_positions) cut.push_back(in.edges[static_cast<std::size_t>(k)]);
       out.min_cut = std::move(cut);
     }
+#ifdef NETGRAPH_CORE_TEST_SUPPORT
     out.potentials = std::move(r.potentials);
     out.counters = r.counters;
+#endif
   }
-  if (capture != nullptr) solver.capture(*capture, out.flow_value, out.counters);
+  if (capture != nullptr) solver.capture(*capture, out);
   return out;
 }
 
@@ -1044,7 +1063,7 @@ SubsetFlow subset_flow(const Graph& g, std::span<const EdgeId> edges, std::span<
   const bool marked = last_resort != nullptr && last_resort->uid() != 0;
   if (marked) solver.mark_prices(*last_resort);
   auto r = marked ? solver.run<true>(cap.value_or(kUncapped), /*closure=*/false)
-                  : solver.run(cap.value_or(kUncapped), /*closure=*/false, /*potentials=*/false);
+                  : solver.run(cap.value_or(kUncapped), /*closure=*/false);
   out.flow_value = r.flow_value;
   out.edge_flows = std::move(r.edge_flows);
   out.marginal_cost_curve = std::move(r.marginal_cost_curve);

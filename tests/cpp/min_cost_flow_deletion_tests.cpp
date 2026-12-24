@@ -1653,29 +1653,22 @@ TEST(Sensitivity, ShortcutControlsPreserveEveryFieldAndClassifyCuts) {
 #if NETGRAPH_CORE_PRIVATE_HOOKS
   const Case c = make_case(5, {{0, 1, 3, 1}, {0, 2, 3, 3}, {1, 3, 3, 1}, {2, 3, 3, 1}, {3, 4, 3, 1}}, {0}, {4});
   const EvaluationOptions options {global_config(), nullptr, nullptr, OutputOptions {true, true, true, true, true}};
-  detail::SensitivityProbe full;
-  full.full_repair = true;
-  const auto reference = [&] {
-    detail::ScopedSensitivityProbe control(&full);
-    return evaluate_edge_failures(*c.g, c.sources, c.destinations, result_outputs(options, true, true), 1);
-  }();
-  ASSERT_EQ(reference.entries.size(), 3U);
-  ASSERT_EQ(reference.baseline.call_delivered, 3);
+  const auto reference = evaluate_demand(*c.g, c.sources, c.destinations, result_outputs(options, true, true));
+  ASSERT_EQ(reference.call_delivered, 3);
   const std::vector<EdgeId> expected_edges {0, 2, 4};
   const std::vector<Amount> expected_losses {0, 0, 3};
   using Work = detail::SensitivityWork;
-  for (int mode = 0; mode < 3; ++mode) for (std::int32_t workers : {1, 2, 4}) {
+  for (int mode = 0; mode < 2; ++mode) for (std::int32_t workers : {1, 2, 4}) {
     std::vector<int> seen(static_cast<std::size_t>(c.g->num_edges()), -1);
     detail::SensitivityProbe probe;
     probe.cut_edges = mode != 1;
-    probe.full_repair = mode == 2;
     probe.context = &seen;
     probe.observe = [](void* context, EdgeId e, Work work) {
       (*static_cast<std::vector<int>*>(context))[static_cast<std::size_t>(e)] = static_cast<int>(work);
     };
     detail::ScopedSensitivityProbe control(&probe);
     const auto got = evaluate_edge_failures(*c.g, c.sources, c.destinations, result_outputs(options, true, true), workers);
-    expect_same(got.baseline, reference.baseline, "edge-failure full baseline");
+    expect_same(got.baseline, reference, "edge-failure full baseline");
     ASSERT_EQ(got.entries.size(), expected_edges.size());
     for (std::size_t i = 0; i < got.entries.size(); ++i) {
       EXPECT_EQ(got.entries[i].edge, expected_edges[i]);
@@ -1686,7 +1679,6 @@ TEST(Sensitivity, ShortcutControlsPreserveEveryFieldAndClassifyCuts) {
       EXPECT_EQ(seen[2], static_cast<int>(Work::FirstRepair));
       EXPECT_EQ(seen[4], static_cast<int>(Work::Cut));
     }
-    if (mode == 2) for (EdgeId e : expected_edges) EXPECT_EQ(seen[static_cast<std::size_t>(e)], static_cast<int>(Work::FullRepair));
     if (mode == 1) for (int work : seen) EXPECT_NE(work, static_cast<int>(Work::Cut));
   }
 #else

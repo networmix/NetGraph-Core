@@ -5,7 +5,7 @@
   and results, several policies' actions in one operation (apply_actions), controlled priorities
   (place_priority), failure replay (replay_forwarding), the ShortestPathCache,
   the evaluators (evaluate_demand, evaluate_pairs, evaluate_edge_failures) and the public search (spf, ksp,
-  resolve_to_paths); and one private entry: the flow core's _solve_min_cost_flow.
+  resolve_to_paths).
   A build with the private hooks (CMake NETGRAPH_CORE_PRIVATE_HOOKS: the editable development
   build) adds the test controls and the parity diagnostics.
 
@@ -18,8 +18,6 @@
   - One rule for the class of an input error: a type the position never takes TypeError, a value
     outside its domain ValueError. std::invalid_argument from Core maps to ValueError; enumeration
     domains are checked when a configuration or options value is consumed (ValueError).
-  - _solve_min_cost_flow is a private entry point for the flow checks: it returns the flow
-    core's payload as a dict of Python ints and lists.
   - Amounts and counters cross as Python ints (exact, also beyond 64 bits); per-edge arrays as
     int64 NumPy arrays in EdgeId order. Positive infinity can specify a request or unlimited T2 design.
   - Python spells constants in UPPER_SNAKE_CASE: UNREACHABLE is the C++ kUnreachable.
@@ -56,7 +54,6 @@ PYBIND11_MODULE(_netgraph_core, m, py::mod_gil_not_used()) {
   bindings::register_units(m);
   bindings::register_eligibility(m);
   bindings::register_graph(m);
-  bindings::register_flow_solver_hook(m);
   bindings::register_predecessor_dag(m);
   bindings::register_path(m);
   bindings::register_flow_record(m);
@@ -74,6 +71,7 @@ PYBIND11_MODULE(_netgraph_core, m, py::mod_gil_not_used()) {
   bindings::register_paths(m);
   bindings::register_search(m);
 #if NETGRAPH_CORE_PRIVATE_HOOKS
+  bindings::register_flow_solver_hook(m);
   bindings::register_private_hooks(m);
 #endif
 }

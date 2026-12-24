@@ -112,8 +112,10 @@ struct ProgramData {
   void initialize_storage(std::span<const NodeId> sources, std::span<const NodeId> destinations,
                std::optional<std::span<const NodeId>> reachable_sources, std::span<const NodeId> excluded_nodes = {},
                std::span<const EdgeId> excluded_edges = {});
+#ifdef NETGRAPH_CORE_TEST_SUPPORT
   // The block the lists view (the ownership tests).
   [[nodiscard]] std::span<const std::int32_t> block() const noexcept { return store_; }
+#endif
   // Some entry has a path: an up tunnel or a split route (the condition of termination rule (3);
   // a program of down tunnels only, or without entries, has none).
   [[nodiscard]] bool has_path() const noexcept {

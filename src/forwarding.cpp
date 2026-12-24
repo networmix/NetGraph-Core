@@ -2378,7 +2378,7 @@ std::vector<ProgramFlow> LossyForwardingEvaluator::run(std::span<const std::span
   return outs;
 }
 
-// The joint evaluation of demands (one network, one evaluator), the hooks' counters reset.
+// The joint evaluation of demands (one network, one evaluator).
 std::vector<ProgramFlow> joint_lossy(std::span<const ForwardingView* const> views, std::span<const std::span<const Amount>> injections,
                                      const AvailableCapacityFn& free) {
   const ForwardingNetwork net = build_forwarding_network(views, free, true);

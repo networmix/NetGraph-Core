@@ -12,6 +12,7 @@ import _netgraph_core as ext
 import numpy as np
 import pytest
 from helpers import GLOBAL, build, exact, ledger_state
+from private_hooks import needs_hooks
 
 import netgraph_core as ngc
 
@@ -124,8 +125,12 @@ CASES = [
 
 
 # No argument of a ledger is checked after its baseline: its users take no later defect.
+def user_case(user, value):
+    return pytest.param(user, value, marks=needs_hooks if user == "view" else ())
+
+
 PAIRS = [
-    (user, case)
+    user_case(user, case)
     for user in sorted(USERS)
     for case in range(len(CASES))
     if not (CASES[case][1] and user in ("ledger", "reset"))
@@ -147,7 +152,7 @@ def test_every_user_reports_the_same_first_defect(user, case):
     [
         ("paths", "foreign Eligibility: built for another graph"),
         ("search", "foreign Eligibility: built for another graph"),
-        ("view", "sources: node 9 out of node range [0, 3)"),
+        user_case("view", "sources: node 9 out of node range [0, 3)"),
     ],
 )
 def test_the_later_defect_alone_is_rejected(user, text):
@@ -173,7 +178,10 @@ BOUND_OUTCOMES = {
 }
 
 
-@pytest.mark.parametrize("user", sorted(USERS))
+@pytest.mark.parametrize(
+    "user",
+    [pytest.param(u, marks=needs_hooks if u == "view" else ()) for u in sorted(USERS)],
+)
 def test_every_user_accepts_the_bounds(user):
     _name, _label, call = USERS[user]
     shown, full, zero = BOUND_OUTCOMES[user]

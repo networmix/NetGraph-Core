@@ -1,4 +1,4 @@
-// The private entry _solve_min_cost_flow, registered in both builds: the flow core's
+// The private entry _solve_min_cost_flow, test builds only: the flow core's
 // minimum-cost flow from zero on a given view, with its full payload for the flow checks.
 #include <pybind11/pybind11.h>
 #include <pybind11/numpy.h>

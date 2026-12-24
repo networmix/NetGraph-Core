@@ -85,10 +85,7 @@ add_library(netgraph_core STATIC
   src/distributed_te.cpp
   src/centralized_te_tunnels.cpp
 )
-target_include_directories(netgraph_core PUBLIC
-  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
-  $<INSTALL_INTERFACE:include>
-)
+target_include_directories(netgraph_core PUBLIC include)
 # PUBLIC: the library, the extension and the tests see one value (0 or 1).
 target_compile_definitions(netgraph_core PUBLIC NETGRAPH_CORE_PRIVATE_HOOKS=$<BOOL:${NETGRAPH_CORE_PRIVATE_HOOKS}>)
 target_compile_features(netgraph_core PUBLIC cxx_std_20)
@@ -101,7 +98,6 @@ pybind11_add_module(_netgraph_core
   bindings/python/units.cpp
   bindings/python/eligibility.cpp
   bindings/python/graph.cpp
-  bindings/python/flow_solver_hook.cpp
   bindings/python/predecessor_dag.cpp
   bindings/python/path.cpp
   bindings/python/flow_record.cpp
@@ -118,9 +114,17 @@ pybind11_add_module(_netgraph_core
   bindings/python/evaluators.cpp
   bindings/python/path_enumeration.cpp
   bindings/python/search.cpp
-  bindings/python/hooks.cpp
-  bindings/python/concurrency_hooks.cpp
 )
+if(NETGRAPH_CORE_PRIVATE_HOOKS)
+  target_sources(_netgraph_core PRIVATE
+    bindings/python/flow_solver_hook.cpp
+    bindings/python/hooks.cpp
+    bindings/python/concurrency_hooks.cpp
+  )
+endif()
+if(NETGRAPH_CORE_BUILD_TESTS OR NETGRAPH_CORE_PRIVATE_HOOKS)
+  target_compile_definitions(netgraph_core PUBLIC NETGRAPH_CORE_TEST_SUPPORT=1)
+endif()
 # The library's PUBLIC usage requirements (C++20, the hooks flag, the libc++ settings below) reach
 # the extension through this link.
 target_link_libraries(_netgraph_core PRIVATE netgraph_core)

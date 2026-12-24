@@ -74,6 +74,7 @@ struct LedgerAccess {
   // and staged S read as all zero.
   [[nodiscard]] static std::span<const Amount> reservation_baseline(const FlowLedger& fg);
   [[nodiscard]] static std::span<const Amount> reserved(const FlowLedger& fg);
+#ifdef NETGRAPH_CORE_TEST_SUPPORT
   // S as stored, made E zeros first when nothing has been held (the tests' state checks write
   // through it).
   static std::vector<Amount>& reserved_storage(FlowLedger& fg);
@@ -83,6 +84,7 @@ struct LedgerAccess {
   static void set_next_ids(FlowLedger& ledger, std::int64_t next_record_counter, std::int64_t next_policy_id);
   [[nodiscard]] static std::vector<std::int64_t> bound_policy_ids(const FlowLedger& ledger);
   [[nodiscard]] static std::vector<std::int64_t> orphan_policy_ids(const FlowLedger& ledger);
+#endif
 };
 
 } // namespace netgraph::core::detail

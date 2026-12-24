@@ -745,7 +745,7 @@ class FlowLedger:
     every record's edge_reservations and unreserved() = reservation baseline - reserved()), all int64[E]
     snapshots. Traffic may use bandwidth that is held: holds never police. The baselines are replaced
     only by reset(); the records are the flows placed on it by policies (the ledger has no public
-    placement, removal or reservation). reset() and copy() are rejected while a policy is bound (a
+    placement, removal or reservation). reset() is rejected while a policy is bound (a
     FlowPolicy built on this ledger still exists).
     """
 

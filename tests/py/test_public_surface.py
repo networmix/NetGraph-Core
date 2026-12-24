@@ -81,12 +81,10 @@ PUBLIC = {
     "resolve_to_paths",
 }
 
-# The shipped private entry: the flow core's _solve_min_cost_flow.
-PRIVATE = {"_solve_min_cost_flow"}
-
 # The private hooks (NETGRAPH_CORE_PRIVATE_HOOKS: the development build only): module functions
 # and class members.
 HOOK_FUNCTIONS = {
+    "_solve_min_cost_flow",
     "_ConcurrencyProbe",
     "_at_native_exit",
     "_PlacementTrace",
@@ -251,8 +249,8 @@ def test_tunnel_values_read_only():
 
 def test_extension_surface_is_exactly_the_public_and_private_sets():
     names = {n for n in dir(_netgraph_core) if not n.startswith("__")}
-    assert names == PUBLIC | PRIVATE | (HOOK_FUNCTIONS if HOOKS else set())
-    for name in PRIVATE | HOOK_FUNCTIONS:
+    assert names == PUBLIC | (HOOK_FUNCTIONS if HOOKS else set())
+    for name in HOOK_FUNCTIONS:
         assert not hasattr(ngc, name)
     # Every private class member is a hook (beside pybind11's own conduit); the hooks are all
     # present or all absent.

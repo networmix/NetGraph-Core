@@ -414,10 +414,8 @@ SensitivityResult evaluate_edge_failures_in_call(const Graph& graph, std::span<c
   const bool repair = global && !marked && (!options.offer.has_value() || base < **options.offer);
 #if NETGRAPH_CORE_PRIVATE_HOOKS
   const auto* probe = current_edge_failure_probe();
-  const bool full_repair = probe != nullptr && probe->full_repair;
-  const bool classify = !full_repair && (probe == nullptr || probe->cut_edges);
+  const bool classify = probe == nullptr || probe->cut_edges;
 #else
-  constexpr bool full_repair = false;
   constexpr bool classify = true;
 #endif
   out.entries.resize(candidates.size());
@@ -443,11 +441,10 @@ SensitivityResult evaluate_edge_failures_in_call(const Graph& graph, std::span<c
       const bool cut = !cut_edges.empty() && cut_edges[k] != 0;
 #if NETGRAPH_CORE_PRIVATE_HOOKS
       if (probe != nullptr && probe->observe != nullptr) {
-        probe->observe(probe->context, e, full_repair ? SensitivityWork::FullRepair : cut ? SensitivityWork::Cut : SensitivityWork::FirstRepair);
+        probe->observe(probe->context, e, cut ? SensitivityWork::Cut : SensitivityWork::FirstRepair);
       }
 #endif
       if (cut) entry.delivery_reduction = baseline_flows[k];
-      else if (full_repair) entry.delivery_reduction = base - resolvers[t].resolve(e).value;
       else entry.delivery_reduction = resolvers[t].loss(e);
       return;
     }

@@ -1,4 +1,4 @@
-/* Integer minimum-cost flow (internal): CentralizedTE and the recorder use the eligible graph;
+/* Integer minimum-cost flow (internal): CentralizedTE uses the eligible graph;
    Optimized uses an edge subset; exact sensitivity repairs a solved flow after deleting an edge.
    A view gives each edge's available capacity. The residual network has forward arcs for
    adding flow and reverse arcs for cancelling it. A potential pi is a vertex cost offset:
@@ -46,7 +46,7 @@ struct MinCostFlowCounters {
   std::int64_t augmentations {0};  // DFS paths pushed
 };
 
-// The payload of a solve on a graph (the recorder's _solve_min_cost_flow, CentralizedTE routing).
+// The payload of a solve on a graph (CentralizedTE routing and test diagnostics).
 struct MinCostFlowResult {
   Amount flow_value {0};
   // Marginal cost curve: (ordinary cost, units) pairs in augmentation order. Delivering more
@@ -59,8 +59,10 @@ struct MinCostFlowResult {
   // view (an edge of view 0 adds 0 to the value), ascending id; nullopt while the destinations
   // stay connected (a cap stopped the solve) and on an input cap of 0.
   std::optional<std::vector<EdgeId>> min_cut {};
+#ifdef NETGRAPH_CORE_TEST_SUPPORT
   std::vector<Cost> potentials {};  // no scalar certificate for a marked solve; otherwise per node
   MinCostFlowCounters counters {};
+#endif
 };
 
 // A solve's network in local coordinates: real vertices 0..num_nodes-1, s* = num_nodes,
@@ -125,7 +127,9 @@ public:
   // The maximum certificate: the destinations are outside the full residual closure of the
   // real sources.
   [[nodiscard]] bool maximum() const noexcept { return maximum_; }
+#ifdef NETGRAPH_CORE_TEST_SUPPORT
   [[nodiscard]] const MinCostFlowCounters& counters() const noexcept { return counters_; }
+#endif
   [[nodiscard]] std::vector<Amount> edge_flows() const;  // per EdgeId of the graph
 
 private:
@@ -137,7 +141,9 @@ private:
   std::vector<I128> potentials_ {};
   Amount value_ {0};
   bool maximum_ {false};
+#ifdef NETGRAPH_CORE_TEST_SUPPORT
   MinCostFlowCounters counters_ {};
+#endif
 };
 
 // The exchange of the copy assignment, and every move, must not throw.
@@ -165,6 +171,7 @@ struct DeletionCapture {
 static_assert(std::is_nothrow_move_constructible_v<DeletionCapture> &&
               std::is_nothrow_move_assignable_v<DeletionCapture>);
 
+#ifdef NETGRAPH_CORE_TEST_SUPPORT
 // The result of one deletion re-solve: the repaired value and its certificates.
 struct DeletionResult {
   Amount value {0};
@@ -178,6 +185,7 @@ struct DeletionResult {
   std::vector<Amount> edge_flows {};  // the final flow per EdgeId (the deleted edge 0)
   MinCostFlowCounters counters {};       // this call's, from zero
 };
+#endif
 
 #if NETGRAPH_CORE_PRIVATE_HOOKS
 // The tests' observation of a re-solve: the state right after the deletion (repair 0), after
@@ -220,7 +228,9 @@ public:
 
   // Throws std::invalid_argument before any change when the state is not certified maximum or
   // e is not an edge of the view with positive flow.
+#ifdef NETGRAPH_CORE_TEST_SUPPORT
   [[nodiscard]] DeletionResult resolve(EdgeId e);
+#endif
   // Scalar deletion loss after the first u -> v repair only, with the same preconditions
   // and independent baseline reset as resolve(). The private intermediate amounts may be
   // unbalanced and are never returned as an allocation.

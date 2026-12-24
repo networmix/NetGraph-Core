@@ -17,6 +17,7 @@ from flow_oracle import (
     points_value,
 )
 from helpers import CHAIN, build, by_input, dag_of, exact, ids, to_ids
+from private_hooks import needs_hooks
 
 import netgraph_core as ngc
 
@@ -42,6 +43,7 @@ def solve(g, sources, dests, cap, view=None, eligibility=None):
     return core._solve_min_cost_flow(g, view, sources, dests, eligibility, cap)
 
 
+@needs_hooks
 def test_payload_schema():
     g = build(4, CHAIN)
     p = solve(g, [0], [3], None)
@@ -68,6 +70,7 @@ def test_payload_schema():
     )  # identical calls, identical payloads (counters included)
 
 
+@needs_hooks
 def test_chain_plus_bypasses():
     g = build(4, CHAIN)
     one = solve(g, [0], [3], 1)
@@ -107,6 +110,7 @@ def test_chain_plus_bypasses():
         )
 
 
+@needs_hooks
 def test_zero_cap_and_positive_cap_on_zero_view():
     g = build(3, [(0, 1, 5, 1), (1, 2, 5, 1)])
     z = solve(g, [0], [2], 0)
@@ -130,6 +134,7 @@ def test_zero_cap_and_positive_cap_on_zero_view():
     assert certify(g, zero_view, [0], [2], 4, p) == []
 
 
+@needs_hooks
 def test_legal_maximum_and_anycast():
     big = (1 << 62) - 1
     g = build(2, [(0, 1, big, 1)])
@@ -150,6 +155,7 @@ def test_legal_maximum_and_anycast():
     assert certify(a, [1, 1], [0], [1, 2], 5, five) == []
 
 
+@needs_hooks
 def test_fresh_solve_uses_the_released_cheap_edge():
     # Two parallel edges 0 -> 1 (cost 1 with 1 unit, cost 3 with 2 units), then 1 -> 2. A view
     # in which the cheap edge has its unit back (say, released by an earlier flow) is solved
@@ -196,6 +202,7 @@ TYPE_DEFECTS = {
         ({"graph": None}, "graph must be a Graph"),
     ],
 )
+@needs_hooks
 def test_invalid_inputs(kwargs, message):
     g = build(3, [(0, 1, 5, 1), (1, 2, 5, 1)])
     call = {
@@ -212,6 +219,7 @@ def test_invalid_inputs(kwargs, message):
     assert error.type is (TypeError if message in TYPE_DEFECTS else ValueError)
 
 
+@needs_hooks
 def test_foreign_eligibility_and_largest_cap():
     g = build(3, [(0, 1, 5, 1), (1, 2, 5, 1)])
     h = build(3, [(0, 1, 5, 1), (1, 2, 5, 1)])
@@ -244,6 +252,7 @@ def kinds_of(sources, dests, view, g, cap, eligibility, excluded_nodes, p):
     ]
 
 
+@needs_hooks
 def test_random_graphs_certified():
     rng = random.Random(2026)
     # The kinds of case the draws aim at, each to be certified at least this often (well below
@@ -295,6 +304,7 @@ def test_random_graphs_certified():
     assert all(kinds[k] >= floors[k] for k in floors), kinds
 
 
+@needs_hooks
 def test_random_larger_graphs_certified_by_the_independent_solver():
     # Past the exhaustive bound (more than 7 edges here), the certificate compares the curve
     # with the independent solver; that solver first matches the exhaustive optimum at every
@@ -423,6 +433,7 @@ def test_random_larger_graphs_certified_by_the_independent_solver():
     assert all(kinds[k] >= floors[k] for k in floors), kinds
 
 
+@needs_hooks
 def test_entry_validates_in_the_core_order_before_narrowing():
     # The private entry validates in a fixed order: view length, view entries, sources,
     # destinations, overlap, cap, each checked on the unnarrowed value. The view's own checks,
@@ -477,6 +488,7 @@ def test_entry_validates_in_the_core_order_before_narrowing():
         call(cap=-(2**70))
 
 
+@needs_hooks
 def test_entry_view_rank_is_checked_with_its_length():
     # A 0-D view (the 2-D and nested views are test_edge_amounts.py's), and a 2-D sources array.
     g = build(3, [(0, 1, 5, 1), (1, 2, 5, 1)])
@@ -491,6 +503,7 @@ def test_entry_view_rank_is_checked_with_its_length():
         core._solve_min_cost_flow(g, [5, 5], np.array([[0]]), [2], None, -1)
 
 
+@needs_hooks
 def test_certificate_rejects_mutated_payloads():
     # Each clean payload certifies first; changing one field must fail the clause it
     # breaks. These controls include payload shape and the destination potential
@@ -655,6 +668,7 @@ def test_certificate_rejects_mutated_payloads():
     ]
 
 
+@needs_hooks
 def test_certificate_rejects_every_other_clause():
     # The clauses (and each condition of a clause with several) that the test above does not
     # reach, one control each, as in the C++ twin. A control expects the exact list where the

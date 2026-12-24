@@ -28,7 +28,7 @@ void register_flow_ledger(py::module_& m) {
       "every record's edge_reservations and unreserved() = reservation baseline - reserved()), all int64[E]\n"
       "snapshots. Traffic may use bandwidth that is held: holds never police. The baselines are replaced\n"
       "only by reset(); the records are the flows placed on it by policies (the ledger has no public\n"
-      "placement, removal or reservation). reset() and copy() are rejected while a policy is bound (a\n"
+      "placement, removal or reservation). reset() is rejected while a policy is bound (a\n"
       "FlowPolicy built on this ledger still exists).")
       .def(py::init([](const std::shared_ptr<Graph>& graph, const py::object& service_baseline, const py::object& reservation_baseline) {
              if (!graph) throw py::type_error("graph must be a Graph");

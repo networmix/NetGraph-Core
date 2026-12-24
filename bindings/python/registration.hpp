@@ -2,8 +2,7 @@
   The registration functions of the module _netgraph_core, one file each under bindings/python/.
   The module entry (module.cpp) calls them in this order, which is the order of the module's
   attributes: a default argument or a conversion of a later binding needs the types registered
-  before it. The private recorder entry (_solve_min_cost_flow) is registered
-  in both builds. NETGRAPH_CORE_PRIVATE_HOOKS enables test controls, including concurrency
+  before it. NETGRAPH_CORE_PRIVATE_HOOKS enables test controls, including concurrency
   probes and extra members of FlowLedger and FlowPolicy.
 */
 #pragma once
@@ -20,7 +19,6 @@ void register_options(pybind11::module_& m);              // the axes' enumerati
 void register_units(pybind11::module_& m);             // to_units, as_float
 void register_eligibility(pybind11::module_& m);       // Eligibility
 void register_graph(pybind11::module_& m);             // Graph
-void register_flow_solver_hook(pybind11::module_& m);          // _solve_min_cost_flow (both builds)
 void register_predecessor_dag(pybind11::module_& m);          // PredecessorDAG
 void register_path(pybind11::module_& m);              // Path
 void register_flow_record(pybind11::module_& m);       // FlowRecord
@@ -38,6 +36,7 @@ void register_evaluators(pybind11::module_& m);        // evaluate_demand, evalu
 void register_paths(pybind11::module_& m);             // KspOptions, ksp, resolve_to_paths
 void register_search(pybind11::module_& m);            // UNREACHABLE, SpfOptions, SpfResult, spf
 #if NETGRAPH_CORE_PRIVATE_HOOKS
+void register_flow_solver_hook(pybind11::module_& m);
 void register_concurrency_hooks(pybind11::module_& m);
 void register_private_hooks(pybind11::module_& m);     // the test controls and diagnostics
 #endif

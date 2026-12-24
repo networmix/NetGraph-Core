@@ -1145,6 +1145,7 @@ PendingPolicyUpdate place_optimized_flow(const PolicyEngine& pe, const PolicyEpo
       fc.set("cost_distribution", Trace::pairs(r.marginal_cost_curve));
       fc.set("edge_flows", Trace::ints(r.edge_flows));
       fc.set("min_cut", r.min_cut.has_value() ? Trace::ints(*r.min_cut) : Trace::null());
+#ifdef NETGRAPH_CORE_TEST_SUPPORT
       fc.set("potentials", Trace::ints(r.potentials));
       Trace counters = Trace::map();
       counters.set("dijkstra_runs", Trace::integer(r.counters.dijkstra_runs));
@@ -1154,6 +1155,7 @@ PendingPolicyUpdate place_optimized_flow(const PolicyEngine& pe, const PolicyEpo
       counters.set("dinic_phases", Trace::integer(r.counters.dinic_phases));
       counters.set("augmentations", Trace::integer(r.counters.augmentations));
       fc.set("counters", std::move(counters));
+#endif
     } else {
       std::vector<Amount> flows_dense(static_cast<std::size_t>(g.num_edges()), 0);
       for (std::size_t p = 0; p < support.size(); ++p) flows_dense[static_cast<std::size_t>(support[p])] = sol.edge_flows[p];
@@ -1449,7 +1451,6 @@ PendingPolicyUpdate apply_distributed_te_call(const PolicyEngine& pe, const Poli
 PendingPolicyUpdate place_t2(const PolicyEngine& pe, const PolicyEpoch& cur, ServiceCapacityWorkspace& W, const PolicyCall& rq,
                 const ForwardingProgram* before_program) {
   const auto& g = *pe.graph;
-  const std::optional<Amount> D = design_of(rq);
   std::vector<Amount> V;
   W.dense(V);
   const auto& gl = std::get<CentralizedTE>(pe.config.routing);

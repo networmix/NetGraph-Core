@@ -821,6 +821,7 @@ std::span<const Amount> LedgerAccess::reserved(const FlowLedger& fg) {
   return fg.reserved_;
 }
 
+#ifdef NETGRAPH_CORE_TEST_SUPPORT
 std::vector<Amount>& LedgerAccess::reserved_storage(FlowLedger& fg) {
   fg.check_usable();
   if (fg.reserved_.empty()) fg.reserved_.assign(fg.carried_.size(), 0);
@@ -854,6 +855,7 @@ std::vector<std::int64_t> LedgerAccess::orphan_policy_ids(const FlowLedger& ledg
   }
   return out;
 }
+#endif
 
 } // namespace detail
 
