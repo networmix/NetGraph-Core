@@ -491,17 +491,9 @@ void lay_out_sets(std::span<PhysicalSet> sets, std::span<const Amount> service, 
         return detail::t2_layout(*pe.graph, pe.eligibility, pe.reachable_sources, pe.allowed_destinations,
                                  *routing.tunnel_count, routing.prefer_headroom, set.design, service, marks);
       };
-      auto planned = layout(routing.last_resort.get());
-      if (routing.last_resort && routing.last_resort->uid() != 0) {
-        auto bound = [&](const detail::T2Layout& candidate) {
-          return set_lossless_offer(pe, set_program(pe, candidate.tunnels), service);
-        };
-        const auto current = bound(planned);
-        if (detail::U128 {0, static_cast<std::uint64_t>(current)} < set.design) {
-          auto ordinary = layout(nullptr);
-          if (bound(ordinary) > current) planned = std::move(ordinary);
-        }
-      }
+      auto planned = detail::choose_layout(routing.last_resort.get(), set.design, layout, [&](const detail::T2Layout& candidate) {
+        return set_lossless_offer(pe, set_program(pe, candidate.tunnels), service);
+      });
       set.slots = std::move(planned.tunnels);
       set.t2 = std::move(planned);
     }

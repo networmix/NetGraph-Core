@@ -1399,15 +1399,30 @@ ForwardingView new_tunnel_view(const PolicyEngine& pe, std::vector<TunnelSetupRe
   return make_forwarding_view(g, std::move(program), nullptr, pe.allowed_destinations, nullptr, true);
 }
 
-// Compare tunnel layouts for lossless admission or lossy delivery only when marks can matter.
-bool compare_tunnel_layouts(const PolicyCall& rq, const Eligibility* last_resort) noexcept {
-  return last_resort != nullptr && last_resort->uid() != 0 && rq.offer != Amount {0};
-}
+struct TunnelChoice {
+  ForwardingView view;
+  std::optional<ProgramFlow> lossy {};
+  std::optional<T2Layout> layout {};
+  std::optional<Amount> bound {};
+};
 
-ProgramFlow lossy_tunnel_offer(const ForwardingView& view, const AvailableCapacityFn& free, Amount offer) {
-  std::vector<Amount> injection(view.num_sources(), 0);
-  source_shares(view, offer, injection);
-  return detail::lossy(view, free, injection);
+template <class Build>
+TunnelChoice choose_tunnels(const PolicyEngine& pe, const PolicyCall& rq, const Eligibility* marks,
+                            const AvailableCapacityFn& free, Build build) {
+  const auto target = rq.offer ? std::optional<U128>(wide_units(*rq.offer)) : std::nullopt;
+  return choose_layout(marks, target, build, [&](TunnelChoice& candidate) {
+    const auto& view = candidate.view;
+    if (pe.config.admission == Admission::Lossy) {
+      std::vector<Amount> injection(view.num_sources(), 0);
+      source_shares(view, *rq.offer, injection);
+      candidate.lossy = detail::lossy(view, free, injection);
+      return candidate.lossy->delivered;
+    }
+    // T2 also needs the uncapped bound for its plan.
+    if (!candidate.layout) return detail::lossless(view, free, 0, rq.offer).admitted;
+    candidate.bound = detail::lossless(view, free, 0, std::nullopt).admitted;
+    return *candidate.bound;
+  });
 }
 
 // T1: replace and evaluate set up the tunnels for the design on the unreserved view and forward
@@ -1416,32 +1431,15 @@ PendingPolicyUpdate apply_distributed_te_call(const PolicyEngine& pe, const Poli
                 const ForwardingProgram* before_program) {
   const Amount D = *design_of(rq);
   const auto& ca = std::get<DistributedTE>(pe.config.routing);
-  auto setup = [&](const Eligibility* last_resort) {
-    return new_tunnel_view(pe, setup_distributed_te_tunnels(*pe.graph, pe.eligibility, pe.reachable_sources,
-                           pe.allowed_destinations, ca, pe.c0, D, reservation_view(pe, totals_of(pe, rq)), last_resort));
-  };
-  auto view = setup(ca.last_resort.get());
-  std::optional<ProgramFlow> lossy;
-  if (compare_tunnel_layouts(rq, ca.last_resort.get())) {
-    const auto free = available_capacity_reader(W);
-    if (pe.config.admission == Admission::Lossy) lossy = lossy_tunnel_offer(view, free, *rq.offer);
-    const Amount delivered = lossy ? lossy->delivered : detail::lossless(view, free, 0, rq.offer).admitted;
-    if (rq.offer != delivered) {
-      auto ordinary = setup(nullptr);
-      if (lossy) {
-        auto flow = lossy_tunnel_offer(ordinary, free, *rq.offer);
-        if (flow.delivered > delivered) {
-          view = std::move(ordinary);
-          lossy = std::move(flow);
-        }
-      } else if (detail::lossless(ordinary, free, 0, rq.offer).admitted > delivered) {
-        view = std::move(ordinary);
-      }
-    }
-  }
+  auto selected = choose_tunnels(pe, rq, ca.last_resort.get(), available_capacity_reader(W), [&](const Eligibility* marks) {
+    auto tunnels = setup_distributed_te_tunnels(*pe.graph, pe.eligibility, pe.reachable_sources,
+                     pe.allowed_destinations, ca, pe.c0, D, reservation_view(pe, totals_of(pe, rq)), marks);
+    return TunnelChoice {new_tunnel_view(pe, std::move(tunnels))};
+  });
+  const auto& view = selected.view;
   return forward_entries(pe, cur, W, rq, before_program, view, view_active(view), true,
                          std::make_shared<const TunnelPlan>(distributed_te_plan(pe, wide_units(D), view.program.get())),
-                         lossy ? &*lossy : nullptr);
+                         selected.lossy ? &*selected.lossy : nullptr);
 }
 
 // T2: replace and evaluate lay out the tunnels for the design on the released residual and
@@ -1454,38 +1452,17 @@ PendingPolicyUpdate place_t2(const PolicyEngine& pe, const PolicyEpoch& cur, Ser
   W.dense(V);
   const auto& gl = std::get<CentralizedTE>(pe.config.routing);
   const auto wide_design = wide_design_of(rq);
-  auto layout = [&](const Eligibility* last_resort) {
-    return t2_layout(g, pe.eligibility, pe.reachable_sources, pe.allowed_destinations, *gl.tunnel_count,
-                     gl.prefer_headroom, wide_design, V, last_resort);
-  };
-  auto lay = layout(gl.last_resort.get());
-  auto view = new_tunnel_view(pe, std::move(lay.tunnels));
   const auto free = available_capacity_reader(W);
-  auto bound = [&](const ForwardingView& v) { return detail::lossless(v, free, 0, std::nullopt).admitted; };
-  Amount F = bound(view);
-  std::optional<ProgramFlow> lossy;
-  if (compare_tunnel_layouts(rq, gl.last_resort.get())) {
-    if (pe.config.admission == Admission::Lossy) lossy = lossy_tunnel_offer(view, free, *rq.offer);
-    // Lossless admission at the offer is min(F, offer). A result that carries the whole offer wins.
-    const Amount delivered = lossy ? lossy->delivered : F;
-    if (!rq.offer || delivered < *rq.offer) {
-      // Compare with this policy without marks, including its ordinary up-to count choice.
-      auto ordinary = layout(nullptr);
-      auto ordinary_view = new_tunnel_view(pe, std::move(ordinary.tunnels));
-      std::optional<ProgramFlow> ordinary_lossy;
-      if (lossy) ordinary_lossy = lossy_tunnel_offer(ordinary_view, free, *rq.offer);
-      const Amount ordinary_delivered = ordinary_lossy ? ordinary_lossy->delivered : bound(ordinary_view);
-      if (ordinary_delivered > delivered) {
-        lay = std::move(ordinary);
-        view = std::move(ordinary_view);
-        F = ordinary_lossy ? bound(view) : ordinary_delivered;
-        lossy = std::move(ordinary_lossy);
-      }
-    }
-  }
+  auto selected = choose_tunnels(pe, rq, gl.last_resort.get(), free, [&](const Eligibility* marks) {
+    auto layout = t2_layout(g, pe.eligibility, pe.reachable_sources, pe.allowed_destinations, *gl.tunnel_count,
+                            gl.prefer_headroom, wide_design, V, marks);
+    return TunnelChoice {.view = new_tunnel_view(pe, std::move(layout.tunnels)), .layout = std::move(layout)};
+  });
+  const auto& view = selected.view;
+  if (!selected.bound) selected.bound = detail::lossless(view, free, 0, std::nullopt).admitted;
+  auto plan = t2_plan(pe, wide_design, *selected.layout, view.program->tunnels().size(), *selected.bound);
   return forward_entries(pe, cur, W, rq, before_program, view, view_active(view), false,
-                         std::make_shared<const TunnelPlan>(t2_plan(pe, wide_design, lay, view.program->tunnels().size(), F)),
-                         lossy ? &*lossy : nullptr);
+                         std::make_shared<const TunnelPlan>(std::move(plan)), selected.lossy ? &*selected.lossy : nullptr);
 }
 
 // The view forward() forwards a computing model's installed program on (its roster, the call's

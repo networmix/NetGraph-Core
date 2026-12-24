@@ -113,20 +113,15 @@ std::vector<TunnelSetupResult> plan_priority_t1(
   const auto& routing = std::get<DistributedTE>(pe.config.routing);
   const auto* marks = routing.last_resort.get();
   if (marks != nullptr && marks->uid() == 0) marks = nullptr;
-  auto selected = plan(pe, routing, design, reservable, shadow, marks, marks == nullptr);
-  if (marks != nullptr) {
-    auto choose = [&](Plan candidate, bool clipped) {
-      auto delivered = nominal_flow(pe, candidate, design, nominal_service);
-      if (wide_units(delivered.delivered) < design) {
-        auto ordinary = plan(pe, routing, design, reservable, shadow, nullptr, clipped);
-        auto flow = nominal_flow(pe, ordinary, design, nominal_service);
-        if (flow.delivered > delivered.delivered) return ordinary;
-      }
-      return candidate;
-    };
-    selected = choose(std::move(selected), false);
-    if (!selected.all_at_offer) selected = choose(plan(pe, routing, design, reservable, shadow, marks, true), true);
-  }
+  auto choose = [&](bool clipped) {
+    return choose_layout(marks, design, [&](const Eligibility* mask) {
+      return plan(pe, routing, design, reservable, shadow, mask, clipped);
+    }, [&](const Plan& candidate) {
+      return nominal_flow(pe, candidate, design, nominal_service).delivered;
+    });
+  };
+  auto selected = choose(marks == nullptr);
+  if (marks && !selected.all_at_offer) selected = choose(true);
   shadow = std::move(selected.shadow);
   // The comparison view only matters if a later set has a mark preference.
   if (!nominal_service.empty()) {

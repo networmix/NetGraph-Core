@@ -86,6 +86,19 @@ struct T2Objectives {
 
 constexpr U128 wide_units(Amount value) noexcept { return {0, static_cast<std::uint64_t>(value)}; }
 
+// Only drop marks for a strict improvement. A complete delivery already
+// wins. Each model scores its own candidate on the same initial capacity.
+template <class Build, class Score>
+auto choose_layout(const Eligibility* marks, std::optional<U128> target, Build build, Score score) {
+  auto selected = build(marks);
+  if (!marks || marks->uid() == 0 || target == U128 {}) return selected;
+  const Amount delivered = score(selected);
+  if (target && !(wide_units(delivered) < *target)) return selected;
+  auto ordinary = build(nullptr);
+  if (score(ordinary) > delivered) return ordinary;
+  return selected;
+}
+
 inline U128 design_share(U128 total, std::uint64_t members, std::uint64_t rank) noexcept {
   const auto [q, r] = divmod_wide(total, members);
   return rank < r ? add(q, {0, 1}) : q;
