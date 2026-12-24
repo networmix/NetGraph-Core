@@ -64,26 +64,15 @@
 namespace abaapi {
 namespace nc = netgraph::core;
 
-// Map explicit detail requests onto either result API for cross-revision comparisons.
-// Set flags only when the compared build makes these fields optional.
-template<class Options = nc::OutputOptions>
-inline Options completed_outputs(Options outputs = {}, bool program = true, bool by_source = true) {
-  if constexpr (requires { outputs.program; outputs.by_source; }) {
-    outputs.program = program;
-    outputs.by_source = by_source;
-  }
+inline nc::OutputOptions completed_outputs(nc::OutputOptions outputs = {}, bool program = true, bool by_source = true) {
+  outputs.program = program;
+  outputs.by_source = by_source;
   return outputs;
 }
 inline nc::EvaluationOptions completed_outputs(nc::EvaluationOptions options, bool program, bool by_source) {
   options.outputs = completed_outputs(options.outputs, program, by_source);
   return options;
 }
-template<class Result>
-inline const auto& source_rows(const Result& result) {
-  if constexpr (requires { result.by_source.value(); }) return result.by_source.value();
-  else return result.by_source;
-}
-
 // Digest: order-sensitive 64-bit mix (splitmix64 finaliser over a running state).
 struct Digest {
   std::uint64_t h = 0x9e3779b97f4a7c15ULL;
@@ -456,7 +445,7 @@ inline std::uint64_t pooled_place(const Graph& g, const std::vector<std::pair<st
     for (const auto& [e, x] : r.call_edge_drops) drops += x;
     d.add_i(drops);
     d.add_i(static_cast<std::int64_t>(r.call_edge_drops.size()));
-    for (const auto& row : source_rows(r)) {
+    for (const auto& row : r.by_source.value()) {
       d.add_i(row.source);
       d.add(row.admitted.lo);
       d.add_i(row.delivered);
@@ -498,7 +487,7 @@ inline std::uint64_t batch_place(const Graph& g, const std::vector<std::pair<std
     for (const auto& [e, x] : r.call_edge_drops) drops += x;
     d.add_i(drops);
     d.add_i(static_cast<std::int64_t>(r.call_edge_drops.size()));
-    for (const auto& row : source_rows(r)) {
+    for (const auto& row : r.by_source.value()) {
       d.add_i(row.source);
       d.add(row.admitted.lo);
       d.add_i(row.delivered);
@@ -631,7 +620,7 @@ inline std::uint64_t pooled_pinned_place(const Graph& g, const std::vector<std::
     for (const auto& [e, x] : r.call_edge_drops) drops += x;
     d.add_i(drops);
     d.add_i(static_cast<std::int64_t>(r.call_edge_drops.size()));
-    for (const auto& row : source_rows(r)) {
+    for (const auto& row : r.by_source.value()) {
       d.add_i(row.source);
       d.add(row.admitted.lo);
       d.add_i(row.delivered);
@@ -671,7 +660,7 @@ inline Masks masks(const Graph& g, const std::vector<std::vector<int>>& states) 
 }
 
 // A status as a fixed code, so a digest does not move when the enum gains or reorders values:
-// Up 0, Failed 1, Blackholed 2 (the codes of every older Core), InsufficientBandwidth 3,
+// Up 0, Failed 1, Blackholed 2, InsufficientBandwidth 3,
 // CostCeilingExceeded 4.
 inline std::int64_t status_code(nc::TunnelStatus s) {
   switch (s) {
@@ -833,7 +822,7 @@ struct NoPooledObservation {
 inline void pooled_digest(Digest& d, const nc::PlacementResult& r) {
   add_rows(d, r);
   d.add_i(r.routes_changed); d.add_i(r.weights_changed);
-  for (const auto& row : source_rows(r)) {
+  for (const auto& row : r.by_source.value()) {
     d.add_i(row.source); d.add(row.admitted.hi); d.add(row.admitted.lo); d.add_i(row.delivered);
     d.add(row.source_drops.hi); d.add(row.source_drops.lo);
     d.add(row.total_edge_drops.hi); d.add(row.total_edge_drops.lo);
@@ -957,7 +946,7 @@ inline std::uint64_t result_options_trial(const PooledSpec& spec, bool program, 
     for (auto target : result.program->destinations()) d.add_i(target);
     d.add(result.program->tunnels().size());
   }
-  if (by_source) for (const auto& row : source_rows(result)) {
+  if (by_source) for (const auto& row : result.by_source.value()) {
     d.add_i(row.source); d.add(row.offered.has_value());
     if (row.offered) { d.add(row.offered->hi); d.add(row.offered->lo); }
     d.add(row.admitted.hi); d.add(row.admitted.lo); d.add_i(row.delivered);
@@ -1079,7 +1068,7 @@ inline std::uint64_t global_equal_capacity(const Graph& g, const std::vector<int
   d.add_i(r.call_delivered);
   d.add(r.total_cost->hi);
   d.add(r.total_cost->lo);
-  for (const auto& row : source_rows(r)) {
+  for (const auto& row : r.by_source.value()) {
     d.add_i(row.source);
     d.add(row.admitted.lo);
   }
@@ -1093,20 +1082,9 @@ inline std::uint64_t edge_failures_equal_global(const Graph& g, const std::vecto
   return fold_edge_failures(nc::evaluate_edge_failures(g.ref(), sv, tv, completed_outputs(nc::EvaluationOptions {global_equal_config()}, true, true), 1));
 }
 
-// Weighted rows need declared source weights. The optimized-increment row can
-// also run on a comparison build without that option.
-template<class Model = nc::CentralizedTE>
 inline nc::FlowPolicyConfig captured_config(const std::vector<nc::Amount>& weights, bool weighted) {
-  Model model(nc::SourceAllocation::Optimized);
-  if (weighted) {
-    if constexpr (requires(Model m) { m.source_weights; }) {
-      using Allocation = decltype(model.source_allocation);
-      model.source_allocation = Allocation::Weighted;
-      model.source_weights = std::make_shared<const std::vector<nc::Amount>>(weights);
-    } else {
-      throw std::invalid_argument("this Core does not implement weighted source allocation");
-    }
-  }
+  nc::CentralizedTE model(weighted ? nc::SourceAllocation::Weighted : nc::SourceAllocation::Optimized);
+  if (weighted) model.source_weights = std::make_shared<const std::vector<nc::Amount>>(weights);
   return nc::FlowPolicyConfig{std::move(model)};
 }
 
@@ -1341,7 +1319,7 @@ struct TinyCalls {
             std::vector<nc::Amount>{16}, std::vector<nc::Cost>{3}, 1.0)),
         ledger(graph), policy(ledger, std::vector<nc::NodeId>{0}, std::vector<nc::NodeId>{1}, {nc::ShortestPaths {}}) {
     const auto r = policy.replace(4, std::nullopt, completed_outputs());
-    if (r.delivered != 4 || !r.program || source_rows(r).size() != 1 || source_rows(r)[0].delivered != 4 ||
+    if (r.delivered != 4 || !r.program || r.by_source.value().size() != 1 || r.by_source.value()[0].delivered != 4 ||
         ledger.residual() != std::vector<nc::Amount>{12}) throw std::runtime_error("tiny fixture preparation failed");
     const auto zero = policy.place(0, completed_outputs());
     if (zero.call_delivered != 0 || zero.delivered != 4 || zero.requested != nc::Counter128{0, 4} ||
@@ -1387,8 +1365,8 @@ struct ParallelLedgers {
       ledgers[i] = std::make_unique<nc::FlowLedger>(graph);
       policies[i] = std::make_unique<nc::FlowPolicy>(*ledgers[i], heads, targets, nc::FlowPolicyConfig{nc::ShortestPaths{}});
       const auto r = policies[i]->replace(32, std::nullopt, completed_outputs());
-      if (r.delivered != 32 || source_rows(r).size() != 32) throw std::runtime_error("parallel fixture preparation failed");
-      for (const auto& row : source_rows(r)) if (row.delivered != 1) throw std::runtime_error("parallel fixture source delivery differs");
+      if (r.delivered != 32 || r.by_source.value().size() != 32) throw std::runtime_error("parallel fixture preparation failed");
+      for (const auto& row : r.by_source.value()) if (row.delivered != 1) throw std::runtime_error("parallel fixture source delivery differs");
     }
   }
   std::uint64_t run(bool parallel, int evaluates = 32) {

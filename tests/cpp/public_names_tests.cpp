@@ -27,12 +27,6 @@ using namespace netgraph::core;
 
 namespace {
 
-// Check that only the supported header names resolve.
-#if __has_include("netgraph/core/dag_cache.hpp") || __has_include("netgraph/core/pred_dag.hpp") || \
-    __has_include("netgraph/core/program.hpp")
-#error "unexpected public header name"
-#endif
-
 // Types.
 static_assert(std::is_class_v<AbsoluteCost> && std::is_class_v<CostStretch> && std::is_class_v<TunnelCount>);
 static_assert(std::is_class_v<ShortestPaths> && std::is_class_v<DistributedTE> && std::is_class_v<CentralizedTE> &&

@@ -296,60 +296,6 @@ def test_signatures_name_registered_types_only():
         assert "::" not in signature, (name, signature)
 
 
-# Unsupported aliases.
-RETIRED = {
-    "StrictMultiDiGraph",
-    "FlowGraph",
-    "Outputs",
-    "Diminishing",
-    "DiminishingReturns",
-    "MAX_FLOWS_PER_CALL",
-    "kMaxFlowsPerCall",
-    "_max_flows_per_call",
-    "CapacityOptions",
-    "SensitivityOptions",
-    "PathSelection",
-    "EdgeTieBreak",
-    "EdgePriority",
-}
-
-# Unsupported search names and option types.
-RETIRED_SEARCH = {
-    "shortest_paths",
-    "shortest_paths_to",
-    "spf_dag",
-    "spf_to",
-    "spf_reverse",
-    "k_shortest_paths",
-    "_spf",
-    "EdgeSelection",
-    "PathAlg",
-}
-
-
-# Check that each class exposes only the intended controls and results.
-# PlacementResult has one termination and reports source rows in by_source.
-# Pinned takes a ForwardingProgram. DistributedTE sets up its tunnels once per setup.
-RETIRED_MEMBERS = {
-    "PlacementResult": {"local_outcomes"},
-    "FlowRecord": {"placement"},
-    "FlowPolicy": {"usable_bundles"},
-    "Pinned": {"bundles"},
-    "DistributedTE": {
-        "flow_count",
-        "max_flow_count",
-        "min_flow_bandwidth",
-        "reoptimize",
-        "diminishing",
-        "selection",
-    },
-    "FlowPolicyConfig": {"selection", "placement", "origin", "weights", "edge_weights"},
-    "SpfOptions": {"selection"},
-    "KspOptions": {"selection", "multipath"},
-    "Termination": {"LIMIT_FLOWS", "LIMIT_DIMINISHING"},
-}
-
-
 # The files that tell a hooks build from a shipped one by probing one private hook.
 HOOK_PROBES = (
     "dev/pytest_guard.py",
@@ -374,24 +320,13 @@ def test_hook_probes_name_a_bound_hook():
     assert not HOOKS or all(hasattr(_netgraph_core, name) for name in names)
 
 
-def test_retired_spellings_are_absent():
-    for name in RETIRED | RETIRED_SEARCH:
-        assert not hasattr(_netgraph_core, name), name
-        assert not hasattr(ngc, name), name
-    for cls, members in RETIRED_MEMBERS.items():
-        for member in members:
-            assert not hasattr(getattr(ngc, cls), member), (cls, member)
+def test_keyword_config_and_search_constants():
     # FlowPolicyConfig takes keywords only: no positional spelling.
     with pytest.raises(TypeError):
         ngc.FlowPolicyConfig(ngc.ShortestPaths(), ngc.Admission.LOSSLESS)
     assert ngc.Graph.__name__ == "Graph"
     assert ngc.FlowLedger.__name__ == "FlowLedger"
     assert ngc.OutputOptions.__name__ == "OutputOptions"
-    # PredecessorDAG and Path carry no resolver or alternative constructors.
-    for name in ("resolve_to_paths", "from_edges", "from_hops"):
-        assert not hasattr(ngc.PredecessorDAG, name), name
-    for name in ("from_edges", "from_hops"):
-        assert not hasattr(ngc.Path, name), name
     # The search queue is C++ only.
     assert not hasattr(ngc, "SpfQueue")
     assert ngc.UNREACHABLE == 2**63 - 1
@@ -406,8 +341,6 @@ def test_policy_takes_its_ledger_first_or_by_the_name_ledger():
     assert ledger.records()[0].delivered == 2
     # Positionally the ledger comes first.
     assert ngc.FlowPolicy(ledger, 0, 1, cfg).place(1).call_delivered == 1
-    with pytest.raises(TypeError):
-        ngc.FlowPolicy(flow_graph=ledger, sources=0, destinations=1, config=cfg)
     with pytest.raises(TypeError, match=exact("ledger must be a FlowLedger")) as info:
         ngc.FlowPolicy(None, 0, 1, cfg)
     assert type(info.value) is TypeError

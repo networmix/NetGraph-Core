@@ -3111,7 +3111,7 @@ int test_captured_sources() {
         }
       } else for(std::size_t j=0;j<5;++j)share[j]=total/5+(j<total%5);
       for(std::size_t j=0;j<5;++j) {
-        const auto actual=*abaapi::source_rows(result)[j].offered;
+        const auto actual=*result.by_source.value()[j].offered;
         if(((static_cast<unsigned __int128>(actual.hi)<<64)|actual.lo)!=share[j])throw std::runtime_error("captured-source series quota mismatch");
       }
       abaapi::add_rows(expected,result);
@@ -3269,7 +3269,7 @@ int test_entry_histories() {
       const auto records = policy.records();
       if (records.size() != 1 || records.front().offered != result.offered || records.front().delivered != result.delivered || ledger.carried().front() != result.delivered)
         throw std::runtime_error("entry record, row or aggregate disagrees");
-      if (abaapi::source_rows(result).size() != 1 || abaapi::source_rows(result).front().admitted != *result.offered)
+      if (result.by_source.value().size() != 1 || result.by_source.value().front().admitted != *result.offered)
         throw std::runtime_error("entry history row lost earlier calls");
       ++step;
     });
@@ -3284,7 +3284,7 @@ int test_entry_histories() {
   for (int c : {100,100,100,100,5,100,6,100,100,100}) cycle.cap.push_back(c * abaapi::kResolution);
   int seen = 0;
   const auto joint = abaapi::entry_joint(abaapi::build(cycle), [&](const auto& result, const auto& policy, const auto&) {
-    if (result.delivered != 1 || abaapi::source_rows(result).size() != 2 || policy.records().size() != 2) throw std::runtime_error("joint fixed point must deliver1 per demand");
+    if (result.delivered != 1 || result.by_source.value().size() != 2 || policy.records().size() != 2) throw std::runtime_error("joint fixed point must deliver1 per demand");
     ++seen;
   });
   if (seen != 2 || row == listed.end() || row->setup()() != joint) throw std::runtime_error("joint timing row differs from fixed point");

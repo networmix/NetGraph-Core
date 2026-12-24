@@ -1158,7 +1158,7 @@ inline std::vector<Row> rows() {
   r.push_back({"program.replay.weighted","program",
                "weighted controller export and Pinned LOSSY lifetime, five cap10 heads, 32 full-offer replace calls",
                [] { auto g=abaapi::captured_graph();return Iter([g]{return abaapi::captured_series(g,1,false);}); }});
-  // ---- forwarding programs: no older Core has them; they guard later changes.
+  // ---- forwarding programs
   // One demand of eight source leaves to one leaf on a Clos 32x16 (links of 10..80): its optimized
   // CentralizedTE program (paths with solved amounts, captured source weights), solved for 2,000.
   auto program_demand = [] {
