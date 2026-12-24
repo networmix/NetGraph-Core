@@ -64,9 +64,6 @@ Not scheduled. One entry per item: what it is, and why it is not scheduled or wh
   `test_native_allocation_failure_raises_and_changes_nothing[spf.full]` can intermittently
   report ten live allocations. Check for concurrent allocations during fault tracking and
   make the test deterministic before attributing the result to Core.
-- **Concurrency model controls** — Keep `include/netgraph/core/detail/concurrency_models.hpp`,
-  its bindings and examples only if they catch a real synchronization defect. The native
-  concurrency tests and ThreadSanitizer exercise the library's locks and atomics directly.
 - **C++ tests once per system** — When runner queues delay development, run the C++ suite
   with hooks on and off once per system. Only the Python suite needs the interpreter matrix.
 - **Coverage on demand** — Schedule `make cov` or run it on demand if it delays CI and

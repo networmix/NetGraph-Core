@@ -304,14 +304,6 @@ EXPECTED_OFF_SKIPS += [
     "tests/py/test_getter_allocation.py::test_policy_shell_native_failures_leave_no_binding",
     "tests/py/test_concurrency.py::test_daemon_exit_releases_native_resources",
     "tests/py/test_concurrency.py::test_every_program_representation_uses_the_transaction_gate",
-    "tests/py/test_contract_examples.py::test_contract_example[F-publication-locked]",
-    "tests/py/test_contract_examples.py::test_contract_example[F-publication-unlocked]",
-    "tests/py/test_contract_examples.py::test_contract_example[F-publish-result-first]",
-    "tests/py/test_contract_examples.py::test_contract_example[F-publish-result-after]",
-    "tests/py/test_contract_examples.py::test_contract_example[F-read-result-failure]",
-    "tests/py/test_contract_examples.py::test_contract_example[F-read-result-under-gate]",
-    "tests/py/test_contract_examples.py::test_contract_example[F-frozen-hits]",
-    "tests/py/test_contract_examples.py::test_contract_example[F-frozen-hits-after-lease]",
     "tests/py/test_contract_examples.py::test_contract_example[LIST-state-second]",
 ]
 GIL_PROOF_SKIPS = {
