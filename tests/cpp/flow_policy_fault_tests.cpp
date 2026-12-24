@@ -668,7 +668,7 @@ TEST(PolicyFaults, CyclicLossyForwardingFailsAtomically) {
       if (fails_at(at, [&] {
             try {
               (void)p.replace(3);
-            } catch (const std::invalid_argument& e) {
+            } catch (const ForwardingConvergenceError& e) {
               raised = std::string(e.what()) == "lossy forwarding iteration entered a period-2 cycle";
             }
           })) {

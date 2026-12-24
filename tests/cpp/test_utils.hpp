@@ -125,10 +125,12 @@ inline Graph random_graph(std::mt19937& rng, int n, int m, Cost max_edge_cost, C
   return make_graph(n, edges);
 }
 
-// The message of the std::invalid_argument fn throws; "" when it throws none.
+// The message of a validation or forwarding convergence error, or "" on success.
 inline std::string error_of(const std::function<void()>& fn) {
   try {
     fn();
+  } catch (const ForwardingConvergenceError& e) {
+    return e.what();
   } catch (const std::invalid_argument& e) {
     return e.what();
   }

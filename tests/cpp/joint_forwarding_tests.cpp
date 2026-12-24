@@ -462,7 +462,7 @@ TEST(JointForwarding, TunnelDemandsMatchTheReference) {
     std::string error;
     try {
       got = joint(*g, b, injections);
-    } catch (const std::invalid_argument& e) {
+    } catch (const ForwardingConvergenceError& e) {
       error = e.what();
     }
     ASSERT_EQ(error, want.error) << where;
@@ -1587,7 +1587,7 @@ TEST(JointForwarding, DeadElementsChangeNothingOnEveryPath) {
         std::vector<ProgramFlow> got;
         try {
           got = detail::lossy(demands, capacities(*g));
-        } catch (const std::invalid_argument& e) {
+        } catch (const ForwardingConvergenceError& e) {
           seen.error = e.what();
         }
 #if NETGRAPH_CORE_PRIVATE_HOOKS
