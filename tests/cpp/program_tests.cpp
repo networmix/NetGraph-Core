@@ -2421,9 +2421,9 @@ TEST(SharedPreparation, MaskedDestinationStaysInPlanAndProgramEndpoints) {
 
 namespace {
 // An explicit lazy read of a view's record values, with no forwarding needed for route checks.
-detail::LedgerEntry entry_from_view(const Graph& graph, const detail::ForwardingView& view, std::span<const NodeId> destinations) {
+detail::LedgerEntry entry_from_view(const detail::ForwardingView& view, std::span<const NodeId> destinations) {
   detail::ProgramFlow empty;
-  return detail::derived_entry(graph, 0, LOSSLESS, destinations, view, true, nullptr, 0, {}, empty);
+  return detail::derived_entry(0, LOSSLESS, destinations, view, true, nullptr, 0, {}, empty);
 }
 }
 
@@ -2457,7 +2457,7 @@ TEST(SharedPreparation, FromDagCostsAndZeroWeightRoutesSurviveMaskAndViewCopies)
     EXPECT_EQ(data.entries[2].min_route_cost, 1);
     for (const auto& entry : data.entries) EXPECT_FALSE(entry.route);
     auto view = detail::make_forwarding_view(*g, program, &mask, dests, nullptr, true);
-    auto value = entry_from_view(*g, view, dests);
+    auto value = entry_from_view(view, dests);
     const auto copy = value;
     value = {};
     program.reset();
@@ -2532,7 +2532,7 @@ TEST(SharedPreparation, MaskedRecordsUseEachHeadsSmallReachOfTheCommonBasis) {
     EXPECT_EQ(detail::thread_entry_work().common_rosters, 1U);
 #endif
     for (const auto& route : view.routes_) EXPECT_FALSE(route);
-    const auto values = entry_from_view(*g, view, destinations);
+    const auto values = entry_from_view(view, destinations);
     const auto snapshots = values.records(*g, 0, 0, values.record_inventory().size());
     for (int i = 0; i < heads; ++i) {
       const auto entry = static_cast<std::size_t>(i);
