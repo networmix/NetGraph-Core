@@ -662,7 +662,7 @@ TEST(T1Operations, EmptyRoster) {
   EXPECT_EQ(vec(r.program->sources()), v({0}));
   EXPECT_EQ(vec(r.program->destinations()), v({2}));
   EXPECT_TRUE(r.program->tunnels().empty());
-  EXPECT_TRUE(r.plan == (TunnelPlan {2, 5, {}, 0}));
+  EXPECT_TRUE(r.plan == (TunnelPlan {2, Counter128 {0, 5}, {}, 0}));
   EXPECT_EQ(r.call_source_drops, 5);
   EXPECT_EQ(source_rows(r), (std::vector<SourceRow> {{0, 0, 0, 0, 0, 0}}));
   EXPECT_TRUE(p->records().empty());
