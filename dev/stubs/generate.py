@@ -526,7 +526,9 @@ def build_stub(raw: str, pkg) -> str:
             # Stubgen omits instance fields on native exceptions.
             runtime = getattr(pkg, name)
             if issubclass(runtime, BaseException):
-                for field, annotation in vars(runtime).get("__annotations__", {}).items():
+                for field, annotation in (
+                    vars(runtime).get("__annotations__", {}).items()
+                ):
                     node.body.extend(ast.parse(f"{field}: {annotation}").body)
             add_markers(node, overrides, used)
             classes[name] = node
