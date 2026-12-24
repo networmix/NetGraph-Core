@@ -1,12 +1,12 @@
-"""Reference placement in integer units.
+"""Reference allocation in integer units.
 
 The roster contains eligible sources that can reach a destination, in ascending
-NodeId order. ``CostOnly`` prepares the routes once per epoch on the residual at
-the first positive call and joins them in one program. EqualBalanced and Weighted
+NodeId order. ``ShortestPaths`` prepares the routes once per epoch on the residual at
+the first positive call and joins them in one program. EQUAL and WEIGHTED
 split the offer equally among sources and forward it once per router. Attribution
 uses highest averages. Weights come from capacity or the residual at preparation.
 
-MaxFlow and Global optimize the source allocation. Global uses the eligible graph
+OPTIMIZED and CentralizedTE optimize the source allocation. CentralizedTE uses the eligible graph
 or a supplied DAG trimmed to walks from sources to allowed destinations.
 Change flags compare programs, including each controller path and its amount.
 """
@@ -22,7 +22,7 @@ import kernels as K
 import search
 from apportion import highest_averages, round_robin, split
 from graph import Eligibility, check_dag_edges, check_disjoint, check_node_set
-from ledger import Draft, FlowGraph
+from ledger import Draft, FlowLedger
 from units import (
     INF,
     UNREACHABLE,
@@ -30,7 +30,7 @@ from units import (
     check_request,
 )
 
-MF, W_, EB = K.MAX_FLOW, K.WEIGHTED, K.EQUAL_BALANCED
+MF, W_, EB = K.OPTIMIZED, K.WEIGHTED, K.EQUAL
 LOSSLESS, LOSSY = K.LOSSLESS, K.LOSSY
 
 
@@ -38,27 +38,27 @@ LOSSLESS, LOSSY = K.LOSSLESS, K.LOSSY
 
 
 @dataclass(frozen=True)
-class CostOnly:
+class ShortestPaths:
     pass
 
 
 @dataclass(frozen=True)
-class Global:
+class CentralizedTE:
     support: tuple[int, ...] | None = None
 
 
 @dataclass(frozen=True)
 class FlowPolicyConfig:
-    """Global takes no placement and no selection (both None); the origin is the model's
-    default (EQUAL for CostOnly EqualBalanced and Weighted, OPTIMIZED for CostOnly
-    MaxFlow and Global; the equal origin of the controllers is not modelled here)."""
+    """CentralizedTE takes no allocation and no choice (both None); the origin is the model's
+    default (EQUAL for ShortestPaths EQUAL and WEIGHTED, OPTIMIZED for ShortestPaths
+    OPTIMIZED and CentralizedTE; the equal origin of the controllers is not modelled here)."""
 
     routing: object
-    placement: str | None
+    allocation: str | None
     admission: str
-    selection: search.Selection | None
-    weights: str | None = (
-        None  # CostOnly Weighted: "Capacity" (None) or "ResidualSnapshot"
+    choice: search.RouteChoice | None
+    weight_basis: str | None = (
+        None  # ShortestPaths WEIGHTED: "CAPACITY" (None) or "RESIDUAL_SNAPSHOT"
     )
 
 
@@ -66,7 +66,7 @@ class FlowPolicyConfig:
 class Outputs:
     edge_flows: bool = False
     residual: bool = False
-    bottleneck: bool = False
+    saturated_boundary_edges: bool = False
     min_cut: bool = False
 
 
@@ -75,53 +75,55 @@ class PlacementResult:
     """The result of one call: this call's values, then the demand's state
     after it (epoch totals), then the optional outputs."""
 
-    placed: int
-    remaining: int | None
+    call_delivered: int
+    call_undelivered: int | None
     termination: str
     routes_changed: bool
     weights_changed: bool
-    call_drops: list[tuple[int, int]]
-    call_source_loss: int = 0
+    call_edge_drops: list[tuple[int, int]]
+    call_source_drops: int = 0
     requested: int | None = 0  # None: +inf
-    offered: int | None = None  # Lossy only
+    offered: int | None = None  # LOSSY only
     admitted: int = 0
     delivered: int = 0
     unadmitted: int | None = 0
-    source_loss: int = 0
-    drops: list[tuple[int, int]] = field(default_factory=list)
+    source_drops: int = 0
+    edge_drops: list[tuple[int, int]] = field(default_factory=list)
     by_source: list[tuple] = field(default_factory=list)
     total_cost: int | None = None
-    cost_distribution: list[tuple[int, int]] | None = None
+    marginal_cost_curve: list[tuple[int, int]] | None = None
     edge_flows: list[int] | None = None
     residual: list[int] | None = None
-    bottleneck: list[int] | None = None
+    saturated_boundary_edges: list[int] | None = None
     min_cut: list[int] | None = None
     trace: dict = field(default_factory=dict)
 
     def to_json(self) -> dict:
         out = {
-            "placed": self.placed,
-            "remaining": "inf" if self.remaining is None else self.remaining,
-            "delivery_delta": self.placed,
-            "call_drops": [list(x) for x in self.call_drops],
-            "call_source_loss": self.call_source_loss,
+            "call_delivered": self.call_delivered,
+            "call_undelivered": "inf"
+            if self.call_undelivered is None
+            else self.call_undelivered,
+            "delivery_delta": self.call_delivered,
+            "call_edge_drops": [list(x) for x in self.call_edge_drops],
+            "call_source_drops": self.call_source_drops,
             "termination": self.termination,
             "routes_changed": self.routes_changed,
             "weights_changed": self.weights_changed,
             "requested": "inf" if self.requested is None else self.requested,
             "admitted": self.admitted,
             "delivered": self.delivered,
-            "source_loss": self.source_loss,
-            "drops": [list(x) for x in self.drops],
+            "source_drops": self.source_drops,
+            "edge_drops": [list(x) for x in self.edge_drops],
             "by_source": [list(x) for x in self.by_source],
         }
         for name in ("offered", "unadmitted", "total_cost"):
             value = getattr(self, name)
             if value is not None:
                 out[name] = value
-        if self.cost_distribution is not None:
-            out["cost_distribution"] = [list(x) for x in self.cost_distribution]
-        for name in ("edge_flows", "residual", "bottleneck", "min_cut"):
+        if self.marginal_cost_curve is not None:
+            out["marginal_cost_curve"] = [list(x) for x in self.marginal_cost_curve]
+        for name in ("edge_flows", "residual", "saturated_boundary_edges", "min_cut"):
             value = getattr(self, name)
             if value is not None:
                 out[name] = list(value)
@@ -143,8 +145,8 @@ def ha(total: int, weights: list[int]) -> list[int]:
 
 @dataclass
 class Program:
-    """A CostOnly demand's pooled program: the union of the roster's
-    routes, its members (EqualBalanced: every route edge; Weighted: the edges of positive weight
+    """A ShortestPaths demand's pooled program: the union of the roster's
+    routes, its members (EQUAL: every route edge; WEIGHTED: the edges of positive weight
     on the walks from a root to a destination), the frozen weights, per node its members in
     ascending EdgeId and a topological order of every node."""
 
@@ -158,10 +160,10 @@ class Program:
 
 
 def make_program(g, kernel, roots, dsts, union, basis, view) -> Program:
-    """Weighted weights by the weight basis: the static capacity, or the free
-    capacity `view` at preparation (ResidualSnapshot)."""
+    """WEIGHTED weights by the weight basis: the static capacity, or the free
+    capacity `view` at preparation (RESIDUAL_SNAPSHOT)."""
     union = tuple(sorted(union))
-    snapshot = basis == "ResidualSnapshot"
+    snapshot = basis == "RESIDUAL_SNAPSHOT"
     if kernel != W_:
         cand = union
     elif snapshot:
@@ -279,7 +281,7 @@ class Flow:
     alloc: dict[int, int] = field(default_factory=dict)
     offered: int | None = None
     delivered: int = 0
-    drops: dict[int, int] = field(default_factory=dict)
+    edge_drops: dict[int, int] = field(default_factory=dict)
     new: bool = False
     seq: int = 0
 
@@ -302,32 +304,36 @@ def merge(allocs) -> dict[int, int]:
 class FlowPolicy:
     def __init__(
         self,
-        fg: FlowGraph,
+        fg: FlowLedger,
         sources,
         destinations,
         cfg: FlowPolicyConfig,
-        elig: Eligibility | None = None,
+        eligibility: Eligibility | None = None,
         cache=None,
     ) -> None:
         g = fg.graph
         self.fg, self.g, self.cfg = fg, g, cfg
         if cache is not None:
             raise ContractError("The policy reference does not model DagCache")
-        if elig is not None:
-            elig.check(g)
-        self.elig = elig
+        if eligibility is not None:
+            eligibility.check(g)
+        self.eligibility = eligibility
         self.sources = check_node_set(g, sources, "sources")
         self.destinations = check_node_set(g, destinations, "destinations")
         check_disjoint(self.sources, self.destinations)
         self._validate_cfg()
         self.mode = type(cfg.routing).__name__
-        self.kernel = MF if self.mode == "Global" else cfg.placement
-        self.support = cfg.routing.support if self.mode == "Global" else None
+        self.kernel = MF if self.mode == "CentralizedTE" else cfg.allocation
+        self.support = cfg.routing.support if self.mode == "CentralizedTE" else None
         self.admission = cfg.admission
-        self.selection = cfg.selection or search.Selection()
-        static = search.member_graph(g, elig, search.Selection())
+        self.choice = cfg.choice or search.RouteChoice()
+        static = search.member_graph(g, eligibility, search.RouteChoice())
         self._static = static
-        node_ok = (lambda v: True) if elig is None else (lambda v: elig.node_allowed[v])
+        node_ok = (
+            (lambda v: True)
+            if eligibility is None
+            else (lambda v: eligibility.node_allowed[v])
+        )
         self._dests_ok = tuple(d for d in self.destinations if node_ok(d))
         if self.support is not None:
             # The support trimmed to the walks from each allowed source to an allowed destination
@@ -335,7 +341,7 @@ class FlowPolicy:
             ok = [
                 e
                 for e in check_dag_edges(g, self.support)
-                if elig is None or elig.edge_allowed[e]
+                if eligibility is None or eligibility.edge_allowed[e]
             ]
             trimmed: set[int] = set()
             roster = []
@@ -357,7 +363,7 @@ class FlowPolicy:
                 if any(d[t] is not None for t in self._dests_ok):
                     roster.append(s)
             self.roster = roster
-        self.owner = fg._bind()
+        self.policy_id = fg._bind()
         self._reset_epoch()
 
     # ------------------------------------------------------------ validation
@@ -365,28 +371,28 @@ class FlowPolicy:
     def _validate_cfg(self) -> None:
         cfg = self.cfg
         r = cfg.routing
-        if not isinstance(r, (CostOnly, Global)):
+        if not isinstance(r, (ShortestPaths, CentralizedTE)):
             raise ContractError("unknown routing variant")
-        if isinstance(r, Global):
-            # Global takes no placement and no selection; a controller is lossless.
-            if cfg.placement is not None or cfg.selection is not None:
-                raise ContractError("Global takes no placement and no selection")
+        if isinstance(r, CentralizedTE):
+            # CentralizedTE takes no allocation and no choice; a controller is lossless.
+            if cfg.allocation is not None or cfg.choice is not None:
+                raise ContractError("CentralizedTE takes no allocation and no choice")
             if cfg.admission != LOSSLESS:
-                raise ContractError("MAX_FLOW requires admission=LOSSLESS")
+                raise ContractError("OPTIMIZED requires admission=LOSSLESS")
         else:
-            if cfg.placement is None:
-                raise ContractError("placement is required")
-            sel = cfg.selection or search.Selection()
-            K.check_kernel(cfg.placement, cfg.admission)
-            if cfg.weights is not None and cfg.placement != W_:
-                raise ContractError("weights require CostOnly placement=WEIGHTED")
+            if cfg.allocation is None:
+                raise ContractError("allocation is required")
+            sel = cfg.choice or search.RouteChoice()
+            K.check_kernel(cfg.allocation, cfg.admission)
+            if cfg.weight_basis is not None and cfg.allocation != W_:
+                raise ContractError("weights require ShortestPaths allocation=WEIGHTED")
             if (
                 len(self.sources) > 1
                 and not sel.multipath
-                and sel.tie_break == search.PREFER
+                and sel.tie_break != "FEWER_HOPS"
             ):
                 raise ContractError(
-                    "Multiple sources with a single path require Deterministic tie breaking"
+                    "Multiple sources with a single path require FEWER_HOPS tie breaking"
                 )
 
     # ------------------------------------------------------------ state
@@ -405,11 +411,11 @@ class FlowPolicy:
         # amounts, the optimized origin's supplies); None before the first solve.
         self.paths: tuple | None = None
 
-    def placed_demand(self) -> int:
+    def delivered(self) -> int:
         return sum(f.delivered for c in self.cohorts.values() for f in c)
 
     def records(self):
-        return [r for r in self.fg.records() if r.owner == self.owner]
+        return [r for r in self.fg.records() if r.policy_id == self.policy_id]
 
     def record(self, flow_id):
         return self.fg.record(flow_id)
@@ -418,13 +424,13 @@ class FlowPolicy:
         return sorted(f.flow_id for c in self.cohorts.values() for f in c)
 
     def state(self) -> dict:
-        pos = self.g.input_index()
+        pos = self.g.input_positions()
         return {
             "mode": self.mode,
             "roster": list(self.roster),
             "requested": self.requested,
             "infinite": self.infinite,
-            "placed_demand": self.placed_demand(),
+            "delivered": self.delivered(),
             "cohorts": {
                 s: [
                     {
@@ -444,31 +450,31 @@ class FlowPolicy:
 
     def remove(self) -> None:
         """Detach every flow (allocations reverted, ids retired), new epoch."""
-        self.fg._detach(self.owner)
+        self.fg._detach(self.policy_id)
         self._reset_epoch()
 
     def destroy(self) -> None:
-        self.fg._orphan(self.owner)
+        self.fg._orphan(self.policy_id)
 
     # ------------------------------------------------------------ routes
 
     def _route_cost(self, route, src) -> int:
-        c = K.route_cost(self.g, route, src, self._dests_ok)
+        c = K.min_route_cost(self.g, route, src, self._dests_ok)
         return UNREACHABLE if c is None else c
 
     def _cost_only_route(self, src, W) -> tuple[int, ...]:
-        """Static support restricted to the source, selection projected on W."""
-        g, sel = self.g, self.selection
+        """Static support restricted to the source, choice projected on W."""
+        g, sel = self.g, self.choice
         _, support = search.tight_dag(g, self._static, [src], self._dests_ok)
         members = support
-        if not sel.multi_edge:
+        if not sel.parallel_edges:
             members = search.collapse(g, support, sel, W)
         if sel.multipath:
             _, dag = search.tight_dag(g, members, [src], self._dests_ok)
             return tuple(dag)
         prio = (
-            search.priority_fn(g, sel.priority, W)
-            if sel.tie_break == search.PREFER
+            search.priority_fn(g, sel.tie_break, W)
+            if sel.tie_break != "FEWER_HOPS"
             else None
         )
         p = search.canonical_path(g, members, [src], self._dests_ok, prio)
@@ -476,27 +482,27 @@ class FlowPolicy:
 
     # ------------------------------------------------------------ place
 
-    def place(self, volume, outputs: Outputs | None = None) -> PlacementResult:
-        req = check_request(volume)
+    def place(self, offer, outputs: Outputs | None = None) -> PlacementResult:
+        req = check_request(offer)
         if self.infinite and req is not None:
             # validation precedes the zero shortcut
             raise ContractError("a finite request after +inf is rejected")
         if req is not None and self.requested + req >= 1 << 127:
             raise ContractError("cumulative request counter overflow")
         outputs = outputs or Outputs()
-        controller = self.mode == "Global" or (
-            self.mode == "CostOnly" and self.kernel == MF
+        controller = self.mode == "CentralizedTE" or (
+            self.mode == "ShortestPaths" and self.kernel == MF
         )
         if req == 0:
             # The current state, every flag false; before the epoch's first positive call it is
-            # all zeros. Global reports its curve once prepared.
+            # all zeros. CentralizedTE reports its curve once prepared.
             r = PlacementResult(0, 0, "complete", False, False, [])
             if self._dense_global() and self.prepared:
-                r.cost_distribution = list(self.curve)
+                r.marginal_cost_curve = list(self.curve)
             return self._finish(r, outputs, None, controller)
         if not self.roster:
             # the epoch's finite-or-infinite state and `requested` record every positive
-            # request, also one that finds no roster; a Lossy offer is lost before
+            # request, also one that finds no roster; a LOSSY offer is lost before
             # it enters (the demand's source loss; every source's row stays zero)
             if req is None:
                 self.infinite = True
@@ -512,13 +518,13 @@ class FlowPolicy:
                 False,
                 False,
                 [],
-                call_source_loss=req
+                call_source_drops=req
                 if self.admission == LOSSY and req is not None
                 else 0,
                 trace={"roster": []},
             )
             if self._dense_global():
-                r.cost_distribution = []
+                r.marginal_cost_curve = []
                 if outputs.min_cut:
                     r.min_cut = []
             return self._finish(r, outputs, None, controller)
@@ -541,7 +547,7 @@ class FlowPolicy:
             delivered = sum(r.delivered for r in mine)
             if lossy:
                 off = sum(r.offered or 0 for r in mine)
-                dropped = sum(x for r in mine for x in r.drops.values())
+                dropped = sum(x for r in mine for x in r.edge_drops.values())
                 rows.append(
                     (s, off, off, delivered, off - delivered - dropped, dropped)
                 )
@@ -549,15 +555,17 @@ class FlowPolicy:
                 rows.append((s, None, delivered, delivered, 0, 0))
         result.by_source = rows
         if lossy:
-            drops: dict[int, int] = {}
+            edge_drops: dict[int, int] = {}
             for r in recs:
-                for e, x in r.drops.items():
-                    drops[e] = drops.get(e, 0) + x
-            result.drops = sorted((e, x) for e, x in drops.items() if x)
+                for e, x in r.edge_drops.items():
+                    edge_drops[e] = edge_drops.get(e, 0) + x
+            result.edge_drops = sorted((e, x) for e, x in edge_drops.items() if x)
             result.offered = self.offered
             result.admitted = self.offered
             result.unadmitted = 0
-            result.source_loss = self.offered - result.delivered - sum(drops.values())
+            result.source_drops = (
+                self.offered - result.delivered - sum(edge_drops.values())
+            )
         else:
             result.admitted = result.delivered
             result.unadmitted = (
@@ -565,31 +573,33 @@ class FlowPolicy:
             )
         if controller:
             result.total_cost = sum(
-                self.g.cost[e] * x for r in recs for e, x in r.edges.items()
+                self.g.cost[e] * x for r in recs for e, x in r.edge_flows.items()
             )
         if outputs.edge_flows:
             alloc = [0] * self.g.num_edges
             for r in recs:
-                for e, x in r.edges.items():
+                for e, x in r.edge_flows.items():
                     alloc[e] += x
             result.edge_flows = alloc
         if outputs.residual:
             result.residual = self.fg.residual()
-        if outputs.bottleneck:
-            result.bottleneck = self.fg.bottleneck(self.sources, self.elig)
+        if outputs.saturated_boundary_edges:
+            result.saturated_boundary_edges = self.fg.saturated_boundary_edges(
+                self.sources, self.eligibility
+            )
         if outputs.min_cut and self._dense_global() and sol is not None:
             result.min_cut = sol.min_cut
         return result
 
     def _dense_global(self) -> bool:
-        """Global over every eligible edge (no support): the curve and the cut."""
-        return self.mode == "Global" and self.support is None
+        """CentralizedTE over every eligible edge (no support): the curve and the cut."""
+        return self.mode == "CentralizedTE" and self.support is None
 
-    # ------------------------------------------------------------ CostOnly
+    # ------------------------------------------------------------ ShortestPaths
 
     def _prepare(self, W):
-        """The epoch's routes of a CostOnly demand on the residual at the first positive call's
-        entry: per roster source its route (record bundle, route cost), their union, and one
+        """The epoch's routes of a ShortestPaths demand on the residual at the first positive call's
+        entry: per roster source its route (record route, route cost), their union, and one
         continuation per router."""
         routes = {s: self._cost_only_route(s, W) for s in self.roster}
         union = tuple(sorted({e for r in routes.values() for e in r}))
@@ -629,7 +639,7 @@ class FlowPolicy:
                 self.roster,
                 self._dests_ok,
                 union,
-                self.cfg.weights or "Capacity",
+                self.cfg.weight_basis or "CAPACITY",
                 W,
             )
             flows = {s: self._source_flow(s, routes[s], None) for s in self.roster}
@@ -676,8 +686,8 @@ class FlowPolicy:
             for i, s in enumerate(self.roster):
                 flows[s].alloc = dict(carried[i])
                 flows[s].T = flows[s].delivered = delivered[i]
-            placed = lo - admitted
-            call_drops, source_loss = [], 0
+            call_delivered = lo - admitted
+            call_edge_drops, source_drops = [], 0
             trace["T"] = [admitted, lo]
         else:
             if req is None:
@@ -692,19 +702,19 @@ class FlowPolicy:
                 for e, x in carried[i].items():
                     f.alloc[e] = f.alloc.get(e, 0) + x
                 for e, x in dropped[i].items():
-                    f.drops[e] = f.drops.get(e, 0) + x
+                    f.edge_drops[e] = f.edge_drops.get(e, 0) + x
                 f.offered = (f.offered or 0) + offered[i]
                 f.delivered += delivered[i]
-            placed = sum(delivered)
-            call_drops = sorted(merge(dropped).items())
-            source_loss = sum(lost)
+            call_delivered = sum(delivered)
+            call_edge_drops = sorted(merge(dropped).items())
+            source_drops = sum(lost)
             self.offered += sum(offered)
             trace["offers"] = {
                 s: "inf" if inj is None else inj[i] for i, s in enumerate(self.roster)
             }
         cohorts = {s: [f] for s, f in flows.items()}
         drafts, order = self._drafts(cohorts)
-        new_ids = fg._commit(self.owner, drafts)
+        new_ids = fg._commit(self.policy_id, drafts)
         self._assign_ids(order, new_ids)
         self.cohorts = cohorts
         self.program = prog
@@ -718,17 +728,19 @@ class FlowPolicy:
         elif self.admission == LOSSY:
             term = "complete" if req is not None else "exhausted"
         else:
-            term = "complete" if req is not None and placed == req else "exhausted"
+            term = (
+                "complete" if req is not None and call_delivered == req else "exhausted"
+            )
         # The flags compare programs: the epoch's first call creates one (its routes and
         # its weights); an increment changes neither.
         result = PlacementResult(
-            placed,
-            None if req is None else req - placed,
+            call_delivered,
+            None if req is None else req - call_delivered,
             term,
             created,
             created,
-            call_drops,
-            call_source_loss=source_loss,
+            call_edge_drops,
+            call_source_drops=source_drops,
             trace=trace,
         )
         return self._finish(result, outputs, None)
@@ -736,14 +748,14 @@ class FlowPolicy:
     # ------------------------------------------------------------ the controllers
 
     def _place_controller(self, req, outputs) -> PlacementResult:
-        """Global over every eligible edge, CostOnly MaxFlow over the union of the roster's
+        """CentralizedTE over every eligible edge, ShortestPaths OPTIMIZED over the union of the roster's
         routes: a minimum-cost flow of the cumulative value from one virtual source (the
         optimized origin)."""
         g, fg = self.g, self.fg
         W = fg.residual()
         old = self.cohorts
         created = not old
-        glob = self.mode == "Global"
+        glob = self.mode == "CentralizedTE"
         dense = self._dense_global()
         trace: dict = {}
         if glob:
@@ -756,13 +768,15 @@ class FlowPolicy:
             trace["prepare"] = None
         own = merge(f.alloc for c in old.values() for f in c)
         V = add_view(W, own)
-        P = self.placed_demand()
+        P = self.delivered()
         cap = None if req is None else P + req
         if dense:
-            sol = flowcore.solve(g, V, self.roster, self._dests_ok, cap, elig=self.elig)
+            sol = flowcore.solve(
+                g, V, self.roster, self._dests_ok, cap, eligibility=self.eligibility
+            )
         else:
             sol = flowcore.solve(g, V, self.roster, self._dests_ok, cap, edges=union)
-        assert sol.placed >= P, "a controller call never reduces placed_demand()"
+        assert sol.flow_value >= P, "a controller call never reduces delivered()"
         shares, paths = self._decompose(sol)
         new_cohorts: dict[int, list[Flow]] = {}
         for s in self.roster:
@@ -789,9 +803,9 @@ class FlowPolicy:
             f.T = f.delivered = sol.supply.get(s, 0)
             f.alloc = alloc
             new_cohorts[s] = [f]
-        placed = sol.placed - P
+        call_delivered = sol.flow_value - P
         drafts, order = self._drafts(new_cohorts)
-        new_ids = fg._commit(self.owner, drafts)
+        new_ids = fg._commit(self.policy_id, drafts)
         self._assign_ids(order, new_ids)
         self.cohorts = new_cohorts
         # The program: the paths in decomposition order with their amounts, and the
@@ -818,7 +832,7 @@ class FlowPolicy:
             self.infinite = True
         else:
             self.requested += req
-        term = "complete" if req is not None and placed == req else "exhausted"
+        term = "complete" if req is not None and call_delivered == req else "exhausted"
         if dense:
             trace.update(
                 {
@@ -828,13 +842,13 @@ class FlowPolicy:
                     "shares": {s: sorted(a.items()) for s, a in shares.items()},
                 }
             )
-            self.curve = list(sol.cost_distribution)
+            self.curve = list(sol.marginal_cost_curve)
         else:
             trace.update(
                 {
                     "cap": cap,
                     "flow_core": {
-                        "placed": sol.placed,
+                        "flow_value": sol.flow_value,
                         "edge_flows": list(sol.edge_flows),
                         "supply": sol.supply,
                     },
@@ -842,13 +856,13 @@ class FlowPolicy:
                 }
             )
         result = PlacementResult(
-            placed,
-            None if req is None else req - placed,
+            call_delivered,
+            None if req is None else req - call_delivered,
             term,
             routes_changed,
             weights_changed,
             [],
-            cost_distribution=list(sol.cost_distribution) if dense else None,
+            marginal_cost_curve=list(sol.marginal_cost_curve) if dense else None,
             trace=trace,
         )
         return self._finish(result, outputs, sol, True)
@@ -871,7 +885,7 @@ class FlowPolicy:
                 while not (walk and u in dests):
                     cands = [e for e in g.out_ids(u) if remaining.get(e, 0) > 0]
                     assert cands, "flow conservation guarantees a continuation"
-                    e = min(cands, key=lambda e: (g.dst[e], g.input_index()[e]))
+                    e = min(cands, key=lambda e: (g.dst[e], g.input_positions()[e]))
                     walk.append(e)
                     u = g.dst[e]
                     assert len(walk) <= g.num_nodes, "acyclic support"
@@ -894,7 +908,7 @@ class FlowPolicy:
         old = [f for f in flows if not f.new]
         new = sorted(
             (f for f in flows if f.new),
-            key=lambda f: (f.seq if self.mode != "Global" else f.src),
+            key=lambda f: (f.seq if self.mode != "CentralizedTE" else f.src),
         )
         for f in old + new:
             drafts.append(
@@ -903,12 +917,12 @@ class FlowPolicy:
                     sources=(f.src,),
                     destinations=self._dests_ok,
                     admission=self.admission,
-                    bundle=f.route,
-                    route_cost=f.cost,
+                    route=f.route,
+                    min_route_cost=f.cost,
                     offered=f.offered if self.admission == LOSSY else None,
                     delivered=f.delivered,
-                    edges=dict(f.alloc),
-                    drops=dict(f.drops),
+                    edge_flows=dict(f.alloc),
+                    edge_drops=dict(f.edge_drops),
                 )
             )
             order.append(f)
@@ -920,7 +934,9 @@ class FlowPolicy:
             f.new = False
 
 
-def capacity(g, sources, destinations, cfg, elig=None, outputs=None) -> PlacementResult:
+def capacity(
+    g, sources, destinations, cfg, eligibility=None, outputs=None
+) -> PlacementResult:
     """``capacity`` = ``place(+inf)`` on a fresh ledger."""
-    fg = FlowGraph(g)
-    return FlowPolicy(fg, sources, destinations, cfg, elig).place(INF, outputs)
+    fg = FlowLedger(g)
+    return FlowPolicy(fg, sources, destinations, cfg, eligibility).place(INF, outputs)

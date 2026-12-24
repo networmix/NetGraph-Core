@@ -4,7 +4,7 @@
 expected values after each operation. See ``tests/reference/policy/README.md`` in the
 checkout for the model and the regeneration check. The replay checks each call's result (placed, remaining,
 termination, flags, drops, the cost curve and the requested outputs), its trace (the
-reference's keys: CostOnly's prepared routes, offers and admitted totals; the controllers'
+reference's keys: ShortestPaths's prepared routes, offers and admitted totals; the controllers'
 view, cap, flow-core payload and shares), the ledger after it (allocations, residuals, every
 record field, next FlowId, owners) and the policy state (roster, requested, +inf, placed
 demand, per source the flows' ids, routes, T, deliveries and allocations). An operation the
@@ -13,21 +13,6 @@ the policy's state as it was. Normalised on both sides: the flow core's operatio
 ledger uids. The replay reads the trace through the private hooks, so it is skipped without
 them.
 
-The data keeps the reference's own names; this replay translates them to Core names: the routing kinds ``CostOnly`` and ``Global`` build ``ShortestPaths`` and
-``CentralizedTE`` (source allocation OPTIMIZED, the reference's only one); the configuration's
-``placement`` and ``weights`` are ShortestPaths' ``allocation`` and ``weight_basis``, its
-``selection`` ShortestPaths' route choice
-(``Deterministic`` is FEWER_HOPS whatever the ``priority``, ``PreferHigherPriority`` with
-``Residual``, ``Capacity`` or ``Headroom`` is HIGHER_AVAILABLE_CAPACITY, HIGHER_CAPACITY or
-HIGHER_HEADROOM, ``multi_edge`` is ``parallel_edges``); ``elig`` is the policy's eligibility, ``volume`` the offer; a result's
-``placed``, ``remaining``, ``call_drops``, ``call_source_loss``, ``source_loss``, ``drops`` and
-``cost_distribution`` are ``call_delivered``, ``call_undelivered``, ``call_edge_drops``,
-``call_source_drops``, ``source_drops``, ``edge_drops`` and ``marginal_cost_curve``, a source
-row's last two entries ``source_drops`` and ``total_edge_drops``, the output ``bottleneck``
-``saturated_boundary_edges``; the ledger's ``allocated`` is ``carried()``; a record's ``owner``,
-``bundle``, ``route_cost``, ``edges`` and ``drops`` are ``policy_id``, ``route``,
-``min_route_cost``, ``edge_flows`` and ``edge_drops``; a graph's ``input_index`` is
-``input_positions()``.
 """
 
 from __future__ import annotations
@@ -46,25 +31,6 @@ import netgraph_core as ngc
 
 DATA = Path(__file__).resolve().parents[1] / "data" / "policy_fixtures.json"
 FIXTURES = json.loads(DATA.read_text())["fixtures"]
-
-PLACEMENT = {
-    "MaxFlow": ngc.RouteAllocation.OPTIMIZED,
-    "Weighted": ngc.RouteAllocation.WEIGHTED,
-    "EqualBalanced": ngc.RouteAllocation.EQUAL,
-}
-ADMISSION = {"Lossless": ngc.Admission.LOSSLESS, "Lossy": ngc.Admission.LOSSY}
-ADMISSION_NAME = {v: k for k, v in ADMISSION.items()}
-PREFER = {"Deterministic": False, "PreferHigherPriority": True}
-HIGHER = {
-    "Residual": ngc.RouteTieBreak.HIGHER_AVAILABLE_CAPACITY,
-    "Capacity": ngc.RouteTieBreak.HIGHER_CAPACITY,
-    "Headroom": ngc.RouteTieBreak.HIGHER_HEADROOM,
-}
-WEIGHTS = {
-    "Capacity": ngc.WeightBasis.CAPACITY,
-    "Explicit": ngc.WeightBasis.EXPLICIT,
-    "ResidualSnapshot": ngc.WeightBasis.RESIDUAL_SNAPSHOT,
-}
 
 
 def norm(x):
@@ -105,35 +71,23 @@ def exactly(a, b):
 
 def build_graph(spec):
     g = build(spec["n"], spec["edges"], spec["q"])
-    assert exactly(g.input_positions().tolist(), spec["input_index"])
+    assert exactly(g.input_positions().tolist(), spec["input_positions"])
     return g
 
 
 def config_of(g, c):
     r = c["routing"]
     kind = r["kind"]
-    sel = c["selection"]
-    if kind == "CostOnly":
-        choice = {}
-        if sel is not None:
-            higher = HIGHER[
-                sel["priority"]
-            ]  # an unknown name fails here, even under Deterministic
-            choice = {
-                "tie_break": higher
-                if PREFER[sel["tie_break"]]
-                else ngc.RouteTieBreak.FEWER_HOPS,
-                "multipath": sel["multipath"],
-                "parallel_edges": sel["multi_edge"],
-            }
+    if kind == "ShortestPaths":
+        basis = r["weight_basis"]
         routing = ngc.ShortestPaths(
-            allocation=PLACEMENT[c["placement"]],
-            weight_basis=None if c.get("weights") is None else WEIGHTS[c["weights"]],
-            **choice,
+            allocation=ngc.RouteAllocation.__members__[r["allocation"]],
+            weight_basis=None if basis is None else ngc.WeightBasis.__members__[basis],
+            tie_break=ngc.RouteTieBreak.__members__[r["tie_break"]],
+            multipath=r["multipath"],
+            parallel_edges=r["parallel_edges"],
         )
-    elif kind == "Global":
-        assert sel is None, f"the data names a selection for {kind}"
-        assert c["placement"] is None and c.get("weights") is None, c
+    elif kind == "CentralizedTE":
         support = r.get("support")
         routing = ngc.CentralizedTE(
             source_allocation=ngc.SourceAllocation.OPTIMIZED,
@@ -141,24 +95,28 @@ def config_of(g, c):
         )
     else:
         raise AssertionError(f"the data names an unknown routing ({kind})")
-    return ngc.FlowPolicyConfig(routing=routing, admission=ADMISSION[c["admission"]])
+    return ngc.FlowPolicyConfig(
+        routing=routing, admission=ngc.Admission.__members__[c["admission"]]
+    )
 
 
 def result_json(r):
     out = {
-        "placed": r.call_delivered,
-        "remaining": "inf" if r.call_undelivered == math.inf else r.call_undelivered,
+        "call_delivered": r.call_delivered,
+        "call_undelivered": "inf"
+        if r.call_undelivered == math.inf
+        else r.call_undelivered,
         "delivery_delta": r.delivery_delta,
-        "call_drops": [[e, x] for e, x in r.call_edge_drops],
-        "call_source_loss": r.call_source_drops,
+        "call_edge_drops": [[e, x] for e, x in r.call_edge_drops],
+        "call_source_drops": r.call_source_drops,
         "termination": r.termination.name.lower(),
         "routes_changed": r.routes_changed,
         "weights_changed": r.weights_changed,
         "requested": "inf" if r.requested == math.inf else r.requested,
         "admitted": r.admitted,
         "delivered": r.delivered,
-        "source_loss": r.source_drops,
-        "drops": [[e, x] for e, x in r.edge_drops],
+        "source_drops": r.source_drops,
+        "edge_drops": [[e, x] for e, x in r.edge_drops],
         "by_source": [
             [
                 x.source,
@@ -176,14 +134,9 @@ def result_json(r):
         if value is not None:
             out[name] = value
     if r.marginal_cost_curve is not None:
-        out["cost_distribution"] = [[c, u] for c, u in r.marginal_cost_curve]
-    for name, attribute in (
-        ("edge_flows", "edge_flows"),
-        ("residual", "residual"),
-        ("bottleneck", "saturated_boundary_edges"),
-        ("min_cut", "min_cut"),
-    ):
-        value = getattr(r, attribute)
+        out["marginal_cost_curve"] = [[c, u] for c, u in r.marginal_cost_curve]
+    for name in ("edge_flows", "residual", "saturated_boundary_edges", "min_cut"):
+        value = getattr(r, name)
         if value is not None:
             out[name] = [int(x) for x in value]
     return out
@@ -192,21 +145,21 @@ def result_json(r):
 def ledger_json(fg):
     st = fg._state()
     return {
-        "allocated": [int(x) for x in fg.carried()],
+        "carried": [int(x) for x in fg.carried()],
         "residual": [int(x) for x in fg.residual()],
         "records": [
             {
                 "flow_id": r.flow_id[1],
-                "owner": r.policy_id,
+                "policy_id": r.policy_id,
                 "sources": list(r.sources),
                 "destinations": list(r.destinations),
-                "admission": ADMISSION_NAME[r.admission],
-                "bundle": sorted(int(e) for e in r.route.via_edges()),
-                "route_cost": r.min_route_cost,
+                "admission": r.admission.name,
+                "route": sorted(int(e) for e in r.route.via_edges()),
+                "min_route_cost": r.min_route_cost,
                 "offered": r.offered,
                 "delivered": r.delivered,
-                "edges": [[e, x] for e, x in r.edge_flows],
-                "drops": [[e, x] for e, x in r.edge_drops],
+                "edge_flows": [[e, x] for e, x in r.edge_flows],
+                "edge_drops": [[e, x] for e, x in r.edge_drops],
             }
             for r in fg.records()
         ],
@@ -239,7 +192,7 @@ def policy_json(pol):
         "roster": list(st["roster"]),
         "requested": st["requested"],
         "infinite": st["infinite"],
-        "placed_demand": st["placed_demand"],
+        "delivered": st["delivered"],
         "cohorts": cohorts,
     }
 
@@ -268,10 +221,10 @@ def replay(fx, at=None):
 
             def construct(op=op, fg=fg, g=g):
                 eligibility = None
-                if op["elig"] is not None:
+                if op["eligibility"] is not None:
                     eligibility = g.eligibility(
-                        excluded_nodes=op["elig"]["nodes"],
-                        excluded_edges=op["elig"]["edges"],
+                        excluded_nodes=op["eligibility"]["nodes"],
+                        excluded_edges=op["eligibility"]["edges"],
                     )
                 cfg = config_of(g, op["config"])
                 return ngc.FlowPolicy(
@@ -295,7 +248,7 @@ def replay(fx, at=None):
             assert exactly(policy_json(pol), expect["policy"]), where
             continue
         assert kind == "place", where
-        offer = math.inf if op["volume"] == "inf" else op["volume"]
+        offer = math.inf if op["offer"] == "inf" else op["offer"]
         outputs = None
         if op["outputs"] is not None:
             e, r, b, m = op["outputs"]
@@ -442,7 +395,7 @@ def test_an_expected_value_of_another_type_fails(change):
             continue
         result = bad["ops"][n]["expect"]["result"]
         if change == "integer as float":
-            result["placed"] = float(result["placed"])
+            result["call_delivered"] = float(result["call_delivered"])
         else:
             result["routes_changed"] = int(result["routes_changed"])
         assert result == fx["ops"][n]["expect"]["result"]  # equal under ==
@@ -459,7 +412,7 @@ def test_every_other_replay_clause_reports_its_operation(monkeypatch):
     # other-clause controls inside PolicyFixtures.ACorruptedExpectationFails): the first leaf of every section
     # of every other operation's expectations, the error flag of the first operation of every
     # kind and outcome in each fixture, the input order of the first graph, an unknown
-    # operation, a policy changed by a call the data rejects, and the curve a Global zero call
+    # operation, a policy changed by a call the data rejects, and the curve a CentralizedTE zero call
     # reports against the remembered one.
     sections = set()
     flags = set()
@@ -485,10 +438,10 @@ def test_every_other_replay_clause_reports_its_operation(monkeypatch):
                 assert failure is not None and failure[0] == n, (fx["name"], n)
                 flags.add(combination)
         bad = copy.deepcopy(fx)
-        _corrupt(bad["graphs"][0]["input_index"], 0)
+        _corrupt(bad["graphs"][0]["input_positions"], 0)
         assert _failure(bad) == (
             None,
-            'assert exactly(g.input_positions().tolist(), spec["input_index"])',
+            'assert exactly(g.input_positions().tolist(), spec["input_positions"])',
         )
     assert sections == {
         "place failed ledger",
@@ -547,12 +500,12 @@ def test_every_other_replay_clause_reports_its_operation(monkeypatch):
             ), (fx["name"], n)
     assert rejected_calls == 3
     monkeypatch.undo()
-    # Op 2 of global_epochs is a Global zero call on a fresh policy (nothing prepared: no curve),
+    # Op 2 of global_epochs is a CentralizedTE zero call on a fresh policy (nothing prepared: no curve),
     # op 3 a positive call with the curve [[1, 1]]. With op 3 moved before op 2, the zero call
     # reports the remembered curve [[1, 1]] where the data, recorded before any placement, has
     # none: the result line of that operation fails.
-    assert epochs["ops"][2]["volume"] == 0
-    assert "cost_distribution" not in epochs["ops"][2]["expect"]["result"]
+    assert epochs["ops"][2]["offer"] == 0
+    assert "marginal_cost_curve" not in epochs["ops"][2]["expect"]["result"]
     swapped = copy.deepcopy(epochs)
     swapped["ops"][2], swapped["ops"][3] = swapped["ops"][3], swapped["ops"][2]
     assert _failure(swapped) == (

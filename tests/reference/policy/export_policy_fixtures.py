@@ -7,24 +7,24 @@ values. See ``README.md`` here for differences from Core. The JSON ``source``
 string is part of the byte comparison.
 
 Before importing ``policies/fixtures.py``, the recorder replaces
-``ledger.FlowGraph`` and ``policy.FlowPolicy`` with subclasses that log construction
+``ledger.FlowLedger`` and ``policy.FlowPolicy`` with subclasses that log construction
 and calls. Each fixture in ``tests/data/policy_fixtures.json`` contains
 
 * ``graphs``: ``n``, ``q`` (the resolution), the edges in input coordinates
-  ``[u, v, capacity units, cost]`` and the B' ``input_index`` (the replay checks that the
+  ``[u, v, capacity units, cost]`` and the B' ``input_positions`` (the replay checks that the
   build ranks the edges the same way);
 * ``ops`` in call order: ``ledger`` (graph, baseline in B' id order or null), ``policy``
-  (ledger, sources and destinations as given, the full configuration with a Global support as
-  an ascending B' edge list and a Weighted weight basis when given, the Eligibility as
-  excluded node and edge ids, or ``error``), ``place`` (volume as an int or ``"inf"``, the
+  (ledger, sources and destinations as given, the full configuration with a CentralizedTE support as
+  an ascending B' edge list and a WEIGHTED weight basis when given, the Eligibility as
+  excluded node and edge ids, or ``error``), ``place`` (offer as an int or ``"inf"``, the
   output flags) and ``remove``. Ledger copies and resets and policy destruction are
   outside the fixture set.
 * after every operation the reference's expected values (``expect``): the call's result
-  (``to_json``: placed, remaining, termination, flags, drops, the cost curve and the
-  requested outputs), the ledger state (allocated and residual in id order, every record
-  field with the bundle as an ascending edge list, next FlowId, bound and orphaned owners),
+  (``to_json``: call_delivered, call_undelivered, termination, flags, edge_drops, the cost curve and the
+  requested outputs), the ledger state (carried and residual in id order, every record
+  field with the route as an ascending edge list, next FlowId, bound and orphaned owners),
   the policy state (roster, requested, +inf, placed demand, per source the flows' id, route,
-  T (null for Lossy), delivered and alloc) and the normalised trace
+  T (null for LOSSY), delivered and alloc) and the normalised trace
   (reference keys, FlowIds as ids, omitting flow-core ``counters`` and ledger uids).
 
 An operation the reference rejects is recorded with ``"error": true`` (the build must raise
@@ -44,7 +44,7 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[2]
 POLICIES = HERE / "policies"
 OUT = REPO / "tests" / "data" / "policy_fixtures.json"
-# The modules of the reference: each must come from this bundle (policies/ or
+# The modules of the reference: each must come from this route (policies/ or
 # network/), never from an installed package of the same name.
 CLOSURE = (
     ("_network", "fixtures", "policy", "recorder", "run_fixtures"),
@@ -71,7 +71,7 @@ import ledger  # noqa: E402
 from snap import jsonable  # noqa: E402
 from units import ContractError  # noqa: E402
 
-BaseFlowGraph = ledger.FlowGraph
+BaseFlowLedger = ledger.FlowLedger
 
 
 class Recorder:
@@ -86,7 +86,7 @@ class Recorder:
         got = self.graph_ids.get(g.uid)
         if got is not None:
             return got
-        pos = g.input_index()
+        pos = g.input_positions()
         edges = [None] * g.num_edges
         for e in range(g.num_edges):
             edges[pos[e]] = [g.src[e], g.dst[e], g.capacity[e], g.cost[e]]
@@ -95,7 +95,7 @@ class Recorder:
                 "n": g.num_nodes,
                 "q": float(g.q),
                 "edges": edges,
-                "input_index": list(pos),
+                "input_positions": list(pos),
             }
         )
         self.graph_ids[g.uid] = len(self.graphs) - 1
@@ -139,23 +139,23 @@ def norm(x):
 
 def ledger_state(fg) -> dict:
     return {
-        "allocated": list(fg.allocated()),
+        "carried": list(fg.carried()),
         "residual": list(fg.residual()),
         "records": [
             {
                 "flow_id": r.flow_id[1],
-                "owner": r.owner,
+                "policy_id": r.policy_id,
                 "sources": list(r.sources),
                 "destinations": list(r.destinations),
                 "admission": r.admission,
-                "bundle": sorted(r.bundle),
-                "route_cost": None
-                if r.route_cost == sys.modules["units"].UNREACHABLE
-                else r.route_cost,
+                "route": sorted(r.route),
+                "min_route_cost": None
+                if r.min_route_cost == sys.modules["units"].UNREACHABLE
+                else r.min_route_cost,
                 "offered": r.offered,
                 "delivered": r.delivered,
-                "edges": [[e, x] for e, x in sorted(r.edges.items()) if x],
-                "drops": [[e, x] for e, x in sorted(r.drops.items()) if x],
+                "edge_flows": [[e, x] for e, x in sorted(r.edge_flows.items()) if x],
+                "edge_drops": [[e, x] for e, x in sorted(r.edge_drops.items()) if x],
             }
             for r in fg.records()
         ],
@@ -166,7 +166,7 @@ def ledger_state(fg) -> dict:
 
 
 def policy_state(pol) -> dict:
-    lossy = pol.admission == "Lossy"
+    lossy = pol.admission == "LOSSY"
     cohorts = []
     for s in sorted(pol.cohorts):
         flows = pol.cohorts[s]
@@ -188,7 +188,7 @@ def policy_state(pol) -> dict:
         "roster": list(pol.roster),
         "requested": pol.requested,
         "infinite": pol.infinite,
-        "placed_demand": pol.placed_demand(),
+        "delivered": pol.delivered(),
         "cohorts": cohorts,
     }
 
@@ -197,40 +197,32 @@ def config_json(cfg) -> dict:
     r = cfg.routing
     kind = type(r).__name__
     routing: dict = {"kind": kind}
-    if kind == "Global" and r.support is not None:
+    if kind == "CentralizedTE" and r.support is not None:
         routing["support"] = sorted(r.support)
-    sel = cfg.selection
-    out = {
-        "routing": routing,
-        "placement": cfg.placement,
-        "admission": cfg.admission,
-        "selection": None
-        if sel is None
-        else {
-            "multipath": sel.multipath,
-            "multi_edge": sel.multi_edge,
-            "tie_break": sel.tie_break,
-            "priority": sel.priority,
-        },
-    }
-    if cfg.weights is not None:
-        out["weights"] = cfg.weights
-    return out
+    if cfg.choice is not None:
+        routing.update(
+            allocation=cfg.allocation,
+            multipath=cfg.choice.multipath,
+            parallel_edges=cfg.choice.parallel_edges,
+            tie_break=cfg.choice.tie_break,
+            weight_basis=cfg.weight_basis,
+        )
+    return {"routing": routing, "admission": cfg.admission}
 
 
-def elig_json(elig):
-    if elig is None:
+def elig_json(eligibility):
+    if eligibility is None:
         return None
     return {
-        "nodes": [v for v, ok in enumerate(elig.node_allowed) if not ok],
-        "edges": [e for e, ok in enumerate(elig.edge_allowed) if not ok],
+        "nodes": [v for v, ok in enumerate(eligibility.node_allowed) if not ok],
+        "edges": [e for e, ok in enumerate(eligibility.edge_allowed) if not ok],
     }
 
 
 # ------------------------------------------------------------------ the shim
 
 
-class RecFlowGraph(BaseFlowGraph):
+class RecFlowLedger(BaseFlowLedger):
     def __init__(self, g, residual=None) -> None:
         op = {
             "op": "ledger",
@@ -251,7 +243,7 @@ def make_rec_policy(P):
 
     class RecPolicy(Base):
         def __init__(
-            self, fg, sources, destinations, cfg, elig=None, cache=None
+            self, fg, sources, destinations, cfg, eligibility=None, cache=None
         ) -> None:
             op = {
                 "op": "policy",
@@ -259,10 +251,10 @@ def make_rec_policy(P):
                 "sources": jsonable(sources),
                 "destinations": jsonable(destinations),
                 "config": config_json(cfg),
-                "elig": elig_json(elig),
+                "eligibility": elig_json(eligibility),
             }
             try:
-                super().__init__(fg, sources, destinations, cfg, elig, cache)
+                super().__init__(fg, sources, destinations, cfg, eligibility, cache)
             except ContractError:
                 REC.ops.append({**op, "error": True})
                 raise
@@ -276,24 +268,24 @@ def make_rec_policy(P):
                 }
             )
 
-        def place(self, volume, outputs=None):
+        def place(self, offer, outputs=None):
             op = {
                 "op": "place",
                 "policy": REC.policy_id(self),
-                "volume": "inf"
-                if isinstance(volume, float) and math.isinf(volume) and volume > 0
-                else jsonable(volume),
+                "offer": "inf"
+                if isinstance(offer, float) and math.isinf(offer) and offer > 0
+                else jsonable(offer),
                 "outputs": None
                 if outputs is None
                 else [
                     outputs.edge_flows,
                     outputs.residual,
-                    outputs.bottleneck,
+                    outputs.saturated_boundary_edges,
                     outputs.min_cut,
                 ],
             }
             try:
-                r = super().place(volume, outputs)
+                r = super().place(offer, outputs)
             except ContractError:
                 REC.ops.append(
                     {**op, "error": True, "expect": {"ledger": ledger_state(self.fg)}}
@@ -332,10 +324,10 @@ def make_rec_policy(P):
 
 def export() -> dict:
     global REC
-    ledger.FlowGraph = RecFlowGraph
+    ledger.FlowLedger = RecFlowLedger
     import policy as P
 
-    P.FlowGraph = RecFlowGraph
+    P.FlowLedger = RecFlowLedger
     P.FlowPolicy = make_rec_policy(P)
     from fixtures import FIXTURES
     from run_fixtures import run_one

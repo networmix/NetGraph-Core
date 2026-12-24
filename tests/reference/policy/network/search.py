@@ -1,14 +1,14 @@
 """Search routines for the policy reference.
 
 * member graph: static eligibility (capacity is never read: an edge of capacity 0 is a
-  member like any other), optional residual gating at ``min_residual``; ``multi_edge = False`` keeps one member per ``(u, v)`` by
-  ``collapse``: minimum cost, then (``PreferHigherPriority``) the highest
+  member like any other), optional residual gating at ``min_residual``; ``parallel_edges = False`` keeps one member per ``(u, v)`` by
+  ``collapse``: minimum cost, then (``higher capacity or headroom``) the highest
   priority value, then the lowest EdgeId;
 * the unique shortest-path DAG (positive costs): tight edges; with targets the
   walks from the roots to the nearest targets (anycast), one edge set for both
   directions;
 * the staged canonical single path: (1) the tight DAG of the pair, (2) under
-  ``PreferHigherPriority`` the best attainable bottleneck ``B*`` (capped by a Yen
+  ``higher capacity or headroom`` the best attainable bottleneck ``B*`` (capped by a Yen
   prefix's bottleneck) and the DAG restricted to priority ``>= B*``, (3) one reverse
   hop count ``h`` and a greedy walk taking the smallest tight edge whose head has
   ``h(v) = h(u) - 1``;
@@ -30,35 +30,35 @@ from fractions import Fraction
 from graph import Eligibility, Graph, check_disjoint, check_node_set
 from units import ContractError
 
-DETERMINISTIC = "Deterministic"
-PREFER = "PreferHigherPriority"
-PRIORITIES = ("Residual", "Capacity", "Headroom")
+TIE_BREAKS = (
+    "FEWER_HOPS",
+    "HIGHER_AVAILABLE_CAPACITY",
+    "HIGHER_CAPACITY",
+    "HIGHER_HEADROOM",
+)
 
 
 @dataclass(frozen=True)
-class Selection:
-    """PathSelection {multipath, multi_edge, tie_break, priority}."""
-
+class RouteChoice:
     multipath: bool = True
-    multi_edge: bool = True
-    tie_break: str = DETERMINISTIC
-    priority: str = "Residual"
+    parallel_edges: bool = True
+    tie_break: str = "FEWER_HOPS"
 
     def __post_init__(self) -> None:
-        if self.tie_break not in (DETERMINISTIC, PREFER):
+        if self.tie_break not in TIE_BREAKS:
             raise ContractError(f"unknown tie_break {self.tie_break!r}")
-        if self.priority not in PRIORITIES:
-            raise ContractError(f"unknown priority {self.priority!r}")
 
 
 def priority_fn(g: Graph, priority: str, residual):
     """Per-edge priority value (exact: ints or Fractions)."""
     free = (lambda e: g.capacity[e]) if residual is None else (lambda e: residual[e])
-    if priority == "Capacity":
+    if priority == "FEWER_HOPS":
+        return None
+    if priority == "HIGHER_CAPACITY":
         return lambda e: g.capacity[e]
-    if priority == "Residual":
+    if priority == "HIGHER_AVAILABLE_CAPACITY":
         return free
-    if priority == "Headroom":
+    if priority == "HIGHER_HEADROOM":
         return lambda e: Fraction(free(e), g.capacity[e]) if g.capacity[e] else 0
     raise ContractError(f"unknown priority {priority!r}")
 
@@ -77,30 +77,30 @@ def check_residual(g: Graph, residual) -> None:
 
 def member_graph(
     g: Graph,
-    elig: Eligibility | None,
-    selection: Selection,
+    eligibility: Eligibility | None,
+    selection: RouteChoice,
     residual=None,
     min_residual: int = 1,
 ) -> list[int]:
-    """Eligible routable edges, collapsed per ``(u, v)`` when ``multi_edge`` is off."""
-    if elig is not None:
-        elig.check(g)
+    """Eligible routable edges, collapsed per ``(u, v)`` when ``parallel_edges`` is off."""
+    if eligibility is not None:
+        eligibility.check(g)
     if min_residual < 1:
         raise ContractError("min_residual is at least 1 unit")
     ok = []
     for e in range(g.num_edges):
-        if elig is not None and not elig.edge_allowed[e]:
+        if eligibility is not None and not eligibility.edge_allowed[e]:
             continue
         if residual is not None and residual[e] < min_residual:
             continue
         ok.append(e)
-    if selection.multi_edge:
+    if selection.parallel_edges:
         return ok
     return collapse(g, ok, selection, residual)
 
 
-def collapse(g: Graph, edges, selection: Selection, residual) -> list[int]:
-    prio = priority_fn(g, selection.priority, residual)
+def collapse(g: Graph, edges, selection: RouteChoice, residual) -> list[int]:
+    prio = priority_fn(g, selection.tie_break, residual)
     best: dict[tuple[int, int], int] = {}
     for e in edges:
         key = (g.src[e], g.dst[e])
@@ -113,7 +113,7 @@ def collapse(g: Graph, edges, selection: Selection, residual) -> list[int]:
 
 
 def _select_key(g, e, selection, prio):
-    if selection.tie_break == PREFER:
+    if selection.tie_break != "FEWER_HOPS":
         return (g.cost[e], -prio(e), e)
     return (g.cost[e], 0, e)
 
@@ -196,8 +196,8 @@ def tight_dag(
 class SinglePath:
     edges: list[int]
     cost: int
-    bottleneck: object  # min priority value along the walk (None: Deterministic)
-    b_star: object  # the stage-2 threshold (None: Deterministic)
+    bottleneck: object  # min priority value along the walk (None: FEWER_HOPS)
+    b_star: object  # the stage-2 threshold (None: FEWER_HOPS)
 
 
 def canonical_path(
@@ -211,8 +211,8 @@ def canonical_path(
 ) -> SinglePath | None:
     """The staged canonical single path on the member edges ``edges``.
 
-    ``prio`` is the priority function under ``PreferHigherPriority`` (``None`` for
-    ``Deterministic``); ``prefix_cap`` caps ``B*`` by a Yen root prefix's bottleneck.
+    ``prio`` is the priority function under ``higher capacity or headroom`` (``None`` for
+    ``FEWER_HOPS``); ``prefix_cap`` caps ``B*`` by a Yen root prefix's bottleneck.
     """
     dstar, dag = tight_dag(g, edges, sources, destinations, excluded_nodes)
     if dstar is None:
@@ -305,12 +305,12 @@ def spf(
     *,
     direction: str = "Forward",
     targets=None,
-    selection: Selection | None = None,
+    selection: RouteChoice | None = None,
     residual=None,
     min_residual: int = 1,
-    elig: Eligibility | None = None,
+    eligibility: Eligibility | None = None,
 ) -> SpfResult:
-    selection = Selection() if selection is None else selection
+    selection = RouteChoice() if selection is None else selection
     roots = check_node_set(g, roots, "roots")
     if targets is not None:
         targets = check_node_set(g, targets, "targets")
@@ -320,8 +320,12 @@ def spf(
     if direction not in ("Forward", "Reverse"):
         raise ContractError(f"unknown direction {direction!r}")
     check_residual(g, residual)
-    members = member_graph(g, elig, selection, residual, min_residual)
-    node_ok = (lambda v: True) if elig is None else (lambda v: elig.node_allowed[v])
+    members = member_graph(g, eligibility, selection, residual, min_residual)
+    node_ok = (
+        (lambda v: True)
+        if eligibility is None
+        else (lambda v: eligibility.node_allowed[v])
+    )
     live_roots = [r for r in roots if node_ok(r)]
     if targets is None:
         d = distances(g, members, live_roots, direction == "Reverse")
@@ -340,8 +344,8 @@ def spf(
         dstar, dag = tight_dag(g, members, src, dst)
         return SpfResult(None, dag, dstar)
     prio = (
-        priority_fn(g, selection.priority, residual)
-        if selection.tie_break == PREFER
+        priority_fn(g, selection.tie_break, residual)
+        if selection.tie_break != "FEWER_HOPS"
         else None
     )
     path = canonical_path(g, members, src, dst, prio)

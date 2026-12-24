@@ -1,7 +1,7 @@
 """The one graph type in layout B'.
 
 Construction arrays are in input coordinates. The public ``EdgeId`` is the rank of
-the edge in the stable order ``(src, cost, dst, input)``; ``input_index()[e]`` is
+the edge in the stable order ``(src, cost, dst, input)``; ``input_positions()[e]`` is
 the input position of ``e``. Every other per-edge array and id is in id
 coordinates. The inverse permutation is the caller's (``input_to_id``).
 """
@@ -54,7 +54,7 @@ class Graph:
         self.q: Fraction = q
         self.num_nodes = num_nodes
         self.num_edges = e
-        self._input_index = tuple(order)
+        self._input_positions = tuple(order)
         self.src = tuple(src[i] for i in order)
         self.dst = tuple(dst[i] for i in order)
         self.capacity = tuple(capacity_units[i] for i in order)
@@ -68,7 +68,8 @@ class Graph:
         # Reverse CSR in today's (cost, src, input) order; slots map to ids.
         in_lists: list[list[int]] = [[] for _ in range(num_nodes)]
         for eid in sorted(
-            range(e), key=lambda i: (self.cost[i], self.src[i], self._input_index[i])
+            range(e),
+            key=lambda i: (self.cost[i], self.src[i], self._input_positions[i]),
         ):
             in_lists[self.dst[eid]].append(eid)
         in_off = [0]
@@ -82,8 +83,8 @@ class Graph:
 
     # ------------------------------------------------------------ accessors
 
-    def input_index(self) -> tuple[int, ...]:
-        return self._input_index
+    def input_positions(self) -> tuple[int, ...]:
+        return self._input_positions
 
     def resolution(self) -> Fraction:
         return self.q
@@ -105,9 +106,9 @@ class Graph:
 
 
 def input_to_id(g: Graph) -> list[int]:
-    """The caller's inverse permutation of ``input_index()`` (one O(E) scatter)."""
+    """The caller's inverse permutation of ``input_positions()`` (one O(E) scatter)."""
     inv = [0] * g.num_edges
-    for eid, pos in enumerate(g.input_index()):
+    for eid, pos in enumerate(g.input_positions()):
         inv[pos] = eid
     return inv
 
@@ -158,11 +159,11 @@ class Eligibility:
             raise ContractError("foreign Eligibility")
 
 
-def all_allowed(g: Graph, elig: Eligibility | None) -> Eligibility:
-    if elig is None:
+def all_allowed(g: Graph, eligibility: Eligibility | None) -> Eligibility:
+    if eligibility is None:
         return Eligibility.build(g)
-    elig.check(g)
-    return elig
+    eligibility.check(g)
+    return eligibility
 
 
 def check_node_set(g: Graph, nodes, name: str) -> tuple[int, ...]:

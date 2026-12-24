@@ -103,7 +103,7 @@ py::dict state_obj(const py::object& self) {
   out["roster"] = snapshot.roster;
   out["requested"] = counter_int(snapshot.requested);
   out["infinite"] = snapshot.infinite;
-  out["placed_demand"] = snapshot.delivered;
+  out["delivered"] = snapshot.delivered;
   py::dict cohorts;
   // Per roster source its flows (T1, T2 and Pinned: per program entry, keyed by its position).
   const auto* gl = std::get_if<CentralizedTE>(&r);

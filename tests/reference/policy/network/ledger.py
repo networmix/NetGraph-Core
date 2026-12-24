@@ -1,4 +1,4 @@
-"""The integer ledger ``FlowGraph``.
+"""The integer ledger ``FlowLedger``.
 
 The ledger is mutated only through policies: ``_bind`` registers a policy,
 ``_commit`` exchanges a policy's records atomically (feasibility checked before any
@@ -22,22 +22,24 @@ _UID = itertools.count(1)
 @dataclass
 class FlowRecord:
     flow_id: tuple[int, int]
-    owner: int
+    policy_id: int
     sources: tuple[int, ...]
     destinations: tuple[int, ...]
     admission: str
-    bundle: tuple[int, ...]
-    route_cost: int
+    route: tuple[int, ...]
+    min_route_cost: int
     offered: int | None
     delivered: int
-    edges: dict[int, int] = field(default_factory=dict)
-    drops: dict[int, int] = field(default_factory=dict)
+    edge_flows: dict[int, int] = field(default_factory=dict)
+    edge_drops: dict[int, int] = field(default_factory=dict)
 
     def snapshot(self) -> FlowRecord:
-        return replace(self, edges=dict(self.edges), drops=dict(self.drops))
+        return replace(
+            self, edge_flows=dict(self.edge_flows), edge_drops=dict(self.edge_drops)
+        )
 
     def to_json(self, g: Graph | None = None) -> dict:
-        pos = None if g is None else g.input_index()
+        pos = None if g is None else g.input_positions()
 
         def pairs(d):
             return [
@@ -46,19 +48,19 @@ class FlowRecord:
 
         return {
             "flow_id": list(self.flow_id),
-            "owner": self.owner,
+            "policy_id": self.policy_id,
             "sources": list(self.sources),
             "destinations": list(self.destinations),
             "admission": self.admission,
-            "bundle": list(self.bundle),
-            "bundle_input": None
-            if pos is None
-            else sorted(pos[e] for e in self.bundle),
-            "route_cost": None if self.route_cost == UNREACHABLE else self.route_cost,
+            "route": list(self.route),
+            "bundle_input": None if pos is None else sorted(pos[e] for e in self.route),
+            "min_route_cost": None
+            if self.min_route_cost == UNREACHABLE
+            else self.min_route_cost,
             "offered": self.offered,
             "delivered": self.delivered,
-            "edges": pairs(self.edges),
-            "drops": pairs(self.drops),
+            "edge_flows": pairs(self.edge_flows),
+            "edge_drops": pairs(self.edge_drops),
         }
 
 
@@ -70,15 +72,15 @@ class Draft:
     sources: tuple[int, ...]
     destinations: tuple[int, ...]
     admission: str
-    bundle: tuple[int, ...]
-    route_cost: int
+    route: tuple[int, ...]
+    min_route_cost: int
     offered: int | None
     delivered: int
-    edges: dict[int, int]
-    drops: dict[int, int]
+    edge_flows: dict[int, int]
+    edge_drops: dict[int, int]
 
 
-class FlowGraph:
+class FlowLedger:
     def __init__(self, g: Graph, residual=None) -> None:
         self.graph = g
         self.uid = next(_UID)
@@ -113,15 +115,15 @@ class FlowGraph:
     def baseline(self) -> list[int]:
         return list(self._baseline)
 
-    def allocated(self) -> list[int]:
+    def carried(self) -> list[int]:
         out = [0] * self.graph.num_edges
         for r in self._records.values():
-            for e, x in r.edges.items():
+            for e, x in r.edge_flows.items():
                 out[e] += x
         return out
 
     def residual(self) -> list[int]:
-        return [b - a for b, a in zip(self._baseline, self.allocated(), strict=True)]
+        return [b - a for b, a in zip(self._baseline, self.carried(), strict=True)]
 
     def records(self) -> list[FlowRecord]:
         return [self._records[i].snapshot() for i in sorted(self._records)]
@@ -137,18 +139,28 @@ class FlowGraph:
     def next_flow_id(self) -> int:
         return self._next_id
 
-    def owner_records(self, owner: int) -> list[FlowRecord]:
-        return [r for i, r in sorted(self._records.items()) if r.owner == owner]
+    def owner_records(self, policy_id: int) -> list[FlowRecord]:
+        return [r for i, r in sorted(self._records.items()) if r.policy_id == policy_id]
 
-    def bottleneck(self, sources, elig: Eligibility | None = None) -> list[int]:
+    def saturated_boundary_edges(
+        self, sources, eligibility: Eligibility | None = None
+    ) -> list[int]:
         """Saturation diagnostic: allowed edges of capacity >= 1 leaving the set
         reachable from the sources over forward arcs with residual >= 1."""
         g = self.graph
         srcs = check_node_set(g, sources, "sources")
-        if elig is not None:
-            elig.check(g)
-        ok = (lambda e: True) if elig is None else (lambda e: elig.edge_allowed[e])
-        node_ok = (lambda v: True) if elig is None else (lambda v: elig.node_allowed[v])
+        if eligibility is not None:
+            eligibility.check(g)
+        ok = (
+            (lambda e: True)
+            if eligibility is None
+            else (lambda e: eligibility.edge_allowed[e])
+        )
+        node_ok = (
+            (lambda v: True)
+            if eligibility is None
+            else (lambda v: eligibility.node_allowed[v])
+        )
         res = self.residual()
         seen = {s for s in srcs if node_ok(s)}
         stack = list(seen)
@@ -182,10 +194,10 @@ class FlowGraph:
         self._orphans.clear()
         self._baseline = baseline
 
-    def copy(self) -> FlowGraph:
+    def copy(self) -> FlowLedger:
         if self._bound:
             raise ContractError("a ledger with bound policies cannot be copied")
-        other = FlowGraph.__new__(FlowGraph)
+        other = FlowLedger.__new__(FlowLedger)
         other.graph = self.graph
         other.uid = next(_UID)
         other._baseline = list(self._baseline)
@@ -203,44 +215,44 @@ class FlowGraph:
     # ------------------------------------------------------------ policy-private
 
     def _bind(self) -> int:
-        owner = self._next_owner
+        policy_id = self._next_owner
         self._next_owner += 1
-        self._bound.add(owner)
-        return owner
+        self._bound.add(policy_id)
+        return policy_id
 
-    def _orphan(self, owner: int) -> None:
+    def _orphan(self, policy_id: int) -> None:
         """The policy was destroyed without ``remove()``: its records stay."""
-        self._bound.discard(owner)
-        self._orphans.add(owner)
+        self._bound.discard(policy_id)
+        self._orphans.add(policy_id)
 
-    def _detach(self, owner: int) -> list[int]:
-        """``remove()``: revert the owner's allocations and retire its ids."""
-        ids = [i for i, r in self._records.items() if r.owner == owner]
+    def _detach(self, policy_id: int) -> list[int]:
+        """``remove()``: revert the policy's allocations and retire its ids."""
+        ids = [i for i, r in self._records.items() if r.policy_id == policy_id]
         for i in ids:
             del self._records[i]
             self._retired.add(i)
         return ids
 
-    def _commit(self, owner: int, drafts: list[Draft]) -> list[tuple[int, int]]:
-        """One atomic exchange of the owner's records; returns the new FlowIds."""
-        if owner not in self._bound:
+    def _commit(self, policy_id: int, drafts: list[Draft]) -> list[tuple[int, int]]:
+        """One atomic exchange of the policy's records; returns the new FlowIds."""
+        if policy_id not in self._bound:
             raise ContractError("commit by an unbound policy")
         g = self.graph
-        current = {i for i, r in self._records.items() if r.owner == owner}
+        current = {i for i, r in self._records.items() if r.policy_id == policy_id}
         kept = {d.flow_id[1] for d in drafts if d.flow_id is not None}
         if kept != current:
             raise ContractError("a commit must carry every live record of the policy")
         alloc = [0] * g.num_edges
         for r in self._records.values():
-            if r.owner != owner:
-                for e, x in r.edges.items():
+            if r.policy_id != policy_id:
+                for e, x in r.edge_flows.items():
                     alloc[e] += x
         for d in drafts:
-            for e, x in d.edges.items():
+            for e, x in d.edge_flows.items():
                 if x < 0:
                     raise AssertionError("negative allocation in a commit")
                 alloc[e] += x
-            for x in d.drops.values():
+            for x in d.edge_drops.values():
                 if not 0 <= x < COUNTER_LIMIT:
                     raise ContractError("drop counter outside the 128-bit domain")
             if d.offered is not None and not 0 <= d.offered < COUNTER_LIMIT:
@@ -260,16 +272,16 @@ class FlowGraph:
                 i = fid[1]
             self._records[i] = FlowRecord(
                 flow_id=fid,
-                owner=owner,
+                policy_id=policy_id,
                 sources=d.sources,
                 destinations=d.destinations,
                 admission=d.admission,
-                bundle=d.bundle,
-                route_cost=d.route_cost,
+                route=d.route,
+                min_route_cost=d.min_route_cost,
                 offered=d.offered,
                 delivered=d.delivered,
-                edges={e: x for e, x in d.edges.items() if x},
-                drops={e: x for e, x in d.drops.items() if x},
+                edge_flows={e: x for e, x in d.edge_flows.items() if x},
+                edge_drops={e: x for e, x in d.edge_drops.items() if x},
             )
         return new_ids
 
@@ -277,8 +289,8 @@ class FlowGraph:
 
     def state(self) -> dict:
         g = self.graph
-        pos = g.input_index()
-        alloc = self.allocated()
+        pos = g.input_positions()
+        alloc = self.carried()
         res = self.residual()
         by_input_alloc = [0] * g.num_edges
         by_input_res = [0] * g.num_edges

@@ -50,8 +50,8 @@ COUNTER_NAMES = (
 class FlowSolve:
     """The private payload of ``_place_global_units`` plus diagnostics."""
 
-    placed: int
-    cost_distribution: list[tuple[int, int]]
+    flow_value: int
+    marginal_cost_curve: list[tuple[int, int]]
     edge_flows: list[int]
     min_cut: list[int] | None
     potentials: list[int]
@@ -67,8 +67,8 @@ class FlowSolve:
 
     def payload(self) -> dict:
         return {
-            "placed": self.placed,
-            "cost_distribution": [list(t) for t in self.cost_distribution],
+            "flow_value": self.flow_value,
+            "marginal_cost_curve": [list(t) for t in self.marginal_cost_curve],
             "edge_flows": list(self.edge_flows),
             "min_cut": None if self.min_cut is None else list(self.min_cut),
             "potentials": list(self.potentials),
@@ -81,14 +81,14 @@ def place_global_units(
     view,
     sources,
     destinations,
-    elig: Eligibility | None,
+    eligibility: Eligibility | None,
     cap: int | None,
 ) -> FlowSolve:
     """The recorder's private entry point: validated, whole eligible graph."""
-    return solve(g, view, sources, destinations, cap, elig=elig)
+    return solve(g, view, sources, destinations, cap, eligibility=eligibility)
 
 
-def _validate(g, view, sources, destinations, cap, elig):
+def _validate(g, view, sources, destinations, cap, eligibility):
     if len(view) != g.num_edges:
         raise ContractError("view length differs from the edge count")
     for e, x in enumerate(view):
@@ -104,8 +104,8 @@ def _validate(g, view, sources, destinations, cap, elig):
             raise ContractError("cap must be an int or None")
         if not 0 <= cap <= INTERNAL_CAP_MAX:
             raise ContractError("cap outside [0, 2^63 - 2]")
-    if elig is not None:
-        elig.check(g)
+    if eligibility is not None:
+        eligibility.check(g)
     return s, d
 
 
@@ -117,17 +117,17 @@ def solve(
     cap: int | None,
     *,
     edges=None,
-    elig: Eligibility | None = None,
+    eligibility: Eligibility | None = None,
     arc_order: str = "interleaved",
     arc_rank=None,
     trace: bool = False,
 ) -> FlowSolve:
     """Minimum-cost flow of value ``min(cap, max)`` on ``view`` restricted to ``edges``."""
-    srcs, dsts = _validate(g, view, sources, destinations, cap, elig)
+    srcs, dsts = _validate(g, view, sources, destinations, cap, eligibility)
     n = g.num_nodes
     S, T = n, n + 1
-    allowed = None if elig is None else elig.edge_allowed
-    node_ok = None if elig is None else elig.node_allowed
+    allowed = None if eligibility is None else eligibility.edge_allowed
+    node_ok = None if eligibility is None else eligibility.node_allowed
     if edges is None:
         edges = range(g.num_edges)
     active = sorted(
@@ -142,8 +142,8 @@ def solve(
         # Zero cap: no Dijkstra, every potential NEVER_REACHED, an empty curve,
         # min_cut None (the cap was attained), every counter 0.
         return FlowSolve(
-            placed=0,
-            cost_distribution=[],
+            flow_value=0,
+            marginal_cost_curve=[],
             edge_flows=edge_flows,
             min_cut=None,
             potentials=[NEVER_REACHED] * n,
@@ -318,8 +318,8 @@ def solve(
         # value and is listed because every edge leaving the closure is).
         min_cut = sorted(e for e in active if seen[g.src[e]] and not seen[g.dst[e]])
     return FlowSolve(
-        placed=total,
-        cost_distribution=curve,
+        flow_value=total,
+        marginal_cost_curve=curve,
         edge_flows=edge_flows,
         min_cut=min_cut,
         potentials=[pi[v] if ever[v] else NEVER_REACHED for v in range(n)],

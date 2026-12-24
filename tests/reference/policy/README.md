@@ -19,8 +19,7 @@ Use `--out` with a new path to inspect the generated JSON. Running the exporter
 without either option overwrites the tracked file.
 
 The [C++ replay](../../cpp/flow_policy_fixture_tests.cpp) and
-[Python replay](../../py/test_flow_policy_fixtures.py) translate the reference
-labels to Core names. They compare results and state after each operation,
+[Python replay](../../py/test_flow_policy_fixtures.py) read the current Core field and enum names. They compare results and state after each operation,
 including rejected calls. Traces require test hooks. Without hooks the C++ test
 still checks the other fields and the Python replay skips. The source archive
 contains the data and replay tests. Updating the reference requires a checkout.
@@ -51,7 +50,7 @@ difference, test it in [the next-hop suite](../../py/test_next_hop_order.py).
 ## Zero-capacity links stay in routing
 
 The model keeps zero-capacity edges in static searches and source rosters.
-`EqualBalanced` sends them a share they cannot carry. Capacity weighting gives
+`EQUAL` sends them a share they cannot carry. Capacity weighting gives
 them zero weight. `flowcore.py` and `certify.py` include them in a cut when
 they cross the residual boundary. Use an exclusion or a disconnected graph
 to model a missing route. The zero-capacity diamond in `admission_zero_and_no_route`
@@ -60,21 +59,21 @@ roster reports `NO_ROUTE`.
 
 ## Pooled sources and the origin
 
-The origin determines how traffic enters a demand. For `CostOnly` with
-`EqualBalanced` or `Weighted`, `policy.py` splits the offer equally across
+The origin determines how traffic enters a demand. For `ShortestPaths` with
+`EQUAL` or `WEIGHTED`, `policy.py` splits the offer equally across
 sources, combines their traffic at a shared router and splits it once.
 The model uses highest averages to attribute traffic and drops back to sources.
 
-`CostOnly` with `MaxFlow` optimizes source allocation on the union of shortest
-routes. `Global` optimizes it on the allowed graph or its supplied support.
+`ShortestPaths` with `OPTIMIZED` optimizes source allocation on the union of shortest
+routes. `CentralizedTE` optimizes it on the allowed graph or its supplied support.
 The reference has no origin selector. Use the [source allocation tests](../../py/test_source_allocation.py)
 for other controller allocations.
 
-## Programs and Global with a support
+## Programs and CentralizedTE with a support
 
-`Global(support=dag)` restricts the controller to walks through the supplied
+`CentralizedTE(support=dag)` restricts the controller to walks through the supplied
 graph from sources to destinations. Use it for an owner confined to a given
-route. `Weighted` takes weights from capacity or the residual at preparation.
+route. `WEIGHTED` takes weights from capacity or the residual at preparation.
 Change flags compare routes and weights across programs. Records identify the routes and amounts needed to check the split.
 
 The reference has no `Pinned` model. Use the [program tests](../../py/test_programs.py)

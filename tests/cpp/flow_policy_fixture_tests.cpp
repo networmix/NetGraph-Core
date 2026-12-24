@@ -15,19 +15,6 @@
 // the replay compares everything but the trace, and the corruption test corrupts what that
 // replay compares: every section but the trace.
 //
-// The data keeps the reference's own names; this replay translates them to Core names: the routing kinds "CostOnly" and "Global" build ShortestPaths and CentralizedTE (with
-// source allocation OPTIMIZED, Global's default there), a configuration's "placement" is
-// ShortestPaths' allocation ("MaxFlow" and "EqualBalanced" are RouteAllocation::Optimized and
-// Equal) and its "weights" ShortestPaths' weight_basis; the configuration's "selection" is
-// ShortestPaths' route choice: "Deterministic" is FEWER_HOPS
-// whatever the "priority", "PreferHigherPriority" with "Residual", "Capacity" or "Headroom" is
-// HIGHER_AVAILABLE_CAPACITY, HIGHER_CAPACITY or HIGHER_HEADROOM, "multipath" is multipath and
-// "multi_edge" parallel_edges; a result's
-// "placed", "remaining", "call_drops", "call_source_loss", "source_loss", "drops",
-// "cost_distribution" and "bottleneck" are call_delivered, call_undelivered, call_edge_drops,
-// call_source_drops, source_drops, edge_drops, marginal_cost_curve and saturated_boundary_edges; the
-// ledger's "allocated" is carried(); a record's "owner", "bundle", "route_cost" and "edges" are
-// policy_id, route, min_route_cost and edge_flows; the policy's "placed_demand" is delivered().
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -438,19 +425,19 @@ J counter_pairs(const std::vector<std::pair<EdgeId, Counter128>>& v) {
 
 J result_json(const PlacementResult& r) {
   J j = J::obj();
-  j.set("placed", J::integer(r.call_delivered));
-  j.set("remaining", r.call_undelivered.has_value() ? J::integer(*r.call_undelivered) : J::str("inf"));
+  j.set("call_delivered", J::integer(r.call_delivered));
+  j.set("call_undelivered", r.call_undelivered.has_value() ? J::integer(*r.call_undelivered) : J::str("inf"));
   j.set("delivery_delta", J::integer(r.delivery_delta));
-  j.set("call_drops", pairs(r.call_edge_drops));
-  j.set("call_source_loss", J::integer(r.call_source_drops));
+  j.set("call_edge_drops", pairs(r.call_edge_drops));
+  j.set("call_source_drops", J::integer(r.call_source_drops));
   j.set("termination", J::str(outcome_name(r.termination)));
   j.set("routes_changed", J::boolean(r.routes_changed));
   j.set("weights_changed", J::boolean(r.weights_changed));
   j.set("requested", r.requested.has_value() ? J::integer(wide(*r.requested)) : J::str("inf"));
   j.set("admitted", J::integer(wide(r.admitted)));
   j.set("delivered", J::integer(r.delivered));
-  j.set("source_loss", J::integer(wide(r.source_drops)));
-  j.set("drops", counter_pairs(r.edge_drops));
+  j.set("source_drops", J::integer(wide(r.source_drops)));
+  j.set("edge_drops", counter_pairs(r.edge_drops));
   J rows = J::arr();
   for (const auto& x : r.by_source.value()) {
     J row = J::arr();
@@ -466,31 +453,31 @@ J result_json(const PlacementResult& r) {
   if (r.offered.has_value()) j.set("offered", J::integer(wide(*r.offered)));
   if (r.unadmitted.has_value()) j.set("unadmitted", J::integer(wide(*r.unadmitted)));
   if (r.total_cost.has_value()) j.set("total_cost", J::integer(wide(*r.total_cost)));
-  if (r.marginal_cost_curve.has_value()) j.set("cost_distribution", pairs(*r.marginal_cost_curve));
+  if (r.marginal_cost_curve.has_value()) j.set("marginal_cost_curve", pairs(*r.marginal_cost_curve));
   if (r.edge_flows.has_value()) j.set("edge_flows", ints(*r.edge_flows));
   if (r.residual.has_value()) j.set("residual", ints(*r.residual));
-  if (r.saturated_boundary_edges.has_value()) j.set("bottleneck", ints(*r.saturated_boundary_edges));
+  if (r.saturated_boundary_edges.has_value()) j.set("saturated_boundary_edges", ints(*r.saturated_boundary_edges));
   if (r.min_cut.has_value()) j.set("min_cut", ints(*r.min_cut));
   return j;
 }
 
 J ledger_json(const FlowLedger& fg) {
   J j = J::obj();
-  j.set("allocated", ints(fg.carried()));
+  j.set("carried", ints(fg.carried()));
   j.set("residual", ints(fg.residual()));
   J recs = J::arr();
   for (const auto& r : fg.records()) {
     J x = J::obj();
     x.set("flow_id", J::integer(r.flow_id.second));
-    x.set("owner", J::integer(r.policy_id));
+    x.set("policy_id", J::integer(r.policy_id));
     x.set("sources", ints(r.sources));
     x.set("destinations", ints(r.destinations));
-    x.set("admission", J::str(r.admission == Admission::Lossy ? "Lossy" : "Lossless"));
-    x.set("bundle", ints(detail::PredecessorDAGBuilder::ascending(*r.route)));
-    x.set("route_cost", r.min_route_cost == kUnreachable ? J::null() : J::integer(r.min_route_cost));
+    x.set("admission", J::str(r.admission == Admission::Lossy ? "LOSSY" : "LOSSLESS"));
+    x.set("route", ints(detail::PredecessorDAGBuilder::ascending(*r.route)));
+    x.set("min_route_cost", r.min_route_cost == kUnreachable ? J::null() : J::integer(r.min_route_cost));
     x.set("offered", r.offered.has_value() ? J::integer(wide(*r.offered)) : J::null());
     x.set("delivered", J::integer(r.delivered));
-    x.set("edges", pairs(r.edge_flows));
+    x.set("edge_flows", pairs(r.edge_flows));
     J drops = J::arr();
     for (const auto& [e, c] : r.edge_drops) {
       J p = J::arr();
@@ -498,7 +485,7 @@ J ledger_json(const FlowLedger& fg) {
       p.push(J::integer(wide(c)));
       drops.push(std::move(p));
     }
-    x.set("drops", std::move(drops));
+    x.set("edge_drops", std::move(drops));
     recs.push(std::move(x));
   }
   j.set("records", std::move(recs));
@@ -515,7 +502,7 @@ J policy_json(const FlowPolicy& policy) {
   j.set("roster", ints(pe.reachable_sources));
   j.set("requested", J::integer(wide(pe.epoch.requested)));
   j.set("infinite", J::boolean(pe.epoch.infinite));
-  j.set("placed_demand", J::integer(policy.delivered()));
+  j.set("delivered", J::integer(policy.delivered()));
   J cohorts = J::arr();
   for (const auto& rec : policy.records()) {
     const auto e = detail::PredecessorDAGBuilder::ascending(*rec.route);
@@ -604,45 +591,32 @@ FlowPolicyConfig config_of(const Graph& g, const J& c) {
   const J& r = c.at("routing");
   const std::string kind = r.at("kind").s;
   Routing routing = ShortestPaths {};
-  if (kind == "Global") {
-    CentralizedTE gl(SourceAllocation::Optimized);  // the frozen data's Global: the optimized source allocation
+  if (kind == "CentralizedTE") {
+    CentralizedTE gl(SourceAllocation::Optimized);
     if (const J* support = r.get("support")) gl.support = test::dag_of(g, int32s(*support));
     routing = gl;
-  } else if (kind != "CostOnly") {
+  } else if (kind == "ShortestPaths") {
+    auto& sp = std::get<ShortestPaths>(routing);
+    sp.allocation = named<RouteAllocation>("allocation", r.at("allocation").s,
+        {{"OPTIMIZED", RouteAllocation::Optimized}, {"WEIGHTED", RouteAllocation::Weighted}, {"EQUAL", RouteAllocation::Equal}});
+    sp.tie_break = named<RouteTieBreak>("tie break", r.at("tie_break").s,
+        {{"FEWER_HOPS", RouteTieBreak::FewerHops},
+         {"HIGHER_AVAILABLE_CAPACITY", RouteTieBreak::HigherAvailableCapacity},
+         {"HIGHER_CAPACITY", RouteTieBreak::HigherCapacity},
+         {"HIGHER_HEADROOM", RouteTieBreak::HigherHeadroom}});
+    sp.multipath = r.at("multipath").b;
+    sp.parallel_edges = r.at("parallel_edges").b;
+    if (const J& w = r.at("weight_basis"); !w.is_null()) {
+      sp.weight_basis = named<WeightBasis>("weight basis", w.s,
+          {{"CAPACITY", WeightBasis::Capacity}, {"EXPLICIT", WeightBasis::Explicit},
+           {"RESIDUAL_SNAPSHOT", WeightBasis::ResidualSnapshot}});
+    }
+  } else {
     throw UnknownName("the data names an unknown routing (" + kind + ")");
   }
   FlowPolicyConfig out {std::move(routing)};
-  auto* sp = std::get_if<ShortestPaths>(&out.routing);
-  if (!c.at("placement").is_null()) {
-    const auto allocation = named<RouteAllocation>("placement", c.at("placement").s,
-                                                   {{"MaxFlow", RouteAllocation::Optimized},
-                                                    {"Weighted", RouteAllocation::Weighted},
-                                                    {"EqualBalanced", RouteAllocation::Equal}});
-    if (sp == nullptr) throw UnknownName("the data names a placement for a routing without one (" + kind + ")");
-    sp->allocation = allocation;
-  }
   out.admission = named<Admission>("admission", c.at("admission").s,
-                                   {{"Lossless", Admission::Lossless}, {"Lossy", Admission::Lossy}});
-  if (const J& sel = c.at("selection"); !sel.is_null()) {
-    const bool prefer = named<bool>("tie break", sel.at("tie_break").s,
-                                    {{"Deterministic", false}, {"PreferHigherPriority", true}});
-    const RouteTieBreak higher = named<RouteTieBreak>("priority", sel.at("priority").s,
-                                                      {{"Residual", RouteTieBreak::HigherAvailableCapacity},
-                                                       {"Capacity", RouteTieBreak::HigherCapacity},
-                                                       {"Headroom", RouteTieBreak::HigherHeadroom}});
-    if (sp == nullptr) throw UnknownName("the data names a selection for a routing without a route choice (" + kind + ")");
-    sp->tie_break = prefer ? higher : RouteTieBreak::FewerHops;
-    sp->multipath = sel.at("multipath").b;
-    sp->parallel_edges = sel.at("multi_edge").b;
-  }
-  if (const J* w = c.get("weights")) {
-    const auto basis = named<WeightBasis>("weight basis", w->s,
-                                          {{"Capacity", WeightBasis::Capacity},
-                                           {"Explicit", WeightBasis::Explicit},
-                                           {"ResidualSnapshot", WeightBasis::ResidualSnapshot}});
-    if (sp == nullptr) throw UnknownName("the data names weights for a routing without them (" + kind + ")");
-    sp->weight_basis = basis;
-  }
+                                   {{"LOSSLESS", Admission::Lossless}, {"LOSSY", Admission::Lossy}});
   return out;
 }
 
@@ -671,8 +645,8 @@ std::vector<std::string> replay(const J& fx, std::size_t* compared = nullptr,
     auto g = std::make_shared<const Graph>(
         test::make_graph(static_cast<std::int32_t>(spec.at("n").int64()), edges, q));
     const auto ii = g->input_positions();
-    if (std::vector<std::int32_t>(ii.begin(), ii.end()) != int32s(spec.at("input_index"))) {
-      fails.push_back(name + ": the engine ranks the edges differently (input_index)");
+    if (std::vector<std::int32_t>(ii.begin(), ii.end()) != int32s(spec.at("input_positions"))) {
+      fails.push_back(name + ": the engine ranks the edges differently (input_positions)");
       return fails;
     }
     graphs.push_back(std::move(g));
@@ -730,8 +704,8 @@ std::vector<std::string> replay(const J& fx, std::size_t* compared = nullptr,
       try {
         planted(n);
         const Eligibility* elig = nullptr;
-        if (!op.at("elig").is_null()) {
-          eligs.push_back(g.eligibility(int32s(op.at("elig").at("nodes")), int32s(op.at("elig").at("edges"))));
+        if (!op.at("eligibility").is_null()) {
+          eligs.push_back(g.eligibility(int32s(op.at("eligibility").at("nodes")), int32s(op.at("eligibility").at("edges"))));
           elig = &eligs.back();
         }
         auto cfg = config_of(g, op.at("config"));
@@ -776,13 +750,13 @@ std::vector<std::string> replay(const J& fx, std::size_t* compared = nullptr,
       fails.push_back(name + " " + where + ": an unknown operation");
       return fails;
     }
-    std::optional<Amount> volume;
-    if (op.at("volume").k == J::K::Int) volume = op.at("volume").int64();
-    if (op.at("volume").k == J::K::Str && op.at("volume").s != "inf") {
-      fails.push_back(name + " " + where + ": unexpected volume " + dump(op.at("volume")));
+    std::optional<Amount> offer;
+    if (op.at("offer").k == J::K::Int) offer = op.at("offer").int64();
+    if (op.at("offer").k == J::K::Str && op.at("offer").s != "inf") {
+      fails.push_back(name + " " + where + ": unexpected offer " + dump(op.at("offer")));
       continue;
     }
-    if (op.at("volume").k == J::K::Dbl) {
+    if (op.at("offer").k == J::K::Dbl) {
       // A non-integer request: the reference rejects it, as the bindings do; C++ has no such value.
       if (!error) fails.push_back(name + " " + where + ": a non-integer request accepted by the reference");
       continue;
@@ -800,9 +774,9 @@ std::vector<std::string> replay(const J& fx, std::size_t* compared = nullptr,
     try {
       planted(n);
 #if NETGRAPH_CORE_PRIVATE_HOOKS
-      r = detail::place_traced(pol, volume, outputs, trace);
+      r = detail::place_traced(pol, offer, outputs, trace);
 #else
-      r = pol.place(volume, outputs);
+      r = pol.place(offer, outputs);
 #endif
     } catch (const std::invalid_argument&) {
       threw = true;
@@ -850,7 +824,7 @@ TEST(PolicyFixtures, EveryFixtureReplaysIdentically) {
     for (const auto& f : fails) ADD_FAILURE() << f;
   }
   EXPECT_EQ(replayed, 31U);
-  EXPECT_EQ(sections, detail::kTraced ? 693U : 548U);  // the data's count, not vacuous
+  EXPECT_EQ(sections, detail::kTraced ? 653U : 516U);  // the data's count, not vacuous
   EXPECT_EQ(compared, sections);  // every expectation was compared, none skipped
 }
 
@@ -903,7 +877,7 @@ bool reported(const J& fx, const std::string& prefix) {
 // of every section of every other operation's expectations (failed placements, policies,
 // removals); the error flag of the first operation of every kind and
 // outcome in each fixture; the input order of the first graph; an unknown operation; a ledger the
-// data accepts and the engine rejects; an unknown and a non-integer volume; the curve a CentralizedTE
+// data accepts and the engine rejects; an unknown and a non-integer offer; the curve a CentralizedTE
 // zero call reports, against the remembered one; a policy changed by a call the data rejects;
 // an exception other than a rejection; and a configuration name the replay does not know.
 void expect_every_other_clause_reported() {
@@ -941,7 +915,7 @@ void expect_every_other_clause_reported() {
       }
     }
     J reordered = fx;
-    J* first = first_leaf(member(member(reordered, "graphs").a[0], "input_index"));
+    J* first = first_leaf(member(member(reordered, "graphs").a[0], "input_positions"));
     ASSERT_NE(first, nullptr) << name;
     corrupt(*first);
     EXPECT_TRUE(reported(reordered, name + ": the engine ranks the edges differently")) << name;
@@ -967,22 +941,22 @@ void expect_every_other_clause_reported() {
   baseline = J::arr();
   baseline.a.push_back(J::integer(-1));
   EXPECT_TRUE(reported(rejected, "global_epochs op 0 (ledger): throws "));
-  // The volume of op 3 of global_epochs: neither "inf" nor an integer, then a non-integer number
+  // The offer of op 3 of global_epochs: neither "inf" nor an integer, then a non-integer number
   // the data says is accepted.
   J unknown = epochs;
-  member(member(unknown, "ops").a[3], "volume") = J::str("many");
-  EXPECT_TRUE(reported(unknown, "global_epochs op 3 (place): unexpected volume"));
+  member(member(unknown, "ops").a[3], "offer") = J::str("many");
+  EXPECT_TRUE(reported(unknown, "global_epochs op 3 (place): unexpected offer"));
   J fractional = epochs;
-  auto& volume = member(member(fractional, "ops").a[3], "volume");
-  volume.k = J::K::Dbl;
-  volume.d = 0.5;
+  auto& offer = member(member(fractional, "ops").a[3], "offer");
+  offer.k = J::K::Dbl;
+  offer.d = 0.5;
   EXPECT_TRUE(reported(fractional, "global_epochs op 3 (place): a non-integer request accepted"));
   // Op 2 of global_epochs is a CentralizedTE zero call on a fresh policy (no curve: nothing prepared),
   // op 3 a positive call with the curve [[1, 1]]. With op 3 moved before op 2, the zero call
   // reports the remembered curve [[1, 1]] where the data, recorded before any placement, has
   // none: a result difference.
-  ASSERT_EQ(dump(epochs.at("ops").a[2].at("volume")), "0");
-  ASSERT_EQ(epochs.at("ops").a[2].at("expect").at("result").get("cost_distribution"), nullptr);
+  ASSERT_EQ(dump(epochs.at("ops").a[2].at("offer")), "0");
+  ASSERT_EQ(epochs.at("ops").a[2].at("expect").at("result").get("marginal_cost_curve"), nullptr);
   J swapped = epochs;
   auto& ops = member(swapped, "ops").a;
   std::swap(ops[2], ops[3]);
@@ -1038,7 +1012,7 @@ void expect_every_other_clause_reported() {
                                       [](const J& fx) { return fx.at("name").s == "eb_unequal_1_10"; });
   ASSERT_EQ(unequal.at("ops").a[1].at("op").s, "policy");
   for (const std::string path :
-       {"routing kind", "placement", "admission", "selection tie_break", "selection priority"}) {
+       {"routing kind", "routing allocation", "admission", "routing tie_break", "routing weight_basis"}) {
     J copy = unequal;
     J* config = &member(member(copy, "ops").a[1], "config");
     std::string key = path;

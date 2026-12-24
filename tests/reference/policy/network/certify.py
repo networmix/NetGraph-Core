@@ -129,9 +129,9 @@ def check_solve(g, view, sources, dests, cap, sol, *, edges=None, tier="b"):
     active = set(range(g.num_edges)) if edges is None else set(edges)
     S, D = sorted(set(sources)), sorted(set(dests))
     f = sol["edge_flows"]
-    placed = sol["placed"]
+    flow_value = sol["flow_value"]
     pi = sol["potentials"]
-    curve = [tuple(t) for t in sol["cost_distribution"]]
+    curve = [tuple(t) for t in sol["marginal_cost_curve"]]
     for e in range(g.num_edges):
         if e not in active and f[e]:
             fails.append(f"flow on edge {e} outside the view")
@@ -152,10 +152,10 @@ def check_solve(g, view, sources, dests, cap, sol, *, edges=None, tier="b"):
                 fails.append(f"destination {v} emits flow")
         elif bal[v] != 0:
             fails.append(f"conservation at node {v}")
-    if sum(supply.values()) != placed or sum(inflow.values()) != placed:
+    if sum(supply.values()) != flow_value or sum(inflow.values()) != flow_value:
         fails.append("value differs from supply or inflow")
-    if cap is not None and not 0 <= placed <= cap:
-        fails.append("placed outside [0, cap]")
+    if cap is not None and not 0 <= flow_value <= cap:
+        fails.append("flow_value outside [0, cap]")
     if cap == 0:
         if pi != [NEVER_REACHED] * g.num_nodes:
             fails.append("zero cap: potentials must all be NEVER_REACHED")
@@ -191,8 +191,8 @@ def check_solve(g, view, sources, dests, cap, sol, *, edges=None, tier="b"):
     connected = t_star in seen
     if cap is None and connected:
         fails.append("uncapped solve left the destinations connected")
-    if cap is not None and placed != cap and connected:
-        fails.append("attained value: placed < cap with a residual path left")
+    if cap is not None and flow_value != cap and connected:
+        fails.append("attained value: flow_value < cap with a residual path left")
     mc = sol["min_cut"]
     if connected:
         if mc is not None:
@@ -203,8 +203,8 @@ def check_solve(g, view, sources, dests, cap, sol, *, edges=None, tier="b"):
             fails.append("min_cut missing on a maximal solve")
         elif sorted(mc) != expect or list(mc) != sorted(mc):
             fails.append(f"min_cut {mc} differs from the closure cut {expect}")
-        if sum(view[e] for e in expect) != placed:
-            fails.append("cut value differs from placed")
+        if sum(view[e] for e in expect) != flow_value:
+            fails.append("cut value differs from flow_value")
     # dual feasibility inside the closure (sentinel tested before arithmetic)
     for v in range(n):
         if v in seen and pi[v] == NEVER_REACHED:
@@ -228,15 +228,15 @@ def check_solve(g, view, sources, dests, cap, sol, *, edges=None, tier="b"):
                 fails.append(f"destination {d} with inflow: potential {pi[d]} != {pt}")
             if pi[d] < pt:
                 fails.append("destination potential below pi(t*)")
-    elif placed:
+    elif flow_value:
         fails.append("flow delivered but no destination reached")
     # curve shape and moment
     if any(u <= 0 for _c, u in curve):
-        fails.append("curve volume not positive")
+        fails.append("curve offer not positive")
     if any(b[0] <= a[0] for a, b in zip(curve, curve[1:], strict=False)):
         fails.append("curve costs not strictly increasing")
-    if sum(u for _c, u in curve) != placed:
-        fails.append("curve total differs from placed")
+    if sum(u for _c, u in curve) != flow_value:
+        fails.append("curve total differs from flow_value")
     if sum(c * u for c, u in curve) != sum(
         g.cost[e] * f[e] for e in range(g.num_edges)
     ):
@@ -247,9 +247,9 @@ def check_solve(g, view, sources, dests, cap, sol, *, edges=None, tier="b"):
         best = exhaustive(g, view, S, D, edges=active)
         fmax = max(best)
         top = fmax if cap is None else min(cap, fmax)
-        if placed != top:
-            fails.append(f"placed {placed} != min(cap, F_max) = {top}")
-        for x in range(min(top, placed) + 1):
+        if flow_value != top:
+            fails.append(f"flow_value {flow_value} != min(cap, F_max) = {top}")
+        for x in range(min(top, flow_value) + 1):
             if value_at(pts, x) != best[x]:
                 fails.append(f"curve differs from the exhaustive optimum at {x}")
                 break
@@ -257,11 +257,11 @@ def check_solve(g, view, sources, dests, cap, sol, *, edges=None, tier="b"):
         ref = independent_curve(g, view, S, D, edges=active)
         fmax = ref[-1][0]
         top = fmax if cap is None else min(cap, fmax)
-        if placed != top:
-            fails.append(f"placed {placed} != min(cap, F_max) = {top}")
+        if flow_value != top:
+            fails.append(f"flow_value {flow_value} != min(cap, F_max) = {top}")
         xs = {x for x, _ in pts} | {x for x, _ in ref}
         for x in sorted(xs):
-            if x > min(top, placed):
+            if x > min(top, flow_value):
                 continue
             if value_at(pts, x) != value_at(ref, x):
                 fails.append(f"curve differs from the independent solver at {x}")

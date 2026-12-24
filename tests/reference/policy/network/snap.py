@@ -1,7 +1,7 @@
 """Snapshot recording for integer flow fixtures.
 
 Every fixture records its graphs (input coordinates, the B' order and
-``input_index``), every operation with its arguments, its result, its trace (views,
+``input_positions``), every operation with its arguments, its result, its trace (views,
 plans, ``T`` values, ``T_max`` searches, flow-core payloads with tiers) and the
 ledger state after it (allocations and residuals in input coordinates, records with
 ids and input positions), and every expectation with the expected and actual values.
@@ -62,7 +62,7 @@ class Snap:
             "num_nodes": n,
             "resolution": str(g.q),
             "edges_input": [list(e) for e in edges],
-            "input_index": list(g.input_index()),
+            "input_positions": list(g.input_positions()),
             "edges_by_id": [list(g.edge_tuple(e)) for e in range(g.num_edges)],
         }
         return g, inv
@@ -75,10 +75,10 @@ class Snap:
 
     # ------------------------------------------------------------ operations
 
-    def place(self, label: str, policy, volume, fg=None):
-        entry: dict = {"op": "place", "policy": label, "request": jsonable(volume)}
+    def place(self, label: str, policy, offer, fg=None):
+        entry: dict = {"op": "place", "policy": label, "request": jsonable(offer)}
         try:
-            r = policy.place(volume)
+            r = policy.place(offer)
         except ContractError as exc:
             entry["error"] = f"{type(exc).__name__}: {exc}"
             self.data["steps"].append(entry)
@@ -155,7 +155,7 @@ class Snap:
 def to_input(g: Graph, per_id) -> list:
     """A per-edge array in id coordinates, re-indexed by input position."""
     out = [0] * g.num_edges
-    pos = g.input_index()
+    pos = g.input_positions()
     for e, x in enumerate(per_id):
         out[pos[e]] = x
     return out
@@ -163,12 +163,12 @@ def to_input(g: Graph, per_id) -> list:
 
 def dict_to_input(g: Graph, d: dict) -> list:
     out = [0] * g.num_edges
-    pos = g.input_index()
+    pos = g.input_positions()
     for e, x in d.items():
         out[pos[e]] = x
     return out
 
 
 def ids(inv: list[int], positions) -> list[int]:
-    """Input positions to B' ids (through the caller's inverse of input_index)."""
+    """Input positions to B' ids (through the caller's inverse of input_positions)."""
     return sorted(inv[p] for p in positions)

@@ -1,9 +1,9 @@
 """House-monotone integer apportionment.
 
-* ``round_robin(I, k)``: EqualBalanced and Lossy EqualBalanced. ``floor(I / k)``
+* ``round_robin(I, k)``: EQUAL and LOSSY EQUAL. ``floor(I / k)``
   each, one more unit to the first ``I mod k`` members (members are listed in
   ascending EdgeId).
-* ``highest_averages(I, w)``: Weighted and Lossy Weighted, the Jefferson / D'Hondt
+* ``highest_averages(I, w)``: WEIGHTED and LOSSY WEIGHTED, the Jefferson / D'Hondt
   rule with EdgeId ties. Closed-form evaluator: every member starts at its lower
   quota ``floor(I * w_m / W)`` (exactly the quotients ``w_m / j >= W / I``), then the
   remaining ``I - sum`` units (fewer than ``k``) go one at a time by a heap of the

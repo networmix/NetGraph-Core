@@ -1138,10 +1138,10 @@ PendingPolicyUpdate place_optimized_flow(const PolicyEngine& pe, const PolicyEpo
     if (dense) trace->set("V", Trace::ints(V));
     trace->set("cap", cap.has_value() ? Trace::integer(*cap) : Trace::null());
     Trace fc = Trace::map();
-    fc.set("placed", Trace::integer(sol.flow_value));
+    fc.set("flow_value", Trace::integer(sol.flow_value));
     if (dense) {
       const auto& r = sol.payload;
-      fc.set("cost_distribution", Trace::pairs(r.marginal_cost_curve));
+      fc.set("marginal_cost_curve", Trace::pairs(r.marginal_cost_curve));
       fc.set("edge_flows", Trace::ints(r.edge_flows));
       fc.set("min_cut", r.min_cut.has_value() ? Trace::ints(*r.min_cut) : Trace::null());
 #ifdef NETGRAPH_CORE_TEST_SUPPORT

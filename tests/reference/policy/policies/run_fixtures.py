@@ -12,7 +12,7 @@ import time
 from pathlib import Path
 
 import _network  # noqa: F401
-from fixtures import FIXTURE_MAP, FIXTURES
+from fixtures import FIXTURES
 from recorder import PSnap
 
 HERE = Path(__file__).resolve().parent
@@ -22,8 +22,6 @@ def run_one(fx) -> dict:
     s = PSnap(fx.name, fx.family, fx.description, fx.rules)
     fx.run(s)
     data = s.finish()
-    old = [k for k, v in FIXTURE_MAP.items() if v == fx.name]
-    data["regenerates"] = old
     return data
 
 
@@ -35,9 +33,6 @@ def main(argv: list[str]) -> int:
         for name in sorted(unknown):
             print(f"unknown fixture {name!r}", file=sys.stderr)
         return 1
-    missing = sorted(v for v in FIXTURE_MAP.values() if v not in names)
-    assert not missing, missing
-
     out = HERE / "snapshots"
     out.mkdir(exist_ok=True)
     ran = failed = steps = checks = 0

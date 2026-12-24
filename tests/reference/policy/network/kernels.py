@@ -1,8 +1,8 @@
 """Placement kernels in units.
 
 The kernel names and the admission rule, a flow's plan as a record (its route, its members and,
-for Weighted, its weights), the split graph of a route (``prune``: the edges on the walks from a
-source to the destination set) and a route's cost. The pooled CostOnly program and the
+for WEIGHTED, its weights), the split graph of a route (``prune``: the edges on the walks from a
+source to the destination set) and a route's cost. The pooled ShortestPaths program and the
 controllers in ``policy.py`` implement forwarding and flow optimization.
 """
 
@@ -14,12 +14,12 @@ import search
 from graph import Graph
 from units import ContractError
 
-MAX_FLOW = "MaxFlow"
-WEIGHTED = "Weighted"
-EQUAL_BALANCED = "EqualBalanced"
-KERNELS = (MAX_FLOW, WEIGHTED, EQUAL_BALANCED)
-LOSSLESS = "Lossless"
-LOSSY = "Lossy"
+OPTIMIZED = "OPTIMIZED"
+WEIGHTED = "WEIGHTED"
+EQUAL = "EQUAL"
+KERNELS = (OPTIMIZED, WEIGHTED, EQUAL)
+LOSSLESS = "LOSSLESS"
+LOSSY = "LOSSY"
 
 
 def check_kernel(kernel: str, admission: str) -> None:
@@ -27,8 +27,8 @@ def check_kernel(kernel: str, admission: str) -> None:
         raise ContractError(f"unknown placement {kernel!r}")
     if admission not in (LOSSLESS, LOSSY):
         raise ContractError(f"unknown admission {admission!r}")
-    if admission == LOSSY and kernel == MAX_FLOW:
-        raise ContractError("Lossy is rejected with MaxFlow")
+    if admission == LOSSY and kernel == OPTIMIZED:
+        raise ContractError("LOSSY is rejected with OPTIMIZED")
 
 
 @dataclass
@@ -76,7 +76,7 @@ def prune(g: Graph, edges, src: int, dsts) -> tuple[int, ...]:
     return tuple(sorted(e for e in edges if g.src[e] in fwd and g.dst[e] in back))
 
 
-def route_cost(g: Graph, edges, src: int, dsts) -> int | None:
+def min_route_cost(g: Graph, edges, src: int, dsts) -> int | None:
     """Minimum walk cost of a route from ``src`` to the destination set."""
     d = search.distances(g, edges, [src])
     reach = [d[t] for t in dsts if d[t] is not None]

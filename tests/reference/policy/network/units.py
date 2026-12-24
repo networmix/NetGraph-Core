@@ -84,13 +84,13 @@ def check_units(name: str, x, *, upper: int = LIMIT) -> int:
     return x
 
 
-def check_request(volume) -> int | None:
+def check_request(offer) -> int | None:
     """A request in units: an int in [0, 2^62) or +inf (returned as None)."""
-    if isinstance(volume, float):
-        if volume == math.inf:
+    if isinstance(offer, float):
+        if offer == math.inf:
             return None
         raise ContractError("requests are integer units or +inf")
-    return check_units("request", volume)
+    return check_units("request", offer)
 
 
 def bits(x: int) -> int:

@@ -8,14 +8,10 @@ from units import ContractError
 
 
 class PSnap(Snap):
-    def place(self, label: str, policy, volume, fg=None, outputs=None):
-        entry: dict = {"op": "place", "policy": label, "request": jsonable(volume)}
+    def place(self, label: str, policy, offer, fg=None, outputs=None):
+        entry: dict = {"op": "place", "policy": label, "request": jsonable(offer)}
         try:
-            r = (
-                policy.place(volume)
-                if outputs is None
-                else policy.place(volume, outputs)
-            )
+            r = policy.place(offer) if outputs is None else policy.place(offer, outputs)
         except ContractError as exc:
             entry["error"] = f"{type(exc).__name__}: {exc}"
             self.data["steps"].append(entry)

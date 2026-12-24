@@ -15,7 +15,7 @@ def test_fixture_selection(tmp_path):
         )
     runner = tmp_path / "policies" / "run_fixtures.py"
     snapshots = runner.parent / "snapshots"
-    known = "four_calls_MaxFlow"
+    known = "four_calls_optimized"
 
     def run(*names):
         return subprocess.run(
