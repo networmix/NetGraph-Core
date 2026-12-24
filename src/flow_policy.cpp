@@ -248,34 +248,36 @@ WeightSource shortest_path_weight_source(const PolicyEngine& pe) noexcept {
 
 // ---------------------------------------------------------------- outputs
 
-// The optional outputs of a call whose policy records become `after`, computed before the commit
-// (so nothing allocates once the ledger changed): edge_flows = the policy's own allocation after
-// the call, residual = the ledger's after it (the totals' service baseline - carried + own before -
-// own after), saturated_boundary_edges on that residual, edge_reservations = the policy's own holds
-// after the call.
-// `totals`: the totals the call read (nullptr: the ledger's, read only for these two outputs).
+// Compute each policy's outputs before publishing. A simultaneous list has
+// one final residual shared by all participants, each with its own boundary.
 void prepare_outputs(const PolicyEngine& pe, const LedgerTotals* totals, const OutputOptions& outputs,
-                     const LedgerEntry& after, PlacementResult& out) {
+                     const LedgerEntry& after, PlacementResult& out, const std::vector<Amount>* shared = nullptr) {
   const auto m = static_cast<std::size_t>(pe.graph->num_edges());
-  if (outputs.edge_reservations) {
-    std::vector<Amount> held(m, 0);
-    for (const auto& [e, x] : after.aggregate_holds()) held[static_cast<std::size_t>(e)] = x;
-    out.edge_reservations = std::move(held);
-  }
-  if (!outputs.edge_flows && !outputs.residual && !outputs.saturated_boundary_edges) return;
-  std::vector<Amount> own(m, 0);
-  for (const auto& [e, x] : after.aggregate_carried()) own[static_cast<std::size_t>(e)] = x;
-  if (outputs.residual || outputs.saturated_boundary_edges) {
+  auto dense = [m](const auto& pairs) {
+    std::vector<Amount> values(m);
+    for (const auto& [e, x] : pairs) values[static_cast<std::size_t>(e)] = x;
+    return values;
+  };
+  if (outputs.edge_reservations) out.edge_reservations = dense(after.aggregate_holds());
+  if (outputs.edge_flows) out.edge_flows = dense(after.aggregate_carried());
+  if (!outputs.residual && !outputs.saturated_boundary_edges) return;
+  std::vector<Amount> local;
+  if (!shared) {
     const LedgerTotals t = totals != nullptr ? *totals : totals_of(pe.ledger);
-    std::vector<Amount> res(m);
-    for (std::size_t e = 0; e < m; ++e) res[e] = t.service_baseline[e] - t.carried[e] - own[e];
+    local.resize(m);
+    for (std::size_t e = 0; e < m; ++e) local[e] = t.service_baseline[e] - t.carried[e];
     if (const auto* old = LedgerAccess::entry(pe.ledger, pe.policy_id)) {
-      for (const auto& [e, x] : old->aggregate_carried()) res[static_cast<std::size_t>(e)] += x;
+      for (const auto& [e, x] : old->aggregate_carried()) local[static_cast<std::size_t>(e)] += x;
     }
-    if (outputs.saturated_boundary_edges) out.saturated_boundary_edges = saturated_boundary_edges_of(*pe.graph, res, pe.sources, pe.eligibility);
-    if (outputs.residual) out.residual = std::move(res);
+    for (const auto& [e, x] : after.aggregate_carried()) local[static_cast<std::size_t>(e)] -= x;
   }
-  if (outputs.edge_flows) out.edge_flows = std::move(own);
+  if (outputs.saturated_boundary_edges) {
+    out.saturated_boundary_edges = saturated_boundary_edges_of(*pe.graph, shared ? *shared : local, pe.sources, pe.eligibility);
+  }
+  if (outputs.residual) {
+    if (shared) out.residual = *shared;
+    else out.residual = std::move(local);
+  }
 }
 
 bool any_output(const OutputOptions& outputs) noexcept {
@@ -2434,29 +2436,17 @@ std::vector<PlacementResult> run_simultaneous(FlowLedger& ledger, std::span<List
   // The outputs after the whole list: one residual for every entry, each entry's boundary from its
   // own sources and mask on it.
   if (any_output(outputs)) {
-    std::vector<Amount> after(carried);
-    for (const auto& s : pending) {
-      for (const auto& [e, x] : s.entry.aggregate_carried()) after[static_cast<std::size_t>(e)] += x;
+    std::vector<Amount> residual;
+    if (outputs.residual || outputs.saturated_boundary_edges) {
+      const auto baseline = LedgerAccess::baseline(ledger);
+      residual.resize(carried.size());
+      for (std::size_t e = 0; e < residual.size(); ++e) residual[e] = baseline[e] - carried[e];
+      for (const auto& s : pending) {
+        for (const auto& [e, x] : s.entry.aggregate_carried()) residual[static_cast<std::size_t>(e)] -= x;
+      }
     }
-    const auto baseline = LedgerAccess::baseline(ledger);
-    std::vector<Amount> residual(after.size());
-    for (std::size_t e = 0; e < residual.size(); ++e) residual[e] = baseline[e] - after[e];
     for (std::size_t i = 0; i < n; ++i) {
-      const PolicyEngine& pe = *list[i].engine;
-      PlacementResult& out = pending[i].result;
-      const auto m = residual.size();
-      if (outputs.edge_reservations) {
-        std::vector<Amount> held(m, 0);
-        for (const auto& [e, x] : pending[i].entry.aggregate_holds()) held[static_cast<std::size_t>(e)] = x;
-        out.edge_reservations = std::move(held);
-      }
-      if (outputs.edge_flows) {
-        std::vector<Amount> own(m, 0);
-        for (const auto& [e, x] : pending[i].entry.aggregate_carried()) own[static_cast<std::size_t>(e)] = x;
-        out.edge_flows = std::move(own);
-      }
-      if (outputs.saturated_boundary_edges) out.saturated_boundary_edges = saturated_boundary_edges_of(*pe.graph, residual, pe.sources, pe.eligibility);
-      if (outputs.residual) out.residual = residual;
+      prepare_outputs(*list[i].engine, nullptr, outputs, pending[i].entry, pending[i].result, &residual);
     }
   }
   std::vector<PlacementResult> results(n);
