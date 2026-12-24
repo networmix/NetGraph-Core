@@ -29,8 +29,6 @@
 #include <variant>
 
 #include "netgraph/core/detail/route_builders.hpp"
-#include "netgraph/core/detail/ledger_access.hpp"
-#include "netgraph/core/detail/policy_engine.hpp"
 #include "netgraph/core/detail/private_hooks.hpp"
 #include "trace.hpp"
 #endif
@@ -76,10 +74,7 @@ std::optional<Amount> request_units(const py::object& offer) {
 std::optional<std::optional<Amount>> design_units(const py::object& design) {
   if (design.is_none()) return std::nullopt;
   if (is_bool(design) || !PyIndex_Check(design.ptr())) return units_or_inf(design, "design_demand");
-  const py::object idx = python_int(design, "design_demand");
-  int overflow = 0;
-  const long long v = PyLong_AsLongLongAndOverflow(idx.ptr(), &overflow);
-  return std::optional<Amount>(overflow != 0 ? Amount {-1} : static_cast<Amount>(v));
+  return units_at_use(python_int(design, "design_demand"));
 }
 
 #if NETGRAPH_CORE_PRIVATE_HOOKS

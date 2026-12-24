@@ -18,15 +18,15 @@
 namespace netgraph::core::bindings {
 namespace {
 
-template <class T>
-std::vector<T> integers(const py::object& object, const char* name) {
-  const auto wide = wide_integers(object, name);
-  for (std::size_t i = 0; i < wide.size(); ++i) {
-    if (!wide.in(i, std::numeric_limits<T>::min(), std::numeric_limits<T>::max())) {
-      throw py::value_error(std::string(name) + "[" + std::to_string(i) + "] is out of range");
-    }
+template <class Rows>
+py::object ranked_mapping(const Rows& items) {
+  auto out = py::reinterpret_steal<py::dict>(checked(PyDict_New()).release());
+  for (const auto& [id, row] : items) {
+    const auto key = int_object(id);
+    const auto value = object_of(row);
+    if (PyDict_SetItem(out.ptr(), key.ptr(), value.ptr()) < 0) throw py::error_already_set();
   }
-  return wide.narrow<T>();
+  return py::module_::import("types").attr("MappingProxyType")(out);
 }
 
 template <class F>
@@ -65,8 +65,8 @@ void register_priority_placement(py::module_& m) {
             integer_value(offer, 0, kDomainLimit - 1, "offer"), routing_of(routing), eligibility,
             map_items(lsp_sets, "lsp_sets", [](const py::object& source, const py::object& sets) {
               return std::pair(static_cast<NodeId>(integer_value(source, 0, std::numeric_limits<NodeId>::max(), "ingress source")),
-                               integers<LspSetId>(sets, "LSP set ranks"));
-            }), integers<EdgeId>(synthetic_ingress, "synthetic_ingress")};
+                               integer_sequence<LspSetId>(sets, "LSP set ranks"));
+            }), integer_sequence<EdgeId>(synthetic_ingress, "synthetic_ingress")};
       }), py::arg("sources"), py::arg("destinations"), py::arg("offer"), py::arg("routing"), py::kw_only(),
           py::arg("eligibility") = nullptr, py::arg("lsp_sets") = py::none(), py::arg("synthetic_ingress") = py::tuple());
 
@@ -78,22 +78,10 @@ void register_priority_placement(py::module_& m) {
 
   py::class_<PriorityPlacement>(m, "PriorityPlacement", "A completed controlled priority and its post-state.")
       .def_property_readonly("rows", [](const PriorityPlacement& placement) {
-        auto out = py::reinterpret_steal<py::dict>(checked(PyDict_New()).release());
-        for (const auto& [id, row] : placement.rows()) {
-          const auto key = int_object(id);
-          const auto value = object_of(row);
-          if (PyDict_SetItem(out.ptr(), key.ptr(), value.ptr()) < 0) throw py::error_already_set();
-        }
-        return py::module_::import("types").attr("MappingProxyType")(out);
+        return ranked_mapping(placement.rows());
       }, "Read-only claim-ranked rows.")
       .def_property_readonly("lsp_plans", [](const PriorityPlacement& placement) {
-        auto out = py::reinterpret_steal<py::dict>(checked(PyDict_New()).release());
-        for (const auto& [id, plan] : placement.lsp_plans()) {
-          const auto key = int_object(id);
-          const auto value = object_of(plan);
-          if (PyDict_SetItem(out.ptr(), key.ptr(), value.ptr()) < 0) throw py::error_already_set();
-        }
-        return py::module_::import("types").attr("MappingProxyType")(out);
+        return ranked_mapping(placement.lsp_plans());
       }, "Read-only tunnel plans by LSP set rank. Empty without program capture.")
       .def_property_readonly("service", [](const py::object& self) {
         return readonly_view(self.cast<const PriorityPlacement&>().service(), self);
@@ -113,8 +101,8 @@ void register_priority_placement(py::module_& m) {
       if (!py::isinstance<LspSet>(item)) throw py::type_error("lsp_sets must map ranks to LspSet values");
       return std::pair(rank(key, "LSP set rank"), item.cast<LspSet>());
     });
-    const auto c = service.is_none() ? std::vector<Amount> {} : integers<Amount>(service, "service");
-    const auto r = reservable.is_none() ? std::vector<Amount> {} : integers<Amount>(reservable, "reservable");
+    const auto c = service.is_none() ? std::vector<Amount> {} : integer_sequence<Amount>(service, "service");
+    const auto r = reservable.is_none() ? std::vector<Amount> {} : integer_sequence<Amount>(reservable, "reservable");
     const auto C = service.is_none() ? std::nullopt : std::optional<std::span<const Amount>>(c);
     const auto R = reservable.is_none() ? std::nullopt : std::optional<std::span<const Amount>>(r);
     const auto selected = outputs_of(outputs);

@@ -276,4 +276,15 @@ inline std::vector<NodeId> node_ids(const py::object& obj, std::int32_t num_node
   return checked_ids(wide_integers(obj, name), num_nodes, name);
 }
 
+template <class T>
+std::vector<T> integer_sequence(const py::handle& obj, const char* name) {
+  const auto values = wide_integers(obj, name);
+  for (std::size_t i = 0; i < values.size(); ++i) {
+    if (!values.in(i, std::numeric_limits<T>::min(), std::numeric_limits<T>::max())) {
+      throw py::value_error(std::string(name) + "[" + std::to_string(i) + "] is out of integer range");
+    }
+  }
+  return values.narrow<T>();
+}
+
 } // namespace netgraph::core::bindings

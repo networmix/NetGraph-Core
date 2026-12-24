@@ -16,17 +16,6 @@ using Pair = py::typing::Tuple<py::int_, py::int_>;
 template <class T>
 using Tuple = py::typing::Tuple<T, py::ellipsis>;
 
-template <class T>
-std::vector<T> integer_sequence(const py::handle& obj, const char* name) {
-  const auto values = wide_integers(obj, name);
-  for (std::size_t i = 0; i < values.size(); ++i) {
-    if (!values.in(i, std::numeric_limits<T>::min(), std::numeric_limits<T>::max())) {
-      throw py::value_error(std::string(name) + "[" + std::to_string(i) + "] is out of integer range");
-    }
-  }
-  return values.narrow<T>();
-}
-
 py::sequence sequence(const py::object& obj, const char* error) {
   if (is_invalid_sequence(obj)) throw py::type_error(error);
   return py::reinterpret_borrow<py::sequence>(obj);
