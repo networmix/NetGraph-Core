@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Controller paths** now follow the next node ID, then input position, in both demand evaluation and priority placement. This also changes how `CentralizedTE` pairs links for a fixed tunnel count, including in LSP meshes. Compared with 0.15.0, tunnel IDs, source records and delivery can change even without failures.
+
+  For example, send 10 units through two tunnels. In input order, links `a1`, `a2` run from `s` to `m` and `b1`, `b2` from `m` to `t`. Each carries 5 units at capacity. Link `a1` costs 2 and the others cost 1. The tunnels now pair `a1` with `b1` and `a2` with `b2`. When failed links drop traffic without repair or switchover, losing `a1` and `b1` delivers 5 units (previously 0), while losing `a1` and `b2` delivers 0 (previously 5).
 - **ForwardingConvergenceError** derives from RuntimeError in Python and std::runtime_error in C++.
 - **Replay in C++** takes a span of rows or a captured priority. Omit capacities to use installed values. An explicit empty span is valid only on an edgeless graph.
 - **Python search** no longer accepts SpfOptions.min_residual. A supplied residual excludes zero entries. Set entries below your threshold to zero before calling spf. Graph.max_edge_cost and Graph.edge_cost_gcd are C++ only.
@@ -18,7 +21,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - **Pinned priority claims** validate synthetic ingress even when the caller omits the forwarding program from the outputs.
-- **Controller paths** now follow next node ID, then input position, in both demand evaluation and priority placement. This can change tunnel IDs, source records and failure replay even when link flows agree.
 
 ## [0.15.0] - 2026-12-23
 

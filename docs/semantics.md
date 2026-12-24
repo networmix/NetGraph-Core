@@ -1412,9 +1412,11 @@ its 4, and the wide branch carries 10 of its 12 and drops 2.
      undoes an earlier unit. Without `prefer_headroom`, `Phi` is 0.
 
   `J` and `Phi` are exact Python integers and can exceed 64 bits.
-- **The program.** `x` is cut, live head by live head in ascending node id, into unit walks along
-  positive flow by next node ID, then input position, to a destination; each head's `k` walks are sorted by EdgeId
-  sequence (duplicates are separate tunnels). The tunnels are in round order: local index `j`,
+- **The program.** Process live heads in ascending node ID. To extract each unit walk from `x`,
+  follow positive remaining flow to the lowest next node ID at each hop, breaking ties by
+  input position. This determines which links belong to the same tunnel, including in a shared
+  LSP set. Only then sort each head's `k` walks by EdgeId sequence for numbering (duplicates
+  are separate tunnels). The tunnels are in round order: local index `j`,
   then roster position `i`, with the entry identifier `j * H + i` (`H` counts dead heads too, so
   a dead head leaves holes). Every tunnel is `UP` with weight 1, `planned_bandwidth = u` and
   `requested_bandwidth = reserved_bandwidth = 0`; a plan books no hold.
@@ -1491,6 +1493,30 @@ Head 0's two tunnels share its link of 3, so the common size is at most 3/2 (hea
 allow 4): `s* = 3/2` and `U = 1`. The design 6 gives each head 3, so `u = min(1, ceil(3/2)) = 1`.
 The tunnels are numbered in rounds: identifiers 0 and 1 are the two heads' first tunnels, 2 and 3
 their second ones. `F = 6`: a total of 6 gives head 0 the 3 its link carries; 7 would give it 4.
+
+With two parallel links at each hop, the pairing determines which failures hit the same tunnel.
+Here the input lists `a1` before the cheaper `a2` and `b1` before `b2`. The two tunnels pair
+`a1` with `b1` and `a2` with `b2`. The tunnel starting on `a2` gets the first identifier because
+`a2` has the lower EdgeId. Replay drops traffic on failed links without repair or switchover.
+
+```python
+g = graph(3, [(0, 1, 5, 2), (0, 1, 5, 1), (1, 2, 5, 1), (1, 2, 5, 1)])
+names = ["a1", "a2", "b1", "b2"]
+links = [names[i] for i in g.input_positions()]
+claim = ngc.Claim(0, 2, 10, two.routing, lsp_sets={0: [0]})
+placed = ngc.place_priority(g, {0: claim}, lsp_sets={0: ngc.LspSet(0, 2, two.routing)},
+                            outputs=ngc.OutputOptions(program=True))
+print([[links[e] for e in t.edges] for t in placed.rows[0].program.tunnels])
+for failed in [("a1", "b1"), ("a1", "b2")]:
+    down = g.eligibility(excluded_edges=[links.index(name) for name in failed])
+    print(ngc.replay_forwarding(g, placed, down=down)[0].delivered)
+```
+
+```text
+[['a2', 'b2'], ['a1', 'b1']]
+5
+0
+```
 
 A T2 call at a finer resolution: two branches from node 0 to node 3 of 2 and 10 (at q = 2^-12: 8192
 and 40960 units), 16 tunnels, `prefer_headroom=True`, then the same program replayed with the second link of the

@@ -45,6 +45,11 @@ Nothing is scheduled yet.
 
 Not scheduled. One entry per item: what it is, and why it is not scheduled or what would make it worth doing.
 
+- **Batch allocation across LSP exits** — `place_priority` can choose between two LSP exits
+  one traffic unit at a time. In a four-node example with a million units per exit, placement
+  took about 2 seconds alone and 4 seconds alongside a shortest-path claim. Time grew linearly
+  with the offer, making offers of 2⁵⁸ units impractical. Before batching turns, establish when
+  the exit choice can be predicted without changing grant order, tie breaks or replay.
 - **Unexplained macOS CI cancellation** — If unit or ThreadSanitizer jobs stop without useful
   logs, retain runner diagnostics to distinguish cancellation from test failure.
 - **Daemon finalization crash** — A product fix needs a reproducible shutdown failure.
