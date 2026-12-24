@@ -31,9 +31,9 @@ class FrozenCacheHitTally;
 } // namespace detail
 
 // Lossy forwarding stopped at a period-2 cycle or exhausted its round limit.
-class ForwardingConvergenceError : public std::invalid_argument {
+class ForwardingConvergenceError : public std::runtime_error {
 public:
-  using std::invalid_argument::invalid_argument;
+  using std::runtime_error::runtime_error;
   ~ForwardingConvergenceError() override;
 };
 

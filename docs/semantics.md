@@ -290,7 +290,7 @@ own tie rule.
 - **Accessors.** `edge_capacity_units()`, `edge_costs()` (`int64[E]`), `edge_sources()`,
   `edge_destinations()`, `input_positions()`, `outgoing_offsets()`, `incoming_offsets()` and
   `incoming_edges()` (`int32`) are read-only NumPy views that keep the graph alive;
-  `max_edge_cost()` and `edge_cost_gcd()` are 0 for a graph without edges; `num_nodes()`,
+  `num_nodes()`,
   `num_edges()` and `resolution()` read the sizes; `uid()` is a process-unique number, never
   reused.
 - **Ids belong to one graph.** Building a graph from different arrays, or with another release of
@@ -466,14 +466,14 @@ Ordinary searches minimize cost first. [T1 with marked edges](#last-resort-te-ed
   capacity 0 is searched like any other.
 - **Residual gating** (only when a `residual` array is supplied): `residual` is an `int64` array
   in EdgeId order with every entry in `[0, edge_capacity_units[e]]`. It excludes edges whose
-  residual is below the threshold (`min_residual` units for `spf`, 1 unit for `ksp`) and supplies
+  residual is zero and supplies
   the availability of the tie scores. It is read during the call only and must not change during
   it.
 
 ### Shortest paths
 
 `spf(graph, roots, SpfOptions(direction, *, targets=None, tie_break=FEWER_HOPS, multipath=True,
-parallel_edges=True, residual=None, min_residual=1, eligibility=None))` returns an `SpfResult` with
+parallel_edges=True, residual=None, eligibility=None))` returns an `SpfResult` with
 `costs`, `dag` and `target_cost`.
 
 - **Roots and targets** are one node id or a sequence. Every root starts at distance 0.
@@ -481,7 +481,7 @@ parallel_edges=True, residual=None, min_residual=1, eligibility=None))` returns 
   (non-empty, ids in range), the targets (the same), a node in both sets, `multipath=False`
   without targets (`multipath = false requires targets (the single path joins a root to a
   target)`), the ineffective tie rule above, the residual (length, then every entry),
-  `min_residual` (an integer of at least 1), a foreign Eligibility. Excluded roots and targets are
+  a foreign Eligibility. Excluded roots and targets are
   skipped; when every root is excluded the result is empty, not an error.
 - **Direction.** `FORWARD` searches from the roots along the edges. `REVERSE` searches toward the
   roots against the edges, but the DAG it returns keeps the edges' own orientation: its walks
@@ -2113,7 +2113,7 @@ print(ra.call_delivered, [t.delivered for t in ra.by_tunnel], rb.call_delivered)
   | it carries what the round two before carried (the rounds alternate between two states) | `ForwardingConvergenceError("lossy forwarding iteration entered a period-2 cycle")` |
   | the group has used 64 rounds per waiting edge in it | `ForwardingConvergenceError("lossy forwarding iteration did not reach a fixed point within the round limit")` |
 
-  `ForwardingConvergenceError` is a subclass of `ValueError`.
+  `ForwardingConvergenceError` is a subclass of `RuntimeError`.
   A solved answer is checked independently against the rule before anything is published; a
   failed check, an implementation fault, raises `RuntimeError("lossy forwarding fixed-point
   verification failed")`. Each error publishes nothing and does not claim that no answer exists.
@@ -2955,7 +2955,7 @@ A missing required argument or unknown keyword raises `TypeError`. An invalid
 combination, foreign object or call in the wrong state raises `ValueError`.
 Other exceptions have more specific meanings.
 
-- `ForwardingConvergenceError` is a `ValueError` for a [two-state cycle](#losses-on-shared-edges)
+- `ForwardingConvergenceError` is a `RuntimeError` for a [two-state cycle](#losses-on-shared-edges)
   or an exhausted round limit.
 - `ShortestPathCacheMiss` is a separate exception for a missing frozen entry.
 - `MemoryError` indicates a checked allocation failure.
@@ -3288,7 +3288,7 @@ Public names live in `netgraph::core`.
 | `netgraph/core/flow_ledger.hpp` | `FlowLedger` |
 | `netgraph/core/flow_policy.hpp` | `FlowPolicy`, its configuration (`FlowPolicyConfig`, `Routing`, `ShortestPaths`, `DistributedTE`, `CentralizedTE`, `Pinned`, `TunnelCount`, `OutputOptions`) and result types (`PlacementResult`, `SourceFlow`, `TunnelFlow`, `TunnelPlan`), `Termination`, `ForwardingConvergenceError`; `apply_actions`, `BatchMode`, `Place`, `Replace`, `Forward`, `Action` |
 | `netgraph/core/priority_placement.hpp` | `ClaimId`, `LspSetId`, `Claim`, `LspSet`, `PriorityPlacement`, `place_priority` |
-| `netgraph/core/forwarding_replay.hpp` | `ForwardingReplay`, `ForwardingDelivery`, `replay_forwarding` |
+| `netgraph/core/forwarding_replay.hpp` | `ForwardingReplay`, `ForwardingDelivery`, `replay_forwarding`, `ContendedThroughTailError` |
 | `netgraph/core/shortest_path_cache.hpp` | `ShortestPathCache`, `ShortestPathCacheMiss` |
 | `netgraph/core/evaluators.hpp` | `evaluate_demand`, `evaluate_pairs`, `evaluate_edge_failures`, `EvaluationOptions`, `SensitivityEntry`, `SensitivityResult` |
 
@@ -3301,13 +3301,14 @@ These constructors take optional settings as trailing arguments.
 | --- | --- |
 | Python `RouteTieBreak.FEWER_HOPS` and `UNREACHABLE` | `RouteTieBreak::FewerHops` and `kUnreachable`. Enumerators use PascalCase, constants a `k` prefix. |
 | Unreachable cost | `kUnreachable` for `FlowRecord::min_route_cost` and a targeted search's unreachable `target_cost`. With no targets, `target_cost` is empty. |
+| Replay capacities | `std::nullopt` uses installed capacities. A supplied span must have one amount per edge. |
 | Infinite policy offer | An empty `std::optional<Amount>`. `requested` and `call_undelivered` are also empty for infinity. |
 | Design demand or evaluator offer | `std::optional<std::optional<Amount>>`. An empty outer value omits the argument. An empty inner value denotes infinity, subject to the same validation as Python. |
 | Optional result fields | Empty `std::optional` for absent amounts, plans, curves, source rows and optional edge arrays. A missing program, support or `Pinned` black-hole mask is a null `std::shared_ptr`. |
 | T2 plan | The fractional bandwidth is a reduced numerator/denominator pair. Tunnel cost and headroom penalty use `Counter128`. |
 | Weight vectors in routing models | `std::shared_ptr<const std::vector<Amount>>` |
 | `CostStretch` | Construct from numerator and denominator. Read the reduced fraction with `numerator()` and `denominator()`. |
-| Validation failure | `std::invalid_argument` for invalid inputs. `ForwardingConvergenceError` is a subclass. |
+| Validation failure | `std::invalid_argument` for invalid inputs. `ForwardingConvergenceError` derives from `std::runtime_error`. |
 
 Cumulative epoch counters use `Counter128` for requested, offered, admitted
 and unadmitted amounts and for drops. The delivered total fits in `Amount`.

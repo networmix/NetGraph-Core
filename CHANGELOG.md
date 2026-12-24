@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **ForwardingConvergenceError** derives from RuntimeError in Python and std::runtime_error in C++.
+- **Replay in C++** takes a span of rows or a captured priority. Omit capacities to use installed values. An explicit empty span is valid only on an edgeless graph.
+- **Python search** no longer accepts SpfOptions.min_residual. A supplied residual excludes zero entries. Set entries below your threshold to zero before calling spf. Graph.max_edge_cost and Graph.edge_cost_gcd are C++ only.
 - **Replay contention** on a through-tail route raises ContendedThroughTailError with the edge and claim ranks.
 - **Shared tunnel plans** report the full design even above 64 bits. In C++, TunnelPlan uses Counter128 for design_demand and the amounts in design_by_head.
 

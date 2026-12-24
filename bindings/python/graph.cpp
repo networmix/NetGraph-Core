@@ -155,8 +155,6 @@ void register_graph(py::module_& m) {
       .def("resolution", &Graph::resolution, "the resolution q (units of capacity)")
       .def("num_nodes", &Graph::num_nodes, "N: node ids are 0 .. N - 1")
       .def("num_edges", &Graph::num_edges, "E: EdgeIds are 0 .. E - 1")
-      .def("max_edge_cost", &Graph::max_edge_cost, "largest edge cost (0 without edges)")
-      .def("edge_cost_gcd", &Graph::edge_cost_gcd, "gcd of the edge costs (0 without edges)")
       .def(
           "edge_capacity_units", [](const py::object& self) {
             const auto& g = self.cast<const Graph&>();

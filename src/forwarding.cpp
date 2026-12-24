@@ -2877,12 +2877,16 @@ ReplayOptions prepare_replay_options(const Graph& graph, const Eligibility* down
   return {std::move(repair), std::move(switches), capacities};
 }
 
-std::vector<ForwardingDelivery> PriorityReplay::deliver(const Graph& graph, const PriorityPlacement& placement,
+} // namespace netgraph::core::detail
+
+namespace netgraph::core {
+
+std::vector<ForwardingDelivery> replay_forwarding(const Graph& graph, const PriorityPlacement& placement,
     const Eligibility* down, std::span<const NodeId> local_repair, std::span<const NodeId> switchover,
     std::optional<std::span<const Amount>> capacity_override) {
   if (!placement.graph_ || graph.uid() != placement.graph_->uid()) throw std::invalid_argument("priority belongs to another graph");
   if (!placement.capture_) throw std::invalid_argument("priority was not captured");
-  const auto [repair, switches, capacities] = prepare_replay_options(graph, down, local_repair, switchover, capacity_override);
+  const auto [repair, switches, capacities] = detail::prepare_replay_options(graph, down, local_repair, switchover, capacity_override);
   const auto& capture = *placement.capture_;
   auto rendered = detail::distribute_sets(capture, down, switches);
   std::vector<detail::ReplayView> prepared;
@@ -2901,23 +2905,10 @@ std::vector<ForwardingDelivery> PriorityReplay::deliver(const Graph& graph, cons
   return detail::deliver_views(prepared, capacities, crossing, placement.rows());
 }
 
-} // namespace netgraph::core::detail
-
-namespace netgraph::core {
-namespace {
-
-std::optional<std::span<const Amount>> native_capacity_override(std::span<const Amount> capacities) {
-  if (capacities.empty()) return std::nullopt;
-  return capacities;
-}
-
-} // namespace
-
 std::vector<ForwardingDelivery> replay_forwarding(const Graph& graph, std::span<const ForwardingReplay> replays,
     const Eligibility* down, std::span<const NodeId> local_repair, std::span<const NodeId> switchover,
-    std::span<const Amount> capacities) {
-  const auto options = detail::prepare_replay_options(graph, down, local_repair, switchover,
-                                                       native_capacity_override(capacities));
+    std::optional<std::span<const Amount>> capacities) {
+  const auto options = detail::prepare_replay_options(graph, down, local_repair, switchover, capacities);
   if (replays.empty()) return {};
   std::vector<detail::ReplayView> prepared;
   prepared.reserve(replays.size());
@@ -2925,13 +2916,6 @@ std::vector<ForwardingDelivery> replay_forwarding(const Graph& graph, std::span<
     prepared.push_back(detail::make_replay_view(graph, replay, down, options.repair, options.switches));
   }
   return detail::deliver_views(prepared, options.capacities);
-}
-
-std::vector<ForwardingDelivery> replay_forwarding(const Graph& graph, const PriorityPlacement& placement,
-    const Eligibility* down, std::span<const NodeId> local_repair, std::span<const NodeId> switchover,
-    std::span<const Amount> capacities) {
-  return detail::PriorityReplay::deliver(graph, placement, down, local_repair, switchover,
-                                         native_capacity_override(capacities));
 }
 
 } // namespace netgraph::core

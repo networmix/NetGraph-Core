@@ -71,7 +71,7 @@ std::vector<Entry> entries(const ForwardingDelivery& r) {
 
 ForwardingDelivery one(const Graph& g, const ForwardingReplay& row, const Eligibility* down = nullptr,
                        std::span<const NodeId> repair = {}, std::span<const NodeId> sw = {},
-                       std::span<const Amount> capacities = {}) {
+                       std::optional<std::span<const Amount>> capacities = std::nullopt) {
   auto rows = replay_forwarding(g, std::span<const ForwardingReplay>(&row, 1), down, repair, sw, capacities);
   return std::move(rows.at(0));
 }
@@ -223,13 +223,13 @@ TEST(ForwardingReplay, SharesWithinOneBatchAndKeepsNoSurvivorSplit) {
   const ForwardingReplay row {p, {{0, 8}}};
   const auto down = g.eligibility({}, std::array {1});
   const auto all = g.eligibility(std::array {1}, {});
-  EXPECT_TRUE(replay_forwarding(g, {}).empty());
+  EXPECT_TRUE(replay_forwarding(g, std::span<const ForwardingReplay> {}).empty());
   for (const auto& r : replay_forwarding(g, std::array {row, row}, &down, std::array {0})) {
     EXPECT_EQ(sources(r), (std::vector<Source> {{0, 8, 5, 0, 3}}));
     EXPECT_EQ(r.edge_drops, (Pairs {{0, 3}}));
   }
   for (const auto& r : replay_forwarding(g, std::array {row, row}, &down)) EXPECT_EQ(r.delivered, 4);
-  EXPECT_EQ(replay_forwarding(g, {row}, &down, std::array {0}).at(0).delivered, 8);
+  EXPECT_EQ(replay_forwarding(g, std::array {row}, &down, std::array {0}).at(0).delivered, 8);
   EXPECT_EQ(one(g, row, &down, std::array {0}, {}, std::array<Amount, 2> {2, 10}).delivered, 2);
   EXPECT_EQ(one(g, {p, {{0, 5}}}, &all, std::array {0}).edge_drops, (Pairs {{0, 3}, {1, 2}}));
   EXPECT_EQ(sources(one(g, {p, {}}, &all)), (std::vector<Source> {{0, 0, 0, 0, 0}}));
@@ -254,6 +254,7 @@ TEST(ForwardingReplay, InvalidInputsAreRefusedBeforeDelivery) {
   const auto p = ForwardingProgram::from_dag(g, std::array {0}, std::array {2}, dag(g, {0, 1}));
   const auto foreign = other.eligibility();
   const ForwardingReplay row {p, {{0, 5}}};
+  EXPECT_THROW(one(g, row, nullptr, {}, {}, std::vector<Amount> {}), std::invalid_argument);
   EXPECT_THROW(one(other, row), std::invalid_argument);
   EXPECT_THROW(one(g, row, &foreign), std::invalid_argument);
   EXPECT_THROW(one(g, {}), std::invalid_argument);
@@ -271,7 +272,8 @@ TEST(ForwardingReplay, PriorityUsesInstalledCapacitiesOrNativeOverride) {
   const auto g = std::make_shared<const Graph>(graph(2, {{0, 1, 6}}));
   const std::array claims {std::pair {ClaimId {0}, Claim {{0}, {1}, 3, ShortestPaths {}}}};
   const auto priority = place_priority(g, claims, {}, {}, {}, OutputOptions {.program = true});
-  const auto rows = replay_forwarding(*g, priority, nullptr, {}, {}, {});
+  EXPECT_THROW((void)replay_forwarding(*g, priority, nullptr, {}, {}, std::span<const Amount> {}), std::invalid_argument);
+  const auto rows = replay_forwarding(*g, priority);
   ASSERT_EQ(rows.size(), 1U);
   EXPECT_EQ(rows[0].delivered, 3);
   EXPECT_EQ(rows[0].edge_flows, (Pairs {{0, 3}}));

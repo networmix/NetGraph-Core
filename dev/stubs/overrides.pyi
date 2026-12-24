@@ -783,8 +783,8 @@ class KspOptions:
     ): ...
 
 class SpfOptions:
-    # reason: targets is a node set or None; residual is integers or None; min_residual is an integer; eligibility may be None (each validated by spf)
-    # generated: def __init__(self, direction: Direction, *, targets: typing.Any = None, tie_break: RouteTieBreak = ..., multipath: bool = True, parallel_edges: bool = True, residual: typing.Any = None, min_residual: typing.Any = 1, eligibility: Eligibility = None) -> None:
+    # reason: targets is a node set or None; residual is integers or None; eligibility may be None (each validated by spf)
+    # generated: def __init__(self, direction: Direction, *, targets: typing.Any = None, tie_break: RouteTieBreak = ..., multipath: bool = True, parallel_edges: bool = True, residual: typing.Any = None, eligibility: Eligibility = None) -> None:
     def __init__(
         self,
         direction: Direction,
@@ -799,13 +799,8 @@ class SpfOptions:
         residual: collections.abc.Sequence[typing.SupportsIndex]
         | numpy.typing.NDArray[numpy.integer]
         | None = None,
-        min_residual: typing.SupportsIndex = 1,
         eligibility: Eligibility | None = None,
     ) -> None: ...
-    # reason: the min_residual given at construction (an integer)
-    # generated: def min_residual(self) -> typing.Any:
-    @property
-    def min_residual(self) -> typing.SupportsIndex: ...
     # reason: the residual given at construction (the same object)
     # generated: def residual(self) -> typing.Any:
     @property

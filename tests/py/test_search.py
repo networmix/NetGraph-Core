@@ -14,12 +14,10 @@ from helpers import (
     FEWER,
     HIGHER_AVAIL,
     HIGHER_CAP,
-    L62,
     assert_read_only,
     build,
     exact,
     ids,
-    plain,
     sweep_python_allocation,
     to_ids,
 )
@@ -104,13 +102,10 @@ def test_residual_gating_and_tie_scores():
         opts(tie_break=HIGHER_AVAIL, multipath=False, targets=3, residual=residual),
     )
     assert via(r.dag) == ids(g, {0, 1})
-    # Gated at 4 units: only 0->1 (5) and 1->3 (4) are routable on that walk; the direct edge
-    # (residual 2) is gated out, so the cost-2 walk is the two-hop one through node 1.
-    gated = ngc.spf(g, 0, opts(targets=3, residual=residual, min_residual=4))
+    residual[residual < 4] = 0
+    gated = ngc.spf(g, 0, opts(targets=3, residual=residual))
     assert gated.target_cost == 2
     assert via(gated.dag) == ids(g, {0, 1})
-    # min_residual without a residual gates nothing.
-    assert ngc.spf(g, 0, opts(min_residual=7)).costs[3] == 2
 
 
 def test_validation_order_on_unnarrowed_values():
@@ -153,24 +148,12 @@ def test_validation_order_on_unnarrowed_values():
                 targets=None if multipath else 2,
             ),
         )
-    with pytest.raises(
-        ValueError, match=exact("min_residual must be at least 1 unit (got 0)")
-    ):
-        ngc.spf(g, 0, opts(min_residual=0))
-    with pytest.raises(
-        ValueError, match=exact(f"min_residual must be at least 1 unit (got {-big})")
-    ):
-        ngc.spf(g, 0, opts(min_residual=-big))
-    with pytest.raises(
-        TypeError, match=exact("min_residual must be an integer (got float)")
-    ):
-        ngc.spf(g, 0, opts(min_residual=1.5))
     with pytest.raises(ValueError, match="^foreign Eligibility"):
         ngc.spf(g, 0, opts(eligibility=other.eligibility([], [0])))
     # Several defects: the first in the documented order (roots, targets, overlap, single
-    # path, the ineffective tie rule, residual, min_residual, Eligibility).
+    # path, the ineffective tie rule, residual, Eligibility).
     with pytest.raises(ValueError, match=exact("roots: the node set is empty")):
-        ngc.spf(g, [], opts(targets=[], residual=[1], min_residual=0))
+        ngc.spf(g, [], opts(targets=[], residual=[1]))
     with pytest.raises(ValueError, match=rf"^targets: node {big} out of node range"):
         ngc.spf(g, 0, opts(targets=[0, big], residual=[]))
     with pytest.raises(ValueError, match="both endpoint sets"):
@@ -178,29 +161,15 @@ def test_validation_order_on_unnarrowed_values():
     with pytest.raises(ValueError, match=exact(single)):
         ngc.spf(g, 0, opts(multipath=False, tie_break=HIGHER_CAP, residual=[]))
     with pytest.raises(ValueError, match=exact(ineffective)):
-        ngc.spf(g, 0, opts(tie_break=HIGHER_CAP, residual=[], min_residual=0))
+        ngc.spf(g, 0, opts(tie_break=HIGHER_CAP, residual=[]))
     with pytest.raises(ValueError, match="^residual"):
-        ngc.spf(g, 0, opts(residual=[1, 9], min_residual=0))
-    with pytest.raises(ValueError, match="^min_residual"):
-        ngc.spf(g, 0, opts(min_residual=0, eligibility=other.eligibility([], [0])))
-    # A min_residual above INT64_MAX is no error and acts as INT64_MAX does: it gates every
-    # residual edge, even one whose residual is the largest unit value 2^62 - 1, which
-    # min_residual = 2^62 - 1 itself admits.
-    top = build(2, [(0, 1, L62 - 1, 1)])
-    for m in (L62 - 1, 2**63 - 1, big):
-        r = ngc.spf(top, 0, opts(residual=[L62 - 1], min_residual=m))
-        assert list(r.costs) == [0, 1 if m == L62 - 1 else ngc.UNREACHABLE], m
-    huge = ngc.spf(g, 0, opts(residual=[2, 2], min_residual=big))
-    assert list(huge.costs)[1:] == [ngc.UNREACHABLE, ngc.UNREACHABLE]
-    assert plain(huge) == plain(
-        ngc.spf(g, 0, opts(residual=[2, 2], min_residual=2**63 - 1))
-    )
+        ngc.spf(g, 0, opts(residual=[1, 9]))
 
 
 def test_options_types_and_enumerations():
     g = build(2, [(0, 1, 1, 1)])
-    o = opts(targets=[1], min_residual=3)
-    assert o.direction == FWD and o.targets == [1] and o.min_residual == 3
+    o = opts(targets=[1])
+    assert o.direction == FWD and o.targets == [1]
     assert o.residual is None and o.eligibility is None
     with pytest.raises(
         ValueError, match=exact("direction: 7 is not a value of Direction")
@@ -225,12 +194,11 @@ def test_options_types_and_enumerations():
     # Roots as a NumPy array, with duplicates.
     r = ngc.spf(g, np.array([0, 0], dtype=np.int32), opts())
     assert list(r.costs) == [0, 1]
-    # SpfOptions keeps targets, residual and min_residual as given (the same objects) and
+    # SpfOptions keeps targets and residual as given (the same objects) and
     # validates only the direction: spf validates the rest at the call, in its order.
-    assert opts().min_residual == 1
-    targets, residual, low = [1, 1], [9], -(2**70)
-    o = opts(targets=targets, residual=residual, min_residual=low)
-    assert o.targets is targets and o.residual is residual and o.min_residual is low
+    targets, residual = [1, 1], [9]
+    o = opts(targets=targets, residual=residual)
+    assert o.targets is targets and o.residual is residual
     assert (o.tie_break, o.multipath, o.parallel_edges) == (FEWER, True, True)
     assert_read_only(o, "direction", "tie_break", "multipath", "parallel_edges")
     with pytest.raises(ValueError, match=r"^residual\[0\] = 9 is outside"):

@@ -628,7 +628,7 @@ def run_lossy(offers, routes, cap, labels=None):
     p = pinned(g, program, LY)
     try:
         r = p.place(total, ngc.OutputOptions(edge_flows=True))
-    except ValueError as e:
+    except ngc.ForwardingConvergenceError as e:
         return dict(error=str(e))
     flows = r.edge_flows.tolist()
     drops = per_edge(r.call_edge_drops, g.num_edges())
@@ -1095,9 +1095,7 @@ def run_evaluate_offer(capacities, offer=None):
 # -- searches and the route choice ------------------------------------------------------------------
 
 
-def run_search(
-    edges, source, destinations, residual=None, min_residual=1, k=None, stretch=None
-):
+def run_search(edges, source, destinations, residual=None, k=None, stretch=None):
     g = graph_of(edges)
     try:
         if k is not None:
@@ -1112,7 +1110,6 @@ def run_search(
             ngc.Direction.FORWARD,
             targets=[destinations],
             residual=residual,
-            min_residual=min_residual,
         )
         r = ngc.spf(g, source, options)
     except (TypeError, ValueError) as e:
@@ -1440,7 +1437,6 @@ def run_input_classes(cases):
     of a LOSSY ShortestPaths policy of a fresh ledger in an ORDERED apply_actions list, with the
     case's ledger (the policy's own, or None)."""
     g = ngc.Graph(2, [0], [1], [10], [1], 1.0)
-    forward = ngc.Direction.FORWARD
 
     def baseline(v, caps):
         k = len(caps)
@@ -1454,9 +1450,6 @@ def run_input_classes(cases):
         return ngc.apply_actions(own, [action])
 
     calls = {
-        "spf min_residual": lambda v, _: ngc.spf(
-            g, 0, ngc.SpfOptions(forward, min_residual=v)
-        ),
         "ksp k": lambda v, _: ngc.ksp(g, 0, 1, ngc.KspOptions(v)),
         "place offer": lambda v, _: policy(g, 0, 1, config(ngc.ShortestPaths())).place(
             v
@@ -1678,7 +1671,7 @@ def run_list_lossy(
         exit_units.append(units)
     try:
         results = ngc.apply_actions(ledger, actions, mode=ngc.BatchMode.SIMULTANEOUS)
-    except ValueError as e:
+    except ngc.ForwardingConvergenceError as e:
         return dict(error=str(e))
     arrivals, carried, edge_drops = [], [], []
     for p, route in zip(policies, owned, strict=True):
@@ -1727,7 +1720,7 @@ def run_stale_list(edges, tunnels, offers, black_links=(), black_nodes=()):
     status = [t.status.name for p in policies for t in p.evaluate(0).by_tunnel]
     try:
         results = ngc.apply_actions(ledger, actions, mode=ngc.BatchMode.SIMULTANEOUS)
-    except ValueError as e:
+    except ngc.ForwardingConvergenceError as e:
         return dict(error=str(e), status=status)
     return dict(status=status, delivered=[r.call_delivered for r in results])
 
@@ -1758,7 +1751,7 @@ def run_action_list(edges, actions, mode):
         results = ngc.apply_actions(
             ledger, listed, mode=getattr(ngc.BatchMode, mode), outputs=outputs
         )
-    except ValueError as e:
+    except (ValueError, ngc.ForwardingConvergenceError) as e:
         return dict(error=str(e))
     entries = [
         dict(
@@ -1848,7 +1841,7 @@ def run_list_validation(cases):
         try:
             ngc.apply_actions(ledger, listed, mode=getattr(ngc.BatchMode, case["mode"]))
             out.append("valid")
-        except ValueError as e:
+        except (ValueError, ngc.ForwardingConvergenceError) as e:
             out.append(str(e))
     return out
 
@@ -5289,19 +5282,6 @@ EXAMPLES = [
         "input": {
             "cases": [
                 {
-                    "entry": "spf min_residual",
-                    "values": [
-                        ["bool", 1],
-                        ["float", 1.0],
-                        ["str", "1"],
-                        ["none"],
-                        ["float", "inf"],
-                        0,
-                        -3,
-                        1,
-                    ],
-                },
-                {
                     "entry": "ksp k",
                     "values": [
                         ["bool", 1],
@@ -5316,16 +5296,6 @@ EXAMPLES = [
             ]
         },
         "expected": [
-            [
-                "TypeError: min_residual must be an integer (got bool)",
-                "TypeError: min_residual must be an integer (got float)",
-                "TypeError: min_residual must be an integer (got str)",
-                "TypeError: min_residual must be an integer (got NoneType)",
-                "TypeError: min_residual must be an integer (got float)",
-                "ValueError: min_residual must be at least 1 unit (got 0)",
-                "ValueError: min_residual must be at least 1 unit (got -3)",
-                "valid",
-            ],
             [
                 "TypeError: k must be an integer (got bool)",
                 "TypeError: k must be an integer (got float)",
@@ -6759,7 +6729,7 @@ def test_dead_entries_in_a_scalar_call():
             r = pinned(g, program, LY, black_holes=mask).place(
                 offer, ngc.OutputOptions(edge_flows=True)
             )
-        except ValueError as e:
+        except ngc.ForwardingConvergenceError as e:
             return str(e)
         flows = r.edge_flows.tolist()
         delivered = [t.delivered for t in r.by_tunnel][:3]

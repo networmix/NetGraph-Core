@@ -107,7 +107,7 @@ void register_forwarding_replay(py::module_& m) {
           const auto& placement = replays.cast<const PriorityPlacement&>();
           try {
             return delivery_tuple(native_call([&] {
-              return detail::PriorityReplay::deliver(*graph, placement, down.get(), repairs, switches, capacity_override);
+              return replay_forwarding(*graph, placement, down.get(), repairs, switches, capacity_override);
             }));
           } catch (const ContendedThroughTailError& ex) {
             auto error = error_type(ex.what());
@@ -130,7 +130,7 @@ void register_forwarding_replay(py::module_& m) {
           if (!py::isinstance<ForwardingReplay>(row)) throw py::type_error("replays must be a sequence of ForwardingReplay");
           rows.push_back(row.cast<const ForwardingReplay&>());
         }
-        return delivery_tuple(native_call([&] { return replay_forwarding(*graph, rows, down.get(), repairs, switches, limits); }));
+        return delivery_tuple(native_call([&] { return replay_forwarding(*graph, rows, down.get(), repairs, switches, capacity_override); }));
       },
       py::arg("graph"), py::arg("replays"), py::kw_only(), py::arg("down") = nullptr,
       py::arg("local_repair") = py::tuple(), py::arg("switchover") = py::tuple(), py::arg("capacities") = py::none(),

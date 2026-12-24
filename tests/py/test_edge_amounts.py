@@ -35,7 +35,9 @@ def reset(g, a, later):
 
 def search(g, a, later):
     opts = ngc.SpfOptions(
-        ngc.Direction.FORWARD, residual=a, min_residual=0 if later else 1
+        ngc.Direction.FORWARD,
+        residual=a,
+        eligibility=graph().eligibility() if later else None,
     )
     return ngc.spf(g, 0, opts)
 
@@ -144,7 +146,7 @@ def test_every_user_reports_the_same_first_defect(user, case):
     ("user", "text"),
     [
         ("paths", "foreign Eligibility: built for another graph"),
-        ("search", "min_residual must be at least 1 unit (got 0)"),
+        ("search", "foreign Eligibility: built for another graph"),
         ("view", "sources: node 9 out of node range [0, 3)"),
     ],
 )

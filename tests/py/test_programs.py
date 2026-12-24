@@ -1467,7 +1467,7 @@ def test_forwarding_convergence_error_for_period_two():
         g, tunnels(g, [4], [5], [(4, CYC_T0, 1), (4, CYC_T1, 2)]), LOSSY, ledger=ledger
     )
     before = (ledger.residual().tolist(), len(p.records()))
-    assert issubclass(ngc.ForwardingConvergenceError, ValueError)
+    assert issubclass(ngc.ForwardingConvergenceError, RuntimeError)
     with pytest.raises(
         ngc.ForwardingConvergenceError,
         match=exact("lossy forwarding iteration entered a period-2 cycle"),
@@ -1546,7 +1546,7 @@ def test_zero_share_tunnel_adds_no_wait():
             g, [0, 1], [8, 9, 10], [(h, [ids[k] for k in p], w) for h, p, w in specs]
         )
         with pytest.raises(
-            ValueError,
+            ngc.ForwardingConvergenceError,
             match=exact("lossy forwarding iteration entered a period-2 cycle"),
         ):
             pinned(g, prog, LOSSY).replace(4)
@@ -1602,7 +1602,7 @@ def test_black_holes_add_no_barrier():
     ledger = ngc.FlowLedger(g)
     stale = pinned(g, prog, LOSSY, black_holes=black, ledger=ledger)
     with pytest.raises(
-        ValueError,
+        ngc.ForwardingConvergenceError,
         match=exact(
             "lossy forwarding iteration did not reach a fixed point within the round limit"
         ),
@@ -1650,7 +1650,8 @@ def test_cycle_subdivision():
     assert got == [(1, 1, 0), (1, 0, 1)] and r.call_edge_drops == [(3, 1)]
     g = cycs(1, 2, 2)
     with pytest.raises(
-        ValueError, match=exact("lossy forwarding iteration entered a period-2 cycle")
+        ngc.ForwardingConvergenceError,
+        match=exact("lossy forwarding iteration entered a period-2 cycle"),
     ):
         pinned(g, tunnels(g, [4], [5], [(4, t0, 1), (4, t1, 2)]), LOSSY).replace(3)
 

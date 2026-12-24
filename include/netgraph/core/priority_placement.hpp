@@ -12,7 +12,7 @@
 
 namespace netgraph::core {
 
-namespace detail { struct PriorityCapture; struct PriorityReplay; }
+namespace detail { struct PriorityCapture; }
 struct ForwardingDelivery;
 
 using ClaimId = std::int64_t;
@@ -62,8 +62,7 @@ private:
       std::span<const std::pair<LspSetId, LspSet>>, std::optional<std::span<const Amount>>,
       std::optional<std::span<const Amount>>, const OutputOptions&);
   friend std::vector<ForwardingDelivery> replay_forwarding(const Graph&, const PriorityPlacement&, const Eligibility*,
-      std::span<const NodeId>, std::span<const NodeId>, std::span<const Amount>);
-  friend struct detail::PriorityReplay;
+      std::span<const NodeId>, std::span<const NodeId>, std::optional<std::span<const Amount>>);
 
   std::shared_ptr<const Graph> graph_;
   std::vector<std::pair<ClaimId, PlacementResult>> rows_;

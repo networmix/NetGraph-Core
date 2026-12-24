@@ -97,8 +97,6 @@ def test_edge_id_order_and_input_positions():
     for v in range(3):
         rev.append([int(g.input_positions()[e]) for e in adj[off[v] : off[v + 1]]])
     assert rev == [[0], [6, 2, 4], [5, 3, 1]]
-    assert g.max_edge_cost() == 3
-    assert g.edge_cost_gcd() == 1
     assert g.num_nodes() == 3 and g.num_edges() == 7
     assert g.resolution() == 1.0
 
@@ -120,7 +118,6 @@ def test_numpy_integer_inputs_and_exact_large_units():
 def test_empty_and_isolated():
     g = ngc.Graph(0, [], [], [], [], 1)
     assert g.outgoing_offsets().tolist() == [0] and g.incoming_offsets().tolist() == [0]
-    assert g.max_edge_cost() == 0 and g.edge_cost_gcd() == 0
     h = ngc.Graph(3, [], [], [], [], 1)
     assert h.outgoing_offsets().tolist() == [0, 0, 0, 0]
 
@@ -655,4 +652,3 @@ def test_construction_orders_match_a_reference(shape):
         == np.searchsorted(np.sort(dst), np.arange(n + 1)).tolist()
     )
     assert g.edge_capacity_units().tolist() == cap[order].tolist()
-    assert g.max_edge_cost() == (int(cost.max()) if e else 0)

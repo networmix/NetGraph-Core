@@ -465,11 +465,6 @@ class Graph:
         int64[E] capacities in units, id order (read-only view)
         """
 
-    def edge_cost_gcd(self) -> int:
-        """
-        gcd of the edge costs (0 without edges)
-        """
-
     def edge_costs(self) -> numpy.typing.NDArray[numpy.int64]:
         """
         int64[E] costs, id order (read-only view)
@@ -511,11 +506,6 @@ class Graph:
     def input_positions(self) -> numpy.typing.NDArray[numpy.int32]:
         """
         int32[E]: EdgeId -> input position (read-only view); build the inverse yourself if needed
-        """
-
-    def max_edge_cost(self) -> int:
-        """
-        largest edge cost (0 without edges)
         """
 
     def num_edges(self) -> int:
@@ -2234,7 +2224,7 @@ class ShortestPathCache:
         wait for active calls and return to building mode (no effect when building)
         """
 
-class ForwardingConvergenceError(ValueError):
+class ForwardingConvergenceError(RuntimeError):
     """
     Lossy forwarding stopped at a period-2 cycle or exhausted its round limit.
     """
@@ -2697,8 +2687,8 @@ class SpfOptions:
     False: the one canonical path, targets required); parallel_edges (True: every eligible parallel
     edge, False: one per (u, v) pair by the tie rule); a HIGHER_* tie_break with multipath and
     parallel_edges both True is rejected by spf; residual (int64 units per EdgeId, each in [0,
-    edge_capacity_units]) makes the search skip edges with fewer than min_residual residual units
-    (an integer >= 1; without a residual it has no effect) and supplies the availability: it is the
+    edge_capacity_units]) makes the search skip edges with no residual units
+    and supplies the availability: it is the
     only capacity threshold, and without it an edge of capacity 0 is searched like any other;
     eligibility (None: everything allowed). A direction outside its enumeration raises ValueError
     here, a multipath or parallel_edges that is not a bool TypeError; the other fields are validated
@@ -2719,7 +2709,6 @@ class SpfOptions:
         residual: collections.abc.Sequence[typing.SupportsIndex]
         | numpy.typing.NDArray[numpy.integer]
         | None = None,
-        min_residual: typing.SupportsIndex = 1,
         eligibility: Eligibility | None = None,
     ) -> None: ...
     @property
@@ -2732,12 +2721,6 @@ class SpfOptions:
     def eligibility(self) -> Eligibility | None:
         """
         the static Eligibility; None: everything allowed
-        """
-
-    @property
-    def min_residual(self) -> typing.SupportsIndex:
-        """
-        the gating threshold in units as given (validated by spf: an integer >= 1)
         """
 
     @property
@@ -3058,7 +3041,7 @@ def spf(
 ) -> SpfResult:
     """
     Shortest paths from the roots for FORWARD, or to the roots for REVERSE (one NodeId or a sequence;
-    every root at distance 0), over the eligible edges (only those with residual >= min_residual when
+    every root at distance 0), over the eligible edges (only those with positive residual when
     a residual is given; an edge of capacity 0 is searched like any other) -> SpfResult. Without
     targets every reachable node gets its distance: costs and the full DAG of tight edges (the edges
     on some shortest walk; one per (u, v) pair with parallel_edges = False). With targets the search
@@ -3071,7 +3054,7 @@ def spf(
     multipath = False without targets, a HIGHER_* tie_break with multipath and parallel_edges both
     True ('spf tie_break requires multipath=False or parallel_edges=False'), the residual (length,
     then every entry in [0, edge_capacity_units]),
-    min_residual >= 1, a foreign Eligibility. Excluded roots and targets are skipped; all roots
+    a foreign Eligibility. Excluded roots and targets are skipped; all roots
     excluded gives an empty result.
     """
 

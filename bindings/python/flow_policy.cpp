@@ -151,7 +151,7 @@ struct DetachedDelete {
 
 void register_flow_policy(py::module_& m) {
   auto& convergence_error = py::register_local_exception<ForwardingConvergenceError>(
-      m, "ForwardingConvergenceError", PyExc_ValueError);
+      m, "ForwardingConvergenceError", PyExc_RuntimeError);
   convergence_error.attr("__doc__") =
       "Lossy forwarding stopped at a period-2 cycle or exhausted its round limit.";
   [[maybe_unused]] auto flow_policy = py::class_<FlowPolicy, std::unique_ptr<FlowPolicy, DetachedDelete>>(

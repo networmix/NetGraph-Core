@@ -29,13 +29,6 @@ struct NETGRAPH_CORE_REPLAY_INTERNAL ReplayOptions {
     const Graph& graph, const Eligibility* down, std::span<const NodeId> local_repair,
     std::span<const NodeId> switchover, std::optional<std::span<const Amount>> capacity_override);
 
-struct NETGRAPH_CORE_REPLAY_INTERNAL PriorityReplay {
-  [[nodiscard]] static std::vector<ForwardingDelivery> deliver(
-      const Graph& graph, const PriorityPlacement& placement, const Eligibility* down,
-      std::span<const NodeId> local_repair, std::span<const NodeId> switchover,
-      std::optional<std::span<const Amount>> capacity_override);
-};
-
 } // namespace netgraph::core::detail
 
 #undef NETGRAPH_CORE_REPLAY_INTERNAL

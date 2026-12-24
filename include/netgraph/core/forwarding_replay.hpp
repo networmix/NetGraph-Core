@@ -1,7 +1,7 @@
 /* Deliver frozen forwarding through failures, with per-device reaction. */
 #pragma once
 
-#include <initializer_list>
+#include <optional>
 #include <memory>
 #include <span>
 #include <stdexcept>
@@ -42,7 +42,7 @@ struct ForwardingDelivery {
   std::vector<TunnelFlow> by_tunnel {};
 };
 
-// Deliver a batch together on the given capacities (empty: graph capacities), without changing
+// Deliver a batch together on the given capacities (nullopt: graph capacities), without changing
 // the programs or booking holds. Rows share full links by highest averages, with ties in
 // input order. Down nodes and edges never carry.
 // A local_repair sender withdraws down group members only when that group has a remaining
@@ -51,7 +51,7 @@ struct ForwardingDelivery {
 [[nodiscard]] std::vector<ForwardingDelivery> replay_forwarding(
     const Graph& graph, std::span<const ForwardingReplay> replays, const Eligibility* down = nullptr,
     std::span<const NodeId> local_repair = {}, std::span<const NodeId> switchover = {},
-    std::span<const Amount> capacities = {});
+    std::optional<std::span<const Amount>> capacities = std::nullopt);
 
 // Replay a captured priority in claim order. Each physical set redistributes
 // the original entitlement on its surviving slots once, then attributes it
@@ -59,15 +59,6 @@ struct ForwardingDelivery {
 [[nodiscard]] std::vector<ForwardingDelivery> replay_forwarding(
     const Graph& graph, const PriorityPlacement& placement, const Eligibility* down = nullptr,
     std::span<const NodeId> local_repair = {}, std::span<const NodeId> switchover = {},
-    std::span<const Amount> capacities = {});
-
-// A brace-enclosed list (including {}) is a batch of replay rows.
-[[nodiscard]] inline std::vector<ForwardingDelivery> replay_forwarding(
-    const Graph& graph, std::initializer_list<ForwardingReplay> replays, const Eligibility* down = nullptr,
-    std::span<const NodeId> local_repair = {}, std::span<const NodeId> switchover = {},
-    std::span<const Amount> capacities = {}) {
-  return replay_forwarding(graph, std::span<const ForwardingReplay>(replays.begin(), replays.size()),
-                           down, local_repair, switchover, capacities);
-}
+    std::optional<std::span<const Amount>> capacities = std::nullopt);
 
 } // namespace netgraph::core
