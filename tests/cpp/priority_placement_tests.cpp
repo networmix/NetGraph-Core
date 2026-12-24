@@ -119,6 +119,21 @@ TEST(PriorityPlacement, FreeControllerTurnUpdatesOtherClaimsOnParallelLinks) {
   }
 }
 
+TEST(PriorityPlacement, FreeControllersFindAFailingTurnFarFromTheEstimate) {
+  // Both claims go 5 -> 2. The links out of 5 carry 1 + 4 and the links into 2 carry 3 + 2, so 5 units arrive
+  // and offers of 10 and 15 share them 2 to 3. The estimate of the turn at which a shared link fills is too far
+  // off here, and place_priority has to search for that turn. Other node numbers can choose other paths.
+  const auto graph = std::make_shared<const Graph>(make_graph(6, {
+      {0, 2, 3, 1}, {1, 2, 2, 1}, {3, 0, 3, 1}, {3, 1, 10, 1}, {4, 0, 1, 1}, {5, 4, 1, 1}, {5, 3, 4, 1}}));
+  const auto ids = id_of_input(*graph);
+  const CentralizedTE te {SourceAllocation::Optimized};
+  const std::vector<std::pair<ClaimId, Claim>> claims {{0, {{5}, {2}, 10, te}}, {1, {{5}, {2}, 15, te}}};
+  const auto p = place_priority(graph, claims, {}, {}, {}, {.edge_flows = true});
+  EXPECT_EQ(amounts(p), (std::vector<Amount> {2, 3}));
+  const auto service = vec(p.service());
+  for (const std::size_t full : {0, 1, 5, 6}) EXPECT_EQ(service[static_cast<std::size_t>(ids[full])], 0);
+}
+
 TEST(PriorityPlacement, FreeControllerTieGoesToEarlierClaimRank) {
   const auto graph = std::make_shared<const Graph>(make_graph(4, {
       {3, 1, 1, 1}, {0, 2, 1, 1}, {1, 3, 1, 1}, {3, 0, 1, 1}, {1, 2, 1, 1}}));
