@@ -237,13 +237,13 @@ def lossy_diamond(s: PSnap):
     a = s.place("request 10", pol, 10)
     s.expect(
         "first",
-        (a.call_delivered, a.termination, a.call_undelivered, a.call_drops),
+        (a.call_delivered, a.termination, a.call_undelivered, a.call_edge_drops),
         (6, "complete", 4, [(tail, 4)]),
     )
     b = s.place("request 1", pol, 1)
     s.expect(
         "second",
-        (b.call_delivered, b.termination, b.call_undelivered, b.call_drops),
+        (b.call_delivered, b.termination, b.call_undelivered, b.call_edge_drops),
         (0, "complete", 1, [(tail, 1)]),
     )
     rec = pol.records()[0]
