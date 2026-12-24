@@ -628,9 +628,9 @@ def t2_canonical(edges, ok, live, dests, k, u, V, headroom, exempt):
     return x
 
 
-def t2_program(edges, roster, live, dests, k, x, u):
+def t2_program(edges, roster, live, dests, k, x, u, inputs):
     """The tunnels: x cut, live head by live head in ascending NodeId, into unit walks along
-    the smallest positive EdgeId to a destination; each head's walks sorted by EdgeId sequence;
+    positive flow by next node and input position; each head's walks sorted by EdgeId sequence;
     in round order (local index j, then roster position i), index j * H + i."""
     rem = list(x)
     H = len(roster)
@@ -640,8 +640,13 @@ def t2_program(edges, roster, live, dests, k, x, u):
         for _ in range(k):
             cur, walk = h, []
             while cur not in dests:
-                e = next(
-                    e for e, (a, _, _, _) in enumerate(edges) if a == cur and rem[e] > 0
+                e = min(
+                    (
+                        e
+                        for e, (a, _, _, _) in enumerate(edges)
+                        if a == cur and rem[e] > 0
+                    ),
+                    key=lambda e: (edges[e][1], inputs[e]),
                 )
                 rem[e] -= 1
                 walk.append(e)
@@ -689,7 +694,7 @@ def t2_bound(edges, plan, V):
     return lossless_bound(edges, plan.roster, plan.tunnels, V)
 
 
-def t2_at(edges, ok, roster, live, dests, k, V, D, headroom, U=None, *, exempt):
+def t2_at(edges, ok, roster, live, dests, k, V, D, headroom, U=None, *, exempt, inputs):
     """The T2 program at count k for the design D (None: unlimited)."""
     plan = T2Plan(roster, live, k)
     if not live:
@@ -700,7 +705,7 @@ def t2_at(edges, ok, roster, live, dests, k, V, D, headroom, U=None, *, exempt):
         return plan  # no tunnels; program_roster keeps the roster
     plan.u = t2_working(plan.U, roster, live, k, D)
     plan.x = t2_canonical(edges, ok, live, dests, k, plan.u, V, headroom, exempt)
-    plan.tunnels = t2_program(edges, roster, live, dests, k, plan.x, plan.u)
+    plan.tunnels = t2_program(edges, roster, live, dests, k, plan.x, plan.u, inputs)
     plan.J, plan.phi = t2_objectives(edges, plan.x, V, plan.u, headroom, exempt)
     return plan
 
@@ -742,6 +747,7 @@ def t2(
     mask=None,
     headroom=False,
     exempt=frozenset(),
+    inputs=None,
 ):
     """T2 for TunnelCount(N) or TunnelCount(N, up_to=True) on the free capacity V (default: the
     capacities). Edges in the EdgeId set exempt contribute no headroom price. Returns the T2Plan
@@ -751,13 +757,24 @@ def t2(
     xn = set(mask[0]) if mask else set()
     live_dests = [d for d in dests if d not in xn]
     roster = roster_of(edges, sources, dests, mask)
+    inputs = range(len(edges)) if inputs is None else inputs
     live = t2_live(edges, roster, dests, V, mask)
     scores = []
     if up_to:
         target = live_share(roster, live, D) if D is not None else None
         for k in range(1, N + 1):
             at = t2_at(
-                edges, ok, roster, live, live_dests, k, V, None, headroom, exempt=exempt
+                edges,
+                ok,
+                roster,
+                live,
+                live_dests,
+                k,
+                V,
+                None,
+                headroom,
+                exempt=exempt,
+                inputs=inputs,
             )
             budget = live_budget(edges, at, V) if at.tunnels else 0
             z = budget if D is None else min(D, budget)
@@ -771,7 +788,17 @@ def t2(
     else:
         chosen = N
     plan = t2_at(
-        edges, ok, roster, live, live_dests, chosen, V, D, headroom, exempt=exempt
+        edges,
+        ok,
+        roster,
+        live,
+        live_dests,
+        chosen,
+        V,
+        D,
+        headroom,
+        exempt=exempt,
+        inputs=inputs,
     )
     if not live:
         plan.count = 1 if up_to else N

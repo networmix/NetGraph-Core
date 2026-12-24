@@ -372,7 +372,7 @@ TEST(T2Objectives, FewestArcsBeforeKeys) {
   EXPECT_EQ(routes(*q->replace(INF, std::nullopt, OutputOptions {.program = true}).program), (std::vector<Edges> {{1}}));
 }
 
-// The cut into unit walks: live heads ascending, each walk along the smallest positive EdgeId.
+// The cut into unit walks: live heads ascending, each walk along positive flow by next node and input position.
 // (a) e0 0-1 (capacity 2), e1 1-2 (2), e2 1-2 (3), cost 2 each, heads 0 and 1, N = 2, U = u = 1:
 // head 1's two units take e1 (cost 2 against head 0's 4), head 0's e0 then e2; x = (2, 2, 2). Head 0
 // cuts first: e0 e1 twice, leaving e2 twice to head 1 (the largest EdgeId would give head 0 e0 e2

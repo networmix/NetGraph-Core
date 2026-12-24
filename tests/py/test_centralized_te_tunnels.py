@@ -1134,7 +1134,7 @@ def test_fewest_arcs_before_keys():
 
 
 def test_cut_into_unit_walks():
-    # Live heads ascending, each walk along the smallest positive EdgeId: head 0 cuts first.
+    # Live heads ascending, each walk along positive flow by next node and input position: head 0 cuts first.
     r = policy(graph(CUT_A), [0, 1], 2, 2).replace(
         INF, outputs=ngc.OutputOptions(program=True)
     )
@@ -1882,6 +1882,7 @@ def test_property():
             mask=mask,
             headroom=hr,
             exempt=exempt,
+            inputs=input_positions,
         )
         where = (trial, rows_, sources, free, N, up, D, hr, mask, marks)
         pl = r.plan

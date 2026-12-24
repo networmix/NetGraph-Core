@@ -468,7 +468,6 @@ PlacementResult PriorityFlow::result(const OutputOptions& outputs,
   const auto& g = *pe.graph;
   const auto tails = g.edge_sources(), heads = g.edge_destinations();
   const auto costs = g.edge_costs();
-  const auto links = g.input_positions();
   const auto offsets = g.outgoing_offsets();
   const auto& roster = pe.reachable_sources;
   const bool curve_applies = std::holds_alternative<CentralizedTE>(pe.config.routing) &&
@@ -501,54 +500,15 @@ PlacementResult PriorityFlow::result(const OutputOptions& outputs,
       result.by_source->push_back({.source = source, .admitted = units(x), .delivered = x});
     }
   }
-  // Peel positive paths in next-device/link order. The physical terminal's
-  // actual withdrawal, not just its membership in the terminal set, ends a walk.
-  std::vector<OptimizedFlowPath> paths;
-  auto residual = flow_;
-  auto withdrawals = withdrawal_;
-  std::vector<Amount> supply;
-  supply.reserve(roster.size());
-  for (std::size_t s = 0; s < roster.size(); ++s) {
-    const NodeId source = roster[s];
-    Amount left = net[static_cast<std::size_t>(source)];
-    supply.push_back(left);
-    while (left > 0) {
-      NodeId node = source;
-      Amount amount = left;
-      OptimizedFlowPath path;
-      path.roster_index = static_cast<std::int32_t>(s);
-      while (withdrawals[static_cast<std::size_t>(node)] == 0) {
-        const auto n = static_cast<std::size_t>(node);
-        std::optional<EdgeId> best;
-        auto key = [&](EdgeId link) {
-          const auto e = static_cast<std::size_t>(link);
-          return std::pair(heads[e], links[e]);
-        };
-        for (auto e = offsets[n]; e < offsets[n + 1]; ++e) {
-          if (residual[static_cast<std::size_t>(e)] > 0 && (!best || key(e) < key(*best))) best = e;
-        }
-        if (!best || path.edges.size() >= net.size()) throw std::logic_error("priority controller decomposition is incomplete");
-        const auto e = static_cast<std::size_t>(*best);
-        path.edges.push_back(*best);
-        amount = std::min(amount, residual[e]);
-        node = heads[e];
-      }
-      amount = std::min(amount, withdrawals[static_cast<std::size_t>(node)]);
-      withdrawals[static_cast<std::size_t>(node)] -= amount;
-      left -= amount;
-      for (EdgeId e : path.edges) residual[static_cast<std::size_t>(e)] -= amount;
-      path.weight = amount;
-      result.by_tunnel.push_back({static_cast<std::int32_t>(paths.size()), source, TunnelStatus::Up, units(amount), amount, {}});
-      paths.push_back(std::move(path));
-    }
-  }
-  if (std::ranges::any_of(residual, [](Amount n) { return n != 0; }) ||
-      std::ranges::any_of(withdrawals, [](Amount n) { return n != 0; })) {
-    throw std::logic_error("priority controller paths did not reconstruct its flow");
+  auto dec = decompose(g, {}, flow_, roster, pe.allowed_destinations, withdrawal_);
+  for (const auto& path : dec.paths) {
+    const auto source = roster[static_cast<std::size_t>(path.roster_index)];
+    result.by_tunnel.push_back({static_cast<std::int32_t>(result.by_tunnel.size()), source,
+                                TunnelStatus::Up, units(path.weight), path.weight, {}});
   }
   if (outputs.program) {
-    const auto weights = source_rule_ == SourceAllocation::Optimized ? std::span<const Amount>(supply) : std::span<const Amount>(weights_);
-    result.program = optimized_flow_program(g, pe.sources, pe.destinations, roster, std::move(paths), weights,
+    const auto weights = source_rule_ == SourceAllocation::Optimized ? std::span<const Amount>(dec.supplies) : std::span<const Amount>(weights_);
+    result.program = optimized_flow_program(g, pe.sources, pe.destinations, roster, std::move(dec.paths), weights,
         {.uses_topology_basis = !support_, .excluded_nodes = pe.excluded_nodes, .excluded_edges = pe.excluded_edges,
          .common_support = support_});
   }

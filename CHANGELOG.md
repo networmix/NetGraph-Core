@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Controller paths** now follow next node ID, then input position, in both demand evaluation and priority placement. This can change tunnel IDs, source records and failure replay even when link flows agree.
+
 ## [0.15.0] - 2026-12-23
 
 ### Changed

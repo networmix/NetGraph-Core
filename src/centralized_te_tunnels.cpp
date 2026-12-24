@@ -43,7 +43,7 @@
   each charged link's slot prices summed in closed form (t2_objectives).
 
   Program: x cut into unit paths per live head in ascending NodeId, each the walk along the
-  smallest positive EdgeId (decompose(), the controllers' cut, its paths expanded into units);
+  positive flow by next node and input position (decompose(), the controllers' cut, its paths expanded into units);
   each head's k paths sorted by EdgeId sequence; tunnels in round order (round j, then roster
   position i), index j * H + i.
 

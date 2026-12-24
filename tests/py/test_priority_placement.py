@@ -652,3 +652,41 @@ def test_t1_publication_keeps_down_slot_and_owns_program():
         0,
     )
     assert (plan.design_demand, plan.total_reserved_bandwidth) == (2, 1)
+
+
+def test_controller_paths_follow_next_node_then_input_position():
+    # The cheaper first hop leads to node 2. At node 1 both paths
+    # compete for the first parallel link. Their pairing affects replay.
+    g, ids = graph(
+        4,
+        [
+            (0, 3, 3, 3),
+            (0, 2, 2, 1),
+            (0, 1, 1, 2),
+            (1, 3, 1, 1),
+            (2, 1, 2, 3),
+            (1, 3, 4, 1),
+        ],
+    )
+    te = core.CentralizedTE(source_allocation=core.SourceAllocation.OPTIMIZED)
+    outputs = core.OutputOptions(program=True, edge_flows=True)
+    opts = core.EvaluationOptions(
+        core.FlowPolicyConfig(routing=te), offer=5, outputs=outputs
+    )
+    for row in (
+        core.evaluate_demand(g, 0, 3, opts),
+        core.place_priority(g, {0: core.Claim(0, 3, 5, te)}, outputs=outputs).rows[0],
+    ):
+        assert as_input(g, row.edge_flows) == [3, 1, 1, 1, 1, 1]
+        assert [(t.edges, t.weight) for t in row.program.tunnels] == [
+            ((ids[2], ids[3]), 1),
+            ((ids[1], ids[4], ids[5]), 1),
+            ((ids[0],), 3),
+        ]
+        (failed,) = core.replay_forwarding(
+            g,
+            [core.ForwardingReplay(row.program, [(0, 5)])],
+            down=g.eligibility(excluded_edges=[ids[0]]),
+            switchover=[0],
+        )
+        assert failed.delivered == 3

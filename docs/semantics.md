@@ -1157,9 +1157,9 @@ WEIGHTED 8 [(0, 2), (1, 2), (2, 4)]
   solves each deletion afresh.
 - **The controllers' programs.** After every solve (a positive `place`, an `evaluate`, a `replace`)
   a controller decomposes its solved flow into paths, each roster source's share in a canonical
-  order (for each source in node ID order, follow the lowest EdgeId with positive
-  remaining flow at each hop to the first destination, take the smaller of the bottleneck
-  and remaining supply, subtract it and repeat), one tunnel per path
+  order (for each source in node ID order, follow positive remaining flow at each hop by lowest next node
+  ID, then lowest input position. Stop at the first destination still withdrawing flow,
+  take the minimum of the bottleneck, remaining withdrawal and remaining supply, subtract it and repeat), one tunnel per path
   with its solved amount as weight (identifiers in decomposition order), also with a single source.
   With the `OPTIMIZED` source allocation the program keeps the solved supplies as **captured source
   weights** (`source_weights`: every roster source, a zero supply included). With `WEIGHTED` it
@@ -1413,7 +1413,7 @@ its 4, and the wide branch carries 10 of its 12 and drops 2.
 
   `J` and `Phi` are exact Python integers and can exceed 64 bits.
 - **The program.** `x` is cut, live head by live head in ascending node id, into unit walks along
-  the smallest positive EdgeId to a destination; each head's `k` walks are sorted by EdgeId
+  positive flow by next node ID, then input position, to a destination; each head's `k` walks are sorted by EdgeId
   sequence (duplicates are separate tunnels). The tunnels are in round order: local index `j`,
   then roster position `i`, with the entry identifier `j * H + i` (`H` counts dead heads too, so
   a dead head leaves holes). Every tunnel is `UP` with weight 1, `planned_bandwidth = u` and

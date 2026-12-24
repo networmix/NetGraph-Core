@@ -379,7 +379,7 @@ def test_program():
         (2, 0, 1, [0]),
         (3, 1, 1, [1]),
     ]
-    # The walks follow the smallest positive EdgeId, live heads ascending. Head 1's units took e1
+    # The walks follow positive flow by next node and input position, live heads ascending. Head 1's units took e1
     # (cost 2 against head 0's 4), head 0's e0 e2: x = (2, 2, 2); head 0 cuts first, e0 e1 twice,
     # leaving e2 to head 1 (the largest EdgeId: head 0 e0 e2, head 1 e1).
     p = orc.t2(CUT_A, [0, 1], [2], 2)

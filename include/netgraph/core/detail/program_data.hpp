@@ -159,8 +159,9 @@ struct OptimizedFlowPath {
 };
 
 // A flow cut into paths, source by source in ascending NodeId: while a source has supply
-// left (its net outflow), take the smallest EdgeId sequence with positive remaining flow, stopping
-// at the first destination; assign min(supply left, smallest remaining edge flow on that walk),
+// left (its net outflow), follow positive flows by (next node, input position) to the first
+// destination with remaining withdrawal (unlimited when omitted). Take the minimum
+// of supply, withdrawal and path bottleneck,
 // subtract it, record the walk as one path (`slot`: the source's position in `roster`). `edges`
 // (ascending) are the flow's edges and `rem` is aligned with them, or `edges` is empty and `rem`
 // has one entry per EdgeId. Per source also its share (the edges and amounts its paths use,
@@ -173,7 +174,8 @@ struct Decomposition {
   std::vector<Amount> supplies {};
 };
 [[nodiscard]] Decomposition decompose(const Graph& g, std::span<const EdgeId> edges, std::vector<Amount> rem,
-                                      std::span<const NodeId> roster, std::span<const NodeId> dests);
+                                      std::span<const NodeId> roster, std::span<const NodeId> dests,
+                                      std::vector<Amount> withdrawals = {});
 
 // A controller program's replay basis: the topology under the producer's exclusions (its excluded
 // nodes and edges, ascending), or one shared edge set for every source.

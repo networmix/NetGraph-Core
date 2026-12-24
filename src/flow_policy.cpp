@@ -478,6 +478,7 @@ Termination forwarding_termination(bool active, bool has_path, bool lossy, std::
 // nodes whose cursor is set, the walk and a source's path pieces. A call resets what it set (also when it throws), so it costs O(the nodes
 // it walks and the flow's positions), not O(N).
 struct DecomposeScratch {
+  std::vector<std::size_t> order;
   std::vector<std::int64_t> cur;
   std::vector<std::size_t> end;
   std::vector<std::uint8_t> is_dst;
@@ -490,7 +491,8 @@ struct DecomposeScratch {
 } // namespace
 
 Decomposition decompose(const Graph& graph, std::span<const EdgeId> edges, std::vector<Amount> rem,
-                        std::span<const NodeId> reachable_sources, std::span<const NodeId> destinations) {
+                        std::span<const NodeId> reachable_sources, std::span<const NodeId> destinations,
+                        std::vector<Amount> withdrawals) {
   const bool dense = edges.empty() && rem.size() == static_cast<std::size_t>(graph.num_edges());
   const auto edge_sources = graph.edge_sources();
   const auto edge_destinations = graph.edge_destinations();
@@ -535,22 +537,34 @@ Decomposition decompose(const Graph& graph, std::span<const EdgeId> edges, std::
   // net outflow (transit through it from another source is not supply; a walk through another
   // source lowers its in- and outflow alike, as sources are never destinations); the number of
   // positive positions.
-  std::size_t positive = 0;
+  auto& order = sc.order;
+  order.clear();
   for (std::size_t p = 0; p < rem.size(); ++p) {
     if (rem[p] == 0) continue;
-    ++positive;
     const auto e = static_cast<std::size_t>(edge_at(p));
     const auto u = static_cast<std::size_t>(edge_sources[e]);
     if (sc.cur[u] < 0) {
       sc.touched.push_back(edge_sources[e]);
-      sc.cur[u] = static_cast<std::int64_t>(p);
+      sc.cur[u] = static_cast<std::int64_t>(order.size());
     }
-    sc.end[u] = p + 1;
+    order.push_back(p);
+    sc.end[u] = order.size();
     const auto from = sc.slot[u];
     const auto to = sc.slot[static_cast<std::size_t>(edge_destinations[e])];
     if (from >= 0) out.supplies[static_cast<std::size_t>(from)] += rem[p];
     if (to >= 0) out.supplies[static_cast<std::size_t>(to)] -= rem[p];
   }
+  const auto inputs = graph.input_positions();
+  for (NodeId node : sc.touched) {
+    const auto u = static_cast<std::size_t>(node);
+    const auto start = static_cast<std::size_t>(sc.cur[u]);
+    if (sc.end[u] - start < 2) continue;
+    std::ranges::sort(std::span(order).subspan(start, sc.end[u] - start), {}, [&](std::size_t p) {
+      const auto e = static_cast<std::size_t>(edge_at(p));
+      return std::pair(edge_destinations[e], inputs[e]);
+    });
+  }
+  const auto positive = order.size();
   // A one-source flow is all that source's share: the walks cover the flow (checked below), so the
   // sum of its paths is the flow's positive positions, ascending (the per-path sum's degenerate
   // form).
@@ -572,19 +586,25 @@ Decomposition decompose(const Graph& graph, std::span<const EdgeId> edges, std::
     while (left > 0) {
       walk.clear();
       NodeId u = s;
-      while (walk.empty() || sc.is_dst[static_cast<std::size_t>(u)] == 0) {
+      while (walk.empty() || sc.is_dst[static_cast<std::size_t>(u)] == 0 ||
+             (!withdrawals.empty() && withdrawals[static_cast<std::size_t>(u)] == 0)) {
         auto& p = cursor(u);
         const auto stop = sc.end[static_cast<std::size_t>(u)];
-        while (static_cast<std::size_t>(p) < stop && rem[static_cast<std::size_t>(p)] == 0) ++p;
+        while (static_cast<std::size_t>(p) < stop && rem[order[static_cast<std::size_t>(p)]] == 0) ++p;
         if (static_cast<std::size_t>(p) == stop) {
           throw std::logic_error("CentralizedTE decomposition: flow conservation broken (no continuation)");
         }
-        walk.push_back(static_cast<std::size_t>(p));
-        u = edge_destinations[static_cast<std::size_t>(edge_at(static_cast<std::size_t>(p)))];
+        walk.push_back(order[static_cast<std::size_t>(p)]);
+        u = edge_destinations[static_cast<std::size_t>(edge_at(walk.back()))];
         if (walk.size() > n) throw std::logic_error("CentralizedTE decomposition: a cycle with positive flow");
       }
       Amount amount = left;
       for (std::size_t p : walk) amount = std::min(amount, rem[p]);
+      if (!withdrawals.empty()) {
+        auto& remaining = withdrawals[static_cast<std::size_t>(u)];
+        amount = std::min(amount, remaining);
+        remaining -= amount;
+      }
       OptimizedFlowPath path;
       path.roster_index = static_cast<std::int32_t>(i);
       path.weight = amount;
@@ -607,6 +627,9 @@ Decomposition decompose(const Graph& graph, std::span<const EdgeId> edges, std::
         res.emplace_back(e, x);
       }
     }
+  }
+  if (std::ranges::any_of(withdrawals, [](Amount x) { return x != 0; })) {
+    throw std::logic_error("controller paths do not cover withdrawals");
   }
   for (Amount x : rem) {
     if (x != 0) throw std::logic_error("CentralizedTE decomposition: the walks do not cover the flow");

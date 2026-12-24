@@ -855,7 +855,7 @@ class FlowPolicy:
 
     def _decompose(self, sol):
         """Canonical per-source decomposition: sources ascending; the
-        smallest EdgeId walk with positive remaining flow to the first destination reached,
+        first walk by next node and input position with positive remaining flow to the first destination reached,
         saturated by min(walk bottleneck, remaining virtual supply). Returns the per-source shares
         and the paths (source, walk, amount) in that order."""
         g = self.g
@@ -871,7 +871,7 @@ class FlowPolicy:
                 while not (walk and u in dests):
                     cands = [e for e in g.out_ids(u) if remaining.get(e, 0) > 0]
                     assert cands, "flow conservation guarantees a continuation"
-                    e = min(cands)
+                    e = min(cands, key=lambda e: (g.dst[e], g.input_index()[e]))
                     walk.append(e)
                     u = g.dst[e]
                     assert len(walk) <= g.num_nodes, "acyclic support"
