@@ -2696,6 +2696,8 @@ A set's tail must be a destination of every member claim. The set uses the inter
 of its own restrictions and all members' restrictions. Use separate sets for incompatible paths.
 For a synthetic head, `synthetic_ingress` lists the leading EdgeIds that connect it
 to the physical sources. This option requires an LSP set or a pinned tunnel program.
+For a pinned program the edges must lead from its single head to distinct physical
+sources and cover every up tunnel's first edge, even when capture is off.
 
 - Plan sets in rank order. The design demand counts the eligible full offer for each
   set. Zero design installs no slots. A claim using tunnel routing directly without

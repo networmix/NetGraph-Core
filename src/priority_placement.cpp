@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "netgraph/core/detail/edge_amounts.hpp"
+#include "netgraph/core/detail/forwarding_replay.hpp"
 #include "netgraph/core/detail/policy_engine.hpp"
 #include "netgraph/core/detail/priority_capture.hpp"
 #include "netgraph/core/detail/priority_flow.hpp"
@@ -1064,6 +1065,9 @@ PriorityPlacement place_priority(std::shared_ptr<const Graph> graph,
     }
     const auto prepared = owner.evaluate(0, std::nullopt, OutputOptions {.program = true});
     const auto* original = std::get_if<Pinned>(&claim.routing);
+    if (!claim.synthetic_ingress.empty()) {
+      detail::ingress_sources(*graph, *prepared.program, claim.synthetic_ingress);
+    }
     FlowPolicyConfig cfg {Pinned {prepared.program, original ? original->black_holes : nullptr}, Admission::Lossless};
     rows[i].fixed = std::make_unique<FlowPolicy>(entry, claim.sources, claim.destinations, std::move(cfg), claim.eligibility.get());
     rows[i].empty_outcome = engine.reachable_sources.empty() ? Termination::NoRoute : prepared.termination;
@@ -1216,9 +1220,6 @@ PriorityPlacement place_priority(std::shared_ptr<const Graph> graph,
             const auto& t = tunnels[j];
             if (!t.edges) continue;
             const auto e = t.edges->front();
-            if (std::ranges::find(claim.synthetic_ingress, e) == claim.synthetic_ingress.end()) {
-              throw std::invalid_argument("pinned tunnel does not start on a listed synthetic ingress");
-            }
             offered[static_cast<std::size_t>(heads[static_cast<std::size_t>(e)])] += row.by_tunnel[j].delivered;
           }
           for (std::size_t n = 0; n < offered.size(); ++n) {

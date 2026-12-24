@@ -14,6 +14,10 @@
 
 namespace netgraph::core::detail {
 
+// Validate the installed tunnel paths and return sorted physical sources.
+NETGRAPH_CORE_REPLAY_INTERNAL std::vector<NodeId> ingress_sources(
+    const Graph& graph, const ForwardingProgram& program, std::vector<EdgeId> ingress);
+
 struct NETGRAPH_CORE_REPLAY_INTERNAL ReplayOptions {
   std::vector<NodeId> repair;
   std::vector<NodeId> switches;

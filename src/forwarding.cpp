@@ -2461,6 +2461,37 @@ std::vector<ProgramFlow> lossy(std::span<const ForwardingDemand> demands, const 
   return joint_lossy(views, injections, free);
 }
 
+std::vector<NodeId> ingress_sources(const Graph& graph, const ForwardingProgram& program, std::vector<EdgeId> ingress) {
+  const auto& p = ProgramAccess::data(program);
+  const auto tails = graph.edge_sources(), targets = graph.edge_destinations();
+  std::vector<NodeId> sources;
+  if (p.sources.size() != 1 || !p.split_contexts.empty()) {
+    throw std::invalid_argument("synthetic_ingress requires a tunnel program with one synthetic head");
+  }
+  for (EdgeId e : ingress) {
+    if (e < 0 || e >= graph.num_edges()) throw std::invalid_argument("synthetic_ingress edge is out of range");
+    const auto i = static_cast<std::size_t>(e);
+    if (tails[i] != p.sources.front() || targets[i] == p.sources.front() ||
+        std::binary_search(p.destinations.begin(), p.destinations.end(), targets[i])) {
+      throw std::invalid_argument("synthetic_ingress must lead from the program head to a physical source");
+    }
+    sources.push_back(targets[i]);
+  }
+  std::sort(ingress.begin(), ingress.end());
+  std::sort(sources.begin(), sources.end());
+  if (std::adjacent_find(sources.begin(), sources.end()) != sources.end()) {
+    throw std::invalid_argument("synthetic_ingress must have distinct physical sources");
+  }
+  for (const auto& tunnel : p.tunnels) {
+    if (tunnel.status != TunnelStatus::Up) continue;
+    const auto path = path_of(tunnel);
+    if (path.empty() || !std::binary_search(ingress.begin(), ingress.end(), path.front())) {
+      throw std::invalid_argument("tunnel path does not start on a listed synthetic_ingress edge");
+    }
+  }
+  return sources;
+}
+
 namespace {
 
 struct ReplayView {
@@ -2487,30 +2518,9 @@ ReplayView make_replay_view(const Graph& graph, const ForwardingReplay& replay, 
   v.black_holes = has_black_holes(down) ? down : nullptr;
   const auto& p = *v.data;
   const bool pool = !replay.synthetic_ingress.empty();
-  std::vector<EdgeId> ingress = replay.synthetic_ingress;
-  const auto tails = graph.edge_sources();
   const auto targets = graph.edge_destinations();
-  if (pool) {
-    if (p.sources.size() != 1 || !p.split_contexts.empty()) {
-      throw std::invalid_argument("synthetic_ingress requires a tunnel program with one synthetic head");
-    }
-    for (EdgeId e : ingress) {
-      if (e < 0 || e >= graph.num_edges()) throw std::invalid_argument("synthetic_ingress edge is out of range");
-      const auto i = static_cast<std::size_t>(e);
-      if (tails[i] != p.sources.front() || targets[i] == p.sources.front() ||
-          std::binary_search(p.destinations.begin(), p.destinations.end(), targets[i])) {
-        throw std::invalid_argument("synthetic_ingress must lead from the program head to a physical source");
-      }
-      r.sources.push_back(targets[i]);
-    }
-    std::sort(ingress.begin(), ingress.end());
-    std::sort(r.sources.begin(), r.sources.end());
-    if (std::adjacent_find(r.sources.begin(), r.sources.end()) != r.sources.end()) {
-      throw std::invalid_argument("synthetic_ingress must have distinct physical sources");
-    }
-  } else {
-    r.sources.assign(p.sources.begin(), p.sources.end());
-  }
+  if (pool) r.sources = ingress_sources(graph, *replay.program, replay.synthetic_ingress);
+  else r.sources.assign(p.sources.begin(), p.sources.end());
   r.offered.assign(r.sources.size(), -1);
   Amount total = 0;
   for (const auto& [source, amount] : replay.injections) {
@@ -2550,9 +2560,6 @@ ReplayView make_replay_view(const Graph& graph, const ForwardingReplay& replay, 
       if (tunnel.status != TunnelStatus::Up) continue;
       const auto path = path_of(tunnel);
       if (pool) {
-        if (path.empty() || !std::binary_search(ingress.begin(), ingress.end(), path.front())) {
-          throw std::invalid_argument("tunnel path does not start on a listed synthetic_ingress edge");
-        }
         head = targets[static_cast<std::size_t>(path.front())];
       }
       if (std::any_of(path.begin(), path.end(), is_down)) {

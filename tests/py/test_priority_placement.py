@@ -6,7 +6,7 @@ from fractions import Fraction
 import pytest
 from helpers import plain as plain_result
 from priority_oracle import Pool, place
-from test_programs import path
+from test_programs import path, tunnels
 
 import netgraph_core as core
 
@@ -690,3 +690,13 @@ def test_controller_paths_follow_next_node_then_input_position():
             switchover=[0],
         )
         assert failed.delivered == 3
+
+
+@pytest.mark.parametrize("capture", [False, True])
+@pytest.mark.parametrize("ingress", [[1], [0, 0], [0, 2], [3]])
+def test_pinned_ingress_checked_before_placement(capture, ingress):
+    g, _ = graph(4, [(0, 1, 6, 1), (0, 2, 6, 1), (1, 3, 6, 1)])
+    pinned = core.Pinned(tunnels(g, [0], [3], [(0, [0, 2], 1)]))
+    claim = core.Claim(0, 3, 6, pinned, synthetic_ingress=ingress)
+    with pytest.raises(ValueError, match="synthetic_ingress"):
+        core.place_priority(g, {0: claim}, outputs=core.OutputOptions(program=capture))
