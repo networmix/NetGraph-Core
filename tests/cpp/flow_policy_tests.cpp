@@ -326,12 +326,8 @@ TEST(FlowPolicyConfig, EnumValuesOutsideTheirEnumerationAreRejected) {
       EXPECT_EQ(error_of([&] { (void)evaluate_pairs(*g, pairs, co, {}, 1); }), text);
     }
   }
-  // The kernel check, the search and the cache's key.
-  const auto bad_allocation = static_cast<RouteAllocation>(99);
+  // The search and the cache key.
   const auto bad_direction = static_cast<Direction>(99);
-  EXPECT_TRUE(contains(error_of([&] { detail::check_kernel(bad_allocation, Admission::Lossless); }), "allocation: 99"));
-  EXPECT_TRUE(contains(error_of([&] { detail::check_kernel(RouteAllocation::Optimized, static_cast<Admission>(99)); }),
-                       "admission: 99"));
   {
     SpfOptions o(Direction::Forward);
     o.direction = bad_direction;

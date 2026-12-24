@@ -85,13 +85,6 @@ void highest_averages(U128 total, std::span<const Amount> weights, std::span<U12
 
 // ---------------------------------------------------------------- plans
 
-// Throws std::invalid_argument for a value outside its enumeration and for the unsupported
-// combination (Lossy with Optimized: "OPTIMIZED requires admission=LOSSLESS").
-void check_kernel(RouteAllocation allocation, Admission admission);
-// The combination rule of check_kernel alone, for a caller that has already checked the
-// enumerations (check_config).
-void check_kernel_combination(RouteAllocation allocation, Admission admission);
-
 // Where a Weighted plan's member weights come from (ignored by the other kernels): Capacity, the
 // static capacity; Explicit, `values` per EdgeId (one entry per edge; a positive weight on an edge
 // of capacity 0 is 0); ResidualSnapshot, `values` aligned with the route's edges in ascending
@@ -192,17 +185,9 @@ private:
 // in ascending EdgeId): Optimized and Equal every route edge (an edge of capacity 0 is a
 // member that carries nothing: Equal still gives it its round-robin share), Weighted the
 // edges of positive weight, with those weights; Lossy keeps its kernel's membership. The members
-// are pruned to the walks from `source` to the destination set (none leaving a destination) and
-// given their topological structure, in one pass. With `cost`, the route's minimum walk cost
-// (min_route_cost) is computed in the same pass when every route edge is a member. `destinations`
-// ascending and disjoint from `source`.
-[[nodiscard]] PreparedRoute prepare_route(const Graph& graph, RouteAllocation allocation, Admission admission,
-                                   const WeightSource& weights, NodeId source, std::span<const NodeId> destinations,
-                                   const PredecessorDAG& route, Cost* cost = nullptr);
-// The same plan with several roots (from_dag's pooled program; ShortestPaths builds its own
-// with prepare_shortest_path_routes): members are pruned to walks from any root to the destination
-// set; `roots` ascending and disjoint from `destinations`.
-[[nodiscard]] PreparedRoute prepare_route(const Graph& graph, RouteAllocation allocation, Admission admission,
+// are pruned to walks from any root to the destination set, with none leaving a destination.
+// The roots and destinations are ascending and disjoint.
+[[nodiscard]] PreparedRoute prepare_route(const Graph& graph, RouteAllocation allocation,
                                    const WeightSource& weights, std::span<const NodeId> roots,
                                    std::span<const NodeId> destinations, const PredecessorDAG& route);
 

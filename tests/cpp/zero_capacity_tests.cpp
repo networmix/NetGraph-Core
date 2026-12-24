@@ -447,7 +447,7 @@ TEST(ZeroCapacity, WeightedRoutePlansKeepOnlyPositiveEdges) {
   const auto g = ordered(4, {{0, 1, 0, 1}, {0, 1, 4, 1}, {0, 2, 3, 1}, {1, 3, 5, 1}, {2, 3, 0, 1}});
   const NodeId dst[1] = {3};
   auto plan = [&](std::vector<EdgeId> edges, Cost& cost) {
-    return detail::prepare_route(*g, RouteAllocation::Weighted, Admission::Lossless, detail::WeightSource {}, 0, dst,
+    return detail::prepare_supplied_route(*g, RouteAllocation::Weighted, WeightBasis::Capacity, {}, 0, dst,
                              *dag_of(*g, std::move(edges)), &cost);
   };
   Cost cost = -1;

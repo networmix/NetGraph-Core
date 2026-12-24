@@ -1999,7 +1999,7 @@ TEST(ProgramLayouts, RestrictedPlanOwnsItsBlock) {
   const auto mask = g->eligibility({}, std::vector<EdgeId> {3, 7});
   auto plan_of = [&](NodeId root, NodeId dst, std::vector<EdgeId> edges) {
     const auto dag = detail::PredecessorDAGBuilder::of_edges(*g, edges);
-    return detail::prepare_route(*g, EB, LOSSLESS, detail::WeightSource {}, root, std::vector<NodeId> {dst}, dag);
+    return detail::prepare_route(*g, EB, detail::WeightSource {}, std::vector<NodeId> {root}, std::vector<NodeId> {dst}, dag);
   };
   std::optional<detail::PreparedRoute> source(plan_of(0, 3, {0, 1, 2, 3}));
   const auto restricted = detail::restrict_prepared_route(*g, *source, v({0}), v({3}), &mask);

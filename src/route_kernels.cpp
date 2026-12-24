@@ -131,18 +131,6 @@ void round_robin_increments(const Counter128& total, Amount v, std::span<Amount>
 
 // ---------------------------------------------------------------- plans
 
-void check_kernel_combination(RouteAllocation allocation, Admission admission) {
-  if (admission == Admission::Lossy && allocation == RouteAllocation::Optimized) {
-    throw std::invalid_argument("OPTIMIZED requires admission=LOSSLESS");
-  }
-}
-
-void check_kernel(RouteAllocation allocation, Admission admission) {
-  check_member(allocation, "allocation");
-  check_member(admission, "admission");
-  check_kernel_combination(allocation, admission);
-}
-
 PreparedRoute::Layout PreparedRoute::point(std::size_t num_roots, std::size_t num_dsts, std::size_t positions,
                                      std::size_t num_members) noexcept {
   std::int32_t* at = store_.data();
@@ -595,9 +583,25 @@ std::vector<Cost> min_route_costs(const Graph& graph, const PredecessorDAG& rout
 
 namespace {
 
-PreparedRoute plan_of(const Graph& graph, RouteAllocation allocation, Admission admission, const WeightSource& weights,
-                   std::span<const NodeId> roots, std::span<const NodeId> destinations, const PredecessorDAG& route, Cost* cost) {
-  check_kernel(allocation, admission);
+// Snapshot values can be indexed by route position or by edge. Only explicit
+// weights are masked by static capacity. A bulk snapshot is read separately.
+Amount edge_weight(WeightBasis basis, std::span<const Amount> capacity, std::span<const Amount> values,
+                   EdgeId edge, std::span<const EdgeId> route = {}) {
+  const auto i = static_cast<std::size_t>(edge);
+  switch (basis) {
+    case WeightBasis::Capacity: return capacity[i];
+    case WeightBasis::Explicit: return capacity[i] > 0 ? values[i] : 0;
+    case WeightBasis::ResidualSnapshot:
+      return values[route.empty() ? i : static_cast<std::size_t>(std::lower_bound(route.begin(), route.end(), edge) - route.begin())];
+  }
+  return 0;
+}
+
+} // namespace
+
+PreparedRoute prepare_route(const Graph& graph, RouteAllocation allocation, const WeightSource& weights,
+                            std::span<const NodeId> roots, std::span<const NodeId> destinations, const PredecessorDAG& route) {
+  check_member(allocation, "allocation");
   const auto edges = PredecessorDAGBuilder::ascending(route);
   const bool weighted = allocation == RouteAllocation::Weighted;
   const bool by_view = weighted && weights.basis == WeightBasis::ResidualSnapshot;
@@ -613,29 +617,16 @@ PreparedRoute plan_of(const Graph& graph, RouteAllocation allocation, Admission 
   plan.allocation = allocation;
   plan.local_weights = weighted && weights.basis == WeightBasis::Explicit;
   plan.support_edges.assign(edges.begin(), edges.end());
-  // A route edge's Weighted weight: its static capacity, its explicit weight (0 on an edge of
-  // capacity 0) or its creation view (the route ascends: a binary search).
-  auto weight = [&](EdgeId e) -> Amount {
-    const auto ei = static_cast<std::size_t>(e);
-    switch (weights.basis) {
-      case WeightBasis::Capacity: return capacity[ei];
-      case WeightBasis::Explicit: return capacity[ei] >= 1 ? weights.values[ei] : 0;
-      case WeightBasis::ResidualSnapshot:
-        return weights.values[static_cast<std::size_t>(std::lower_bound(edges.begin(), edges.end(), e) - edges.begin())];
-    }
-    return 0;
-  };
+  auto weight = [&](EdgeId e) { return edge_weight(weights.basis, capacity, weights.values, e, edges); };
   // Membership: Optimized and Equal every route edge (an edge of capacity 0 is a member
   // that carries nothing), Weighted the edges of positive weight.
   auto member = [&](EdgeId e) { return !weighted || weight(e) >= 1; };
   if (plan.local_weights) {
-    build_split(graph, route, roots, destinations, EveryEdge {}, &plan, cost, member);
+    build_split(graph, route, roots, destinations, EveryEdge {}, &plan, nullptr, member);
   } else {
-    build_split(graph, route, roots, destinations, member, &plan, cost);
+    build_split(graph, route, roots, destinations, member, &plan, nullptr);
   }
   prepare_split_order(graph, plan);
-  // The route's cost is the members' only when every route edge is a member.
-  if (cost != nullptr && plan.forwarding_edges.size() != plan.support_edges.size()) *cost = min_route_cost(graph, route, roots[0], destinations);
   if (weighted) {
     plan.weights.resize(plan.forwarding_edges.size());
     for (std::size_t m = 0; m < plan.forwarding_edges.size(); ++m) plan.weights[m] = weight(plan.forwarding_edges[m]);
@@ -643,21 +634,9 @@ PreparedRoute plan_of(const Graph& graph, RouteAllocation allocation, Admission 
   return plan;
 }
 
-} // namespace
-
-PreparedRoute prepare_route(const Graph& graph, RouteAllocation allocation, Admission admission, const WeightSource& weights,
-                     NodeId source, std::span<const NodeId> destinations, const PredecessorDAG& route, Cost* cost) {
-  return plan_of(graph, allocation, admission, weights, {&source, 1}, destinations, route, cost);
-}
-
-PreparedRoute prepare_route(const Graph& graph, RouteAllocation allocation, Admission admission, const WeightSource& weights,
-                     std::span<const NodeId> roots, std::span<const NodeId> destinations, const PredecessorDAG& route) {
-  return plan_of(graph, allocation, admission, weights, roots, destinations, route, nullptr);
-}
-
 PreparedRoute prepare_supplied_route(const Graph& graph, RouteAllocation allocation, WeightBasis basis, std::span<const Amount> edge_values,
                            NodeId source, std::span<const NodeId> destinations, const PredecessorDAG& dag, Cost* cost) {
-  check_kernel(allocation, Admission::Lossless);
+  check_member(allocation, "allocation");
   const auto capacity = graph.edge_capacity_units();
   PreparedRoute plan;
   plan.allocation = allocation;
@@ -668,15 +647,7 @@ PreparedRoute prepare_supplied_route(const Graph& graph, RouteAllocation allocat
     prepare_split_order(graph, plan);
     return plan;
   }
-  auto weight = [&](EdgeId e) -> Amount {
-    const auto ei = static_cast<std::size_t>(e);
-    switch (basis) {
-      case WeightBasis::Capacity: return capacity[ei];
-      case WeightBasis::Explicit: return capacity[ei] >= 1 ? edge_values[ei] : 0;
-      case WeightBasis::ResidualSnapshot: return edge_values[ei];
-    }
-    return 0;
-  };
+  auto weight = [&](EdgeId e) { return edge_weight(basis, capacity, edge_values, e); };
   // When every route edge has a positive weight the members are the route itself; otherwise a
   // second pass applies the weights (the route and its cost stay).
   if (std::all_of(plan.support_edges.begin(), plan.support_edges.end(), [&](EdgeId e) { return weight(e) >= 1; })) {
@@ -942,7 +913,7 @@ std::vector<EdgeId> shortest_path_routes(const Graph& graph, const PredecessorDA
 ShortestPathPreparation prepare_shortest_path_routes(const Graph& graph, const PredecessorDAG& support,
     std::span<const NodeId> roots, std::span<const NodeId> destinations, const RouteChoice& choice,
     PriorityReader view, RouteAllocation allocation, const WeightSource& weights, const AvailableCapacityFn& snapshot) {
-  check_kernel(allocation, Admission::Lossless);
+  check_member(allocation, "allocation");
   const bool weighted = allocation == RouteAllocation::Weighted;
   if (weighted && weights.basis == WeightBasis::Explicit &&
       weights.values.size() != static_cast<std::size_t>(graph.num_edges())) {
@@ -1027,8 +998,7 @@ ShortestPathPreparation prepare_shortest_path_routes(const Graph& graph, const P
     else {
       const auto capacity = graph.edge_capacity_units();
       for (std::size_t k = 0; k < edges.size(); ++k) {
-        const auto e = static_cast<std::size_t>(edges[k]);
-        plan.weights[k] = weights.basis == WeightBasis::Explicit && capacity[e] != 0 ? weights.values[e] : capacity[e];
+        plan.weights[k] = edge_weight(weights.basis, capacity, weights.values, edges[k]);
       }
     }
   }

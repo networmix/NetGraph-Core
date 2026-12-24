@@ -230,7 +230,7 @@ std::shared_ptr<const ForwardingProgram> pooled_dag_program(
     const WeightSource& weights, std::vector<ProgramEntry> entries) {
   // Equal and Weighted take either admission: the plan is the same for both.
   auto plan = std::make_shared<const PreparedRoute>(
-      prepare_route(graph, allocation, Admission::Lossless, weights, roster, destinations, dag));
+      prepare_route(graph, allocation, weights, roster, destinations, dag));
   return shortest_path_program(graph, sources, destinations, roster, std::move(plan), std::move(entries));
 }
 

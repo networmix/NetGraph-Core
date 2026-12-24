@@ -98,7 +98,6 @@ inline std::tuple<std::int64_t, std::int64_t, std::int64_t, std::int64_t, std::i
 }
 
 // The kernel-combination errors of the configuration check.
-inline const std::string kLossyKernelError = "OPTIMIZED requires admission=LOSSLESS";
 
 inline Graph make_graph(std::int32_t n, const std::vector<InEdge>& edges, double q = 1.0) {
   std::vector<NodeId> src, dst;

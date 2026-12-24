@@ -97,7 +97,7 @@ TEST(KernelPlanBlock, CopiesAndMovesKeepTheirOwnViews) {
   const auto dag = PredecessorDAGBuilder::of_edges(g, all_ids(g));
   const std::vector<NodeId> dsts = {3};
   const PreparedRoute original =
-      prepare_route(g, RouteAllocation::Weighted, Admission::Lossless, WeightSource {}, 0, dsts, dag);
+      prepare_route(g, RouteAllocation::Weighted, WeightSource {}, std::vector<NodeId> {0}, dsts, dag);
   ASSERT_EQ(original.topological_order.size(), 4U);
   ASSERT_EQ(original.edge_destination_positions.size(), 4U);
   ASSERT_EQ(vec(original.destinations), dsts);
@@ -128,7 +128,7 @@ TEST(KernelPlanBlock, CopiesAndMovesKeepTheirOwnViews) {
   assigned = copy;
   expect_same_plan(assigned, original, "copy assignment");
   EXPECT_TRUE(own_block(assigned, copy));
-  PreparedRoute target = prepare_route(g, RouteAllocation::Equal, Admission::Lossless, WeightSource {}, 1, dsts, dag);
+  PreparedRoute target = prepare_route(g, RouteAllocation::Equal, WeightSource {}, std::vector<NodeId> {1}, dsts, dag);
   target = std::move(moved);
   expect_same_plan(target, original, "move assignment");
   EXPECT_TRUE(moved.topological_order.empty() && moved.destinations.empty() && moved.edge_destination_positions.empty() && moved.is_destination.empty() &&
@@ -153,7 +153,7 @@ TEST(KernelPlanBlock, ACopyOutlivesItsSource) {
   auto chain = [&](NodeId src, NodeId dst) {
     const std::vector<EdgeId> edges = src == 0 ? std::vector<EdgeId> {0, 1} : std::vector<EdgeId> {2, 3};
     const auto dag = PredecessorDAGBuilder::of_edges(g, edges);
-    return prepare_route(g, RouteAllocation::Equal, Admission::Lossless, WeightSource {}, src,
+    return prepare_route(g, RouteAllocation::Equal, WeightSource {}, std::vector<NodeId> {src},
                      std::vector<NodeId> {dst}, dag);
   };
   for (const bool assign : {false, true}) {
@@ -186,7 +186,7 @@ TEST(TestHelpers, PlanDifferencesNameEveryField) {
   const auto dag = PredecessorDAGBuilder::of_edges(g, all_ids(g));
   const std::vector<NodeId> dsts = {3};
   const PreparedRoute plan =
-      prepare_route(g, RouteAllocation::Weighted, Admission::Lossless, WeightSource {}, 0, dsts, dag);
+      prepare_route(g, RouteAllocation::Weighted, WeightSource {}, std::vector<NodeId> {0}, dsts, dag);
   ASSERT_EQ(plan.weights.size(), 4U);
   EXPECT_EQ(plan_differences(plan, plan), std::vector<std::string> {});
   // The views' changed copies live here, as the plan's own views live in its block.
@@ -464,7 +464,7 @@ TEST(RosterRoutes, CollapseUsesCreationScoresAndLowestEdgeIdOnTies) {
   const auto collapse = make_graph(4, {{0, 2, 100, 1}, {1, 2, 100, 1}, {2, 3, 1, 1}, {2, 3, 10, 1}});
   const PriorityValues cv {&collapse, choice.tie_break, {}};
   const auto U = shortest_path_routes(collapse, *all_edges(collapse), roots, dsts, choice, PriorityReader::of(cv));
-  const auto cp = prepare_route(collapse, RouteAllocation::Equal, Admission::Lossless, {}, roots, dsts,
+  const auto cp = prepare_route(collapse, RouteAllocation::Equal, {}, roots, dsts,
       PredecessorDAGBuilder::of_edges(collapse, U));
   EXPECT_EQ(max_lossless_offer(cp, member_capacities(collapse, cp)).value, 10);
 }
@@ -479,7 +479,7 @@ TEST(RosterRoutes, CanonicalTreeDropsUnusedBranchesAndChoosesFewestHops) {
   const auto got = shortest_path_routes(g, support, roots, dsts, {RouteTieBreak::FewerHops, false, true}, {});
   EXPECT_EQ(ids_to_input(g, got), (std::vector<std::int32_t> {0, 2, 3, 4}));
   const auto route = PredecessorDAGBuilder::of_edges(g, got);
-  const auto plan = prepare_route(g, RouteAllocation::Equal, Admission::Lossless, {}, roots, dsts, route);
+  const auto plan = prepare_route(g, RouteAllocation::Equal, {}, roots, dsts, route);
   EXPECT_EQ(max_lossless_offer(plan, member_capacities(g, plan)).value, 6);
   const auto one = shortest_path_routes(g, support, std::vector<NodeId> {0}, dsts,
       {RouteTieBreak::FewerHops, false, true}, {});
@@ -516,7 +516,7 @@ TEST(RosterRoutes, NestedRootsKeepDistinctFullWidthCostsAndAddTheirInjection) {
   EXPECT_EQ(min_route_costs(g, *route, roots, dsts), (std::vector<Cost> {5, 3}));
   const auto edges = shortest_path_routes(g, *route, roots, dsts, {}, {});
   EXPECT_EQ(edges, all_ids(g));
-  const auto plan = prepare_route(g, RouteAllocation::Equal, Admission::Lossless, {}, roots, dsts, *route);
+  const auto plan = prepare_route(g, RouteAllocation::Equal, {}, roots, dsts, *route);
   std::vector<Amount> amounts(plan.forwarding_edges.size());
   ASSERT_TRUE(allocate(plan, 7, amounts));
   EXPECT_EQ(amounts, (std::vector<Amount> {4, 7}));
@@ -553,7 +553,7 @@ TEST(RosterRoutes, WeightedMembersDoNotChangeUnprunedRoutesAndCosts) {
   EXPECT_EQ(U, all_ids(g));
   const auto weights = to_ids(g, std::vector<Amount> {1, 1, 1, 0});
   const auto dag = PredecessorDAGBuilder::of_edges(g, U);
-  const auto plan = prepare_route(g, RouteAllocation::Weighted, Admission::Lossless,
+  const auto plan = prepare_route(g, RouteAllocation::Weighted,
       {WeightBasis::Explicit, weights}, std::vector<NodeId> {0}, std::vector<NodeId> {1}, dag);
   EXPECT_EQ(ids_to_input(g, plan.forwarding_edges), (std::vector<std::int32_t> {0, 1, 2}));
   EXPECT_EQ(plan.support_edges, U);
@@ -564,7 +564,7 @@ TEST(RosterRoutes, WeightedMembersDoNotChangeUnprunedRoutesAndCosts) {
   // unit at T=2, so Lossless admits only 1. The route and cost remain present for that root.
   const auto block = make_graph(3, {{0, 2, 10, 1}, {1, 2, 10, 1}});
   const std::vector<Amount> bw {1, 0};
-  const auto bp = prepare_route(block, RouteAllocation::Weighted, Admission::Lossless,
+  const auto bp = prepare_route(block, RouteAllocation::Weighted,
       {WeightBasis::Explicit, bw}, std::vector<NodeId> {0, 1}, std::vector<NodeId> {2}, *all_edges(block));
   EXPECT_EQ(std::vector<std::int32_t>(bp.source_positions.begin(), bp.source_positions.end()), (std::vector<std::int32_t> {0, -1}));
   EXPECT_EQ(max_lossless_offer(bp, member_capacities(block, bp)).value, 1);
@@ -574,7 +574,7 @@ TEST(RosterRoutes, WeightedMembersDoNotChangeUnprunedRoutesAndCosts) {
   // H(12,[3,9])=(3,9) fits exactly; equal capacity weights would admit only 6.
   const auto snapshot = make_graph(2, {{0, 1, 10, 1}, {0, 1, 10, 1}});
   const std::vector<Amount> free {3, 9};
-  const auto frozen = prepare_route(snapshot, RouteAllocation::Weighted, Admission::Lossless,
+  const auto frozen = prepare_route(snapshot, RouteAllocation::Weighted,
       {WeightBasis::ResidualSnapshot, free}, std::vector<NodeId> {0}, std::vector<NodeId> {1}, *all_edges(snapshot));
   EXPECT_EQ(frozen.weights, free);
   EXPECT_EQ(max_lossless_offer(frozen, free).value, 12);

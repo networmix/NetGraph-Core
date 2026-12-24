@@ -205,13 +205,13 @@ std::vector<Amount> dense_input(const Graph& g, const PreparedRoute& plan, const
 // default) or the capacities (Capacity).
 PreparedRoute plan_of(const Graph& g, RouteAllocation p, NodeId src, std::vector<NodeId> dsts,
                    std::vector<EdgeId> route, const std::vector<Amount>& view,
-                   WeightBasis basis = WeightBasis::ResidualSnapshot, Admission adm = Admission::Lossless) {
+                   WeightBasis basis = WeightBasis::ResidualSnapshot) {
   std::sort(route.begin(), route.end());
   std::vector<Amount> on_route;  // the creation view is route-aligned
   for (EdgeId e : route) on_route.push_back(view[static_cast<std::size_t>(e)]);
   const WeightSource weights {basis, basis == WeightBasis::ResidualSnapshot ? std::span<const Amount>(on_route)
                                                                              : std::span<const Amount> {}};
-  return prepare_route(g, p, adm, weights, src, dsts, PredecessorDAGBuilder::of_edges(g, route));
+  return prepare_route(g, p, weights, {&src, 1}, dsts, PredecessorDAGBuilder::of_edges(g, route));
 }
 
 // The route cost of a plan's route (its record's route).
@@ -641,49 +641,12 @@ TEST(Apportion, HamiltonHoleControl) {
   EXPECT_EQ(dense_input(g, plan, at3), (std::vector<Amount>{0, 2, 1}));
 }
 
-// The kernel entries keep their complete check: with several defects at once, one error, the
-// first in the order allocation, admission, then the combination Lossy with Optimized; at
-// check_kernel and at the two entries that call it. Weighted takes no tie score (its weights come
-// from a WeightSource), so Headroom is no kernel defect.
-TEST(Plans, KernelEntriesReportTheFirstDefectInOrder) {
-  const auto bad_allocation = static_cast<RouteAllocation>(99);
-  const auto bad_admission = static_cast<Admission>(98);
-  struct Case {
-    RouteAllocation k;
-    Admission a;
-    std::string error;
-  };
-  const std::vector<Case> cases = {
-      {bad_allocation, bad_admission, "allocation: 99 is not a value of RouteAllocation"},
-      {bad_allocation, Admission::Lossy, "allocation: 99 is not a value of RouteAllocation"},
-      {RouteAllocation::Optimized, bad_admission, "admission: 98 is not a value of Admission"},
-      {RouteAllocation::Optimized, Admission::Lossy, kLossyKernelError},
-      {RouteAllocation::Weighted, Admission::Lossy, ""},
-      {RouteAllocation::Weighted, Admission::Lossless, ""},
-  };
+TEST(Plans, RejectInvalidAllocation) {
   const auto g = make_graph(3, {{0, 1, 2, 1}, {1, 2, 2, 1}});
   const auto support = all_edges(g);
-  const std::vector<NodeId> dsts = {2};
-  for (const auto& c : cases) {
-    EXPECT_EQ(error_of([&] { check_kernel(c.k, c.a); }), c.error);
-    EXPECT_EQ(error_of([&] { (void)prepare_route(g, c.k, c.a, WeightSource {}, 0, dsts, *support); }), c.error);
-  }
-}
-
-// check_config's part of the kernel check: the one combination only, never a domain, which the
-// configuration has checked under its own field names just before.
-TEST(Plans, TheCombinationRuleAloneChecksNoDomain) {
-  const auto bad_allocation = static_cast<RouteAllocation>(99);
-  const auto bad_admission = static_cast<Admission>(98);
-  EXPECT_EQ(error_of([&] { check_kernel_combination(RouteAllocation::Optimized, Admission::Lossy); }), kLossyKernelError);
-  EXPECT_EQ(error_of([&] { check_kernel_combination(bad_allocation, bad_admission); }), "");
-  for (auto k : {RouteAllocation::Optimized, RouteAllocation::Weighted, RouteAllocation::Equal}) {
-    for (auto a : {Admission::Lossless, Admission::Lossy}) {
-      const bool rejected = a == Admission::Lossy && k == RouteAllocation::Optimized;
-      EXPECT_EQ(error_of([&] { check_kernel_combination(k, a); }).empty(), !rejected);
-      EXPECT_EQ(error_of([&] { check_kernel_combination(k, a); }), error_of([&] { check_kernel(k, a); }));
-    }
-  }
+  EXPECT_EQ(error_of([&] {
+    (void)prepare_route(g, static_cast<RouteAllocation>(99), {}, std::vector<NodeId> {0}, std::vector<NodeId> {2}, *support);
+  }), "allocation: 99 is not a value of RouteAllocation");
 }
 
 TEST(Plans, MembershipByKernelAndPriority) {
@@ -705,14 +668,6 @@ TEST(Plans, MembershipByKernelAndPriority) {
   auto wc = plan_of(g, RouteAllocation::Weighted, 0, {1}, all_ids(g), view, WeightBasis::Capacity);
   EXPECT_EQ(wc.forwarding_edges, (std::vector<EdgeId>{inv[0], inv[1]}));
   EXPECT_EQ(wc.weights, (std::vector<Amount>{4, 4}));
-  // Lossy keeps its kernel's membership and weights.
-  for (const auto& [kernel, prio, lossless] : {std::tuple {RouteAllocation::Equal, WeightBasis::ResidualSnapshot, &eb},
-                                               std::tuple {RouteAllocation::Weighted, WeightBasis::ResidualSnapshot, &wr},
-                                               std::tuple {RouteAllocation::Weighted, WeightBasis::Capacity, &wc}}) {
-    const auto lossy = plan_of(g, kernel, 0, {1}, all_ids(g), view, prio, Admission::Lossy);
-    EXPECT_EQ(lossy.forwarding_edges, lossless->forwarding_edges) << static_cast<int>(kernel) << " " << static_cast<int>(prio);
-    EXPECT_EQ(lossy.weights, lossless->weights) << static_cast<int>(kernel) << " " << static_cast<int>(prio);
-  }
 }
 
 TEST(Plans, SplitGraphPruning) {
@@ -833,12 +788,12 @@ TEST(Plans, SplitGraphEqualsTheWalkDefinition) {
     const auto route_edges = PredecessorDAGBuilder::ascending(route_dag);
     const auto unmasked_want = walk_members(g, std::vector<EdgeId>(route_edges.begin(), route_edges.end()), src, dsts);
     for (const auto kernel : {RouteAllocation::Optimized, RouteAllocation::Equal}) {
-      EXPECT_EQ(prepare_route(g, kernel, Admission::Lossless, WeightSource {}, src, dsts, route_dag).forwarding_edges, unmasked_want)
+      EXPECT_EQ(prepare_route(g, kernel, WeightSource {}, std::vector<NodeId> {src}, dsts, route_dag).forwarding_edges, unmasked_want)
           << "trial " << trial;
     }
     masked_differs += unmasked_want != want ? 1 : 0;
     for (const auto kernel : {RouteAllocation::Equal, RouteAllocation::Weighted, RouteAllocation::Optimized}) {
-      const auto unmasked = prepare_route(g, kernel, Admission::Lossless, WeightSource {}, src, dsts, route_dag);
+      const auto unmasked = prepare_route(g, kernel, WeightSource {}, std::vector<NodeId> {src}, dsts, route_dag);
       const auto restricted = restrict_prepared_route(g, unmasked, std::vector<NodeId> {src}, dsts, elig ? &*elig : nullptr);
       ASSERT_EQ(restricted.forwarding_edges, kernel == RouteAllocation::Weighted ? weighted_want : want) << "trial " << trial;
       EXPECT_EQ(restricted.support_edges, unmasked.support_edges);
@@ -846,14 +801,10 @@ TEST(Plans, SplitGraphEqualsTheWalkDefinition) {
       const Cost got_cost = min_route_cost(g, PredecessorDAGBuilder::of_edges(g, prune(g, route_dag, src, dsts, elig ? &*elig : nullptr)), src, dsts);
       EXPECT_EQ(got_cost, want_cost) << "trial " << trial;
       EXPECT_EQ(prune(g, usable_dag, src, dsts), want);
-      Cost plan_cost = -1;
-      const auto on_usable = prepare_route(g, kernel, Admission::Lossless, WeightSource {}, src, dsts, usable_dag, &plan_cost);
+      const auto on_usable = prepare_route(g, kernel, WeightSource {}, std::vector<NodeId> {src}, dsts, usable_dag);
       // The same plan but for its route, which is the whole allowed DAG (plan_differences,
       // test_utils.hpp).
       EXPECT_EQ(plan_differences(on_usable, restricted, false), std::vector<std::string> {}) << "trial " << trial;
-      // The plan built on the usable edges reports the same shortest-walk cost, and so does the
-      // cost pass alone.
-      EXPECT_EQ(plan_cost, want_cost) << "trial " << trial;
       EXPECT_EQ(min_route_cost(g, usable_dag, src, dsts), want_cost) << "trial " << trial;
       if (restricted.forwarding_edges.empty()) continue;
       // Topology: the source first, every member's tail before its head, members of a node
@@ -1137,7 +1088,7 @@ TEST(LossyKernel, DiamondDropsAndInfiniteInjection) {
   // A Lossy diamond: source links 10/10, tails 1/10.
   auto g = make_graph(4, {{0, 1, 10, 1}, {0, 2, 10, 1}, {1, 3, 1, 1}, {2, 3, 10, 1}});
   for (auto kernel : {RouteAllocation::Equal, RouteAllocation::Weighted}) {
-    const auto plan = plan_of(g, kernel, 0, {3}, all_ids(g), caps(g), WeightBasis::ResidualSnapshot, Admission::Lossy);
+    const auto plan = plan_of(g, kernel, 0, {3}, all_ids(g), caps(g), WeightBasis::ResidualSnapshot);
     auto w = on_members(plan, caps(g));
     auto s = lossy_step(plan, 10, w);
     EXPECT_EQ(s.offered, 10);
@@ -1154,8 +1105,7 @@ TEST(LossyKernel, DiamondDropsAndInfiniteInjection) {
   // Highest averages at every node for Lossy Weighted: Capacity weights [1, 3, 3] split 7 as
   // [1, 3, 3].
   auto g2 = make_graph(2, {{0, 1, 1, 1}, {0, 1, 3, 1}, {0, 1, 3, 1}});
-  const auto p2 = plan_of(g2, RouteAllocation::Weighted, 0, {1}, all_ids(g2), caps(g2), WeightBasis::Capacity,
-                          Admission::Lossy);
+  const auto p2 = plan_of(g2, RouteAllocation::Weighted, 0, {1}, all_ids(g2), caps(g2), WeightBasis::Capacity);
   auto s2 = lossy_step(p2, 7, on_members(p2, caps(g2)));
   EXPECT_EQ(dense_input(g2, p2, s2.edge_flows), (std::vector<Amount>{1, 3, 3}));
   EXPECT_EQ(s2.delivered, 7);
@@ -1163,8 +1113,7 @@ TEST(LossyKernel, DiamondDropsAndInfiniteInjection) {
   // dropped on it. Weighted gives it weight 0: the source has no member and injects nothing (the
   // offer is a source drop).
   auto g3 = make_graph(2, {{0, 1, 0, 1}});
-  const auto p3 = plan_of(g3, RouteAllocation::Equal, 0, {1}, all_ids(g3), caps(g3), WeightBasis::ResidualSnapshot,
-                          Admission::Lossy);
+  const auto p3 = plan_of(g3, RouteAllocation::Equal, 0, {1}, all_ids(g3), caps(g3), WeightBasis::ResidualSnapshot);
   ASSERT_EQ(p3.forwarding_edges, (std::vector<EdgeId>{0}));
   auto s3 = lossy_step(p3, 5, on_members(p3, caps(g3)));
   EXPECT_EQ(s3.offered, 5);
@@ -1172,8 +1121,7 @@ TEST(LossyKernel, DiamondDropsAndInfiniteInjection) {
   EXPECT_EQ(s3.delivered, 0);
   EXPECT_EQ(s3.edge_flows, (std::vector<Amount>{0}));
   EXPECT_EQ(s3.edge_drops, (std::vector<Amount>{5}));
-  const auto w3 = plan_of(g3, RouteAllocation::Weighted, 0, {1}, all_ids(g3), caps(g3), WeightBasis::Capacity,
-                          Admission::Lossy);
+  const auto w3 = plan_of(g3, RouteAllocation::Weighted, 0, {1}, all_ids(g3), caps(g3), WeightBasis::Capacity);
   ASSERT_TRUE(w3.forwarding_edges.empty());
   auto s4 = lossy_step(w3, 5, {});
   EXPECT_EQ(s4.offered, 5);
@@ -1204,7 +1152,7 @@ TEST(LossyKernel, RandomStepsEqualThePerNodeReference) {
     if (rng() % 3 == 0) dsts.insert(dsts.begin(), static_cast<NodeId>(1 + rng() % static_cast<std::uint32_t>(n - 2)));
     const bool weighted = trial % 2 == 1;
     const auto kernel = weighted ? RouteAllocation::Weighted : RouteAllocation::Equal;
-    const auto plan = plan_of(g, kernel, 0, dsts, all_ids(g), caps(g), WeightBasis::Capacity, Admission::Lossy);
+    const auto plan = plan_of(g, kernel, 0, dsts, all_ids(g), caps(g), WeightBasis::Capacity);
     // The split graph: every edge for Equal (a zero-capacity member takes its share and
     // drops it), the edges of positive weight (capacity) for Weighted.
     std::vector<EdgeId> usable;
