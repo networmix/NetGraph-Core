@@ -4,14 +4,24 @@
 #include <initializer_list>
 #include <memory>
 #include <span>
+#include <stdexcept>
 #include <utility>
 #include <vector>
 
-#include "netgraph/core/flow_policy.hpp"
+#include "netgraph/core/priority_placement.hpp"
 
 namespace netgraph::core {
 
-class PriorityPlacement;
+class ContendedThroughTailError : public std::invalid_argument {
+public:
+  ContendedThroughTailError(EdgeId edge, std::vector<ClaimId> claims)
+      : std::invalid_argument("contended through-tail replay is not supported"),
+        edge(edge), claims(std::move(claims)) {}
+
+  ~ContendedThroughTailError() override;
+  EdgeId edge;
+  std::vector<ClaimId> claims;
+};
 
 struct ForwardingReplay {
   std::shared_ptr<const ForwardingProgram> program {};

@@ -68,6 +68,7 @@ __all__: list[str] = [
     "Tunnel",
     "RouteDefinition",
     "ForwardingProgram",
+    "ContendedThroughTailError",
     "ForwardingConvergenceError",
     "ForwardingReplay",
     "ForwardingDelivery",
@@ -2133,6 +2134,14 @@ class ForwardingDelivery:
     def edge_flows(self) -> tuple[tuple[int, int], ...]: ...
     @property
     def source_drops(self) -> int: ...
+
+class ContendedThroughTailError(ValueError):
+    """
+    A through-tail replay lost traffic on a shared edge. claims lists all participating ranks.
+    """
+
+    edge: int
+    claims: tuple[int, ...]
 
 class ShortestPathCacheStats:
     """

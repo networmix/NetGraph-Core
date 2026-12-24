@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Replay contention** on a through-tail route raises ContendedThroughTailError with the edge and claim ranks.
 - **Shared tunnel plans** report the full design even above 64 bits. In C++, TunnelPlan uses Counter128 for design_demand and the amounts in design_by_head.
 
 ### Fixed

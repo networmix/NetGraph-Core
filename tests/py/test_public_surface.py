@@ -55,6 +55,7 @@ PUBLIC = {
     "PlacementResult",
     "SourceFlow",
     "FlowPolicy",
+    "ContendedThroughTailError",
     "ForwardingConvergenceError",
     "Place",
     "Replace",

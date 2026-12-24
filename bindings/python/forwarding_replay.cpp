@@ -88,8 +88,14 @@ void register_forwarding_replay(py::module_& m) {
       .def_property_readonly("by_source", [](const ForwardingDelivery& r) { return typed_tuple<SourceFlow>(tuple_of(r.by_source)); })
       .def_property_readonly("by_tunnel", [](const ForwardingDelivery& r) { return typed_tuple<TunnelFlow>(tuple_of(r.by_tunnel)); });
 
+  py::exception<ContendedThroughTailError> contention(m, "ContendedThroughTailError", PyExc_ValueError);
+  contention.attr("__doc__") = "A through-tail replay lost traffic on a shared edge. claims lists all participating ranks.";
+  py::dict fields;
+  fields["edge"] = "int";
+  fields["claims"] = "tuple[int, ...]";
+  contention.attr("__annotations__") = fields;
   m.def("replay_forwarding",
-      [](const std::shared_ptr<Graph>& graph, const py::object& replays, const std::shared_ptr<Eligibility>& down,
+      [error_type = py::object(contention)](const std::shared_ptr<Graph>& graph, const py::object& replays, const std::shared_ptr<Eligibility>& down,
          const py::object& local_repair, const py::object& switchover, const py::object& capacities) {
         if (!graph) throw py::type_error("graph must be a Graph");
         const auto repairs = integer_sequence<NodeId>(local_repair, "local_repair");
@@ -99,9 +105,17 @@ void register_forwarding_replay(py::module_& m) {
         const auto capacity_override = provided ? std::optional<std::span<const Amount>>(limits) : std::nullopt;
         if (py::isinstance<PriorityPlacement>(replays)) {
           const auto& placement = replays.cast<const PriorityPlacement&>();
-          return delivery_tuple(native_call([&] {
-            return detail::PriorityReplay::deliver(*graph, placement, down.get(), repairs, switches, capacity_override);
-          }));
+          try {
+            return delivery_tuple(native_call([&] {
+              return detail::PriorityReplay::deliver(*graph, placement, down.get(), repairs, switches, capacity_override);
+            }));
+          } catch (const ContendedThroughTailError& ex) {
+            auto error = error_type(ex.what());
+            error.attr("edge") = int_object(ex.edge);
+            error.attr("claims") = amounts_tuple(ex.claims);
+            PyErr_SetObject(error_type.ptr(), error.ptr());
+            throw py::error_already_set();
+          }
         }
         if (provided && limits.empty() && graph->num_edges() != 0) {
           // Keep the explicit empty override's error ahead of Python row conversion.

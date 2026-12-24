@@ -2748,7 +2748,9 @@ capture raises `ValueError("priority was not captured")`. A captured priority th
 that order.
 If a claim sends traffic through one active tail to another, replay rejects contention
 on a link used by that row when several rows use the link and traffic drops there
-(`ValueError("contended through-tail replay is not supported")`).
+with `ContendedThroughTailError` (a `ValueError`). Its `edge` is the lowest such
+EdgeId and `claims` lists the ranks with traffic carried or dropped there in
+ascending order (a tuple in Python).
 
 ### Configuration and call errors
 

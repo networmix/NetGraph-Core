@@ -66,6 +66,7 @@
 
 // A single vtable and type_info for exception matching across the core and its binding.
 netgraph::core::ForwardingConvergenceError::~ForwardingConvergenceError() = default;
+netgraph::core::ContendedThroughTailError::~ContendedThroughTailError() = default;
 
 namespace netgraph::core::detail {
 
@@ -2806,7 +2807,8 @@ ReplayView make_mesh_view(const Graph& graph, std::span<const NodeId> sources, s
 }
 
 std::vector<ForwardingDelivery> deliver_views(std::span<const ReplayView> prepared,
-    std::span<const Amount> capacities, const std::vector<std::uint8_t>& through_tail = {}) {
+    std::span<const Amount> capacities, const std::vector<std::uint8_t>& through_tail = {},
+    std::span<const std::pair<ClaimId, PlacementResult>> rows = {}) {
   if (prepared.empty()) return {};
   std::vector<ForwardingDemand> demands;
   demands.reserve(prepared.size());
@@ -2832,7 +2834,20 @@ std::vector<ForwardingDelivery> deliver_views(std::span<const ReplayView> prepar
     }
     for (std::size_t e = 0; e < shared.size(); ++e) {
       if (shared[e] != 0 && dropped[e] != 0 && crossing[e] != 0) {
-        throw std::invalid_argument("contended through-tail replay is not supported");
+        const auto edge = static_cast<EdgeId>(e);
+        std::vector<ClaimId> claims;
+        const auto uses = [edge](const auto& amounts) {
+          return std::ranges::any_of(amounts, [edge](const auto& x) { return x.first == edge && x.second != 0; });
+        };
+        for (std::size_t row = 0; row < flows.size(); ++row) {
+          for (const auto& entry : flows[row].entries) {
+            if (uses(entry.edge_flows) || uses(entry.edge_drops)) {
+              claims.push_back(rows[row].first);
+              break;
+            }
+          }
+        }
+        throw ContendedThroughTailError(edge, std::move(claims));
       }
     }
   }
@@ -2883,7 +2898,7 @@ std::vector<ForwardingDelivery> PriorityReplay::deliver(const Graph& graph, cons
       crossing[i] = through;
     }
   }
-  return detail::deliver_views(prepared, capacities, crossing);
+  return detail::deliver_views(prepared, capacities, crossing, placement.rows());
 }
 
 } // namespace netgraph::core::detail

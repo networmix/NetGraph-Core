@@ -436,12 +436,12 @@ def test_contended_through_tail_replay_refusal():
     ordinary = core.Claim(1, 3, 1, core.ShortestPaths())
     p = core.place_priority(
         g,
-        {0: claim, 1: ordinary},
+        {7: claim, 43: ordinary},
         lsp_sets=sets,
         outputs=core.OutputOptions(program=True),
     )
     assert [r.delivered for r in p.rows.values()] == [2, 1]
-    mesh = p.rows[0]
+    mesh = p.rows[7]
     program = mesh.program
     assert program is not None and mesh.plan is None
     assert [(t.entry_id, t.edges) for t in program.tunnels] == [
@@ -455,8 +455,10 @@ def test_contended_through_tail_replay_refusal():
     assert [r.delivered for r in core.replay_forwarding(g, p)] == [2, 1]
     capacities = g.edge_capacity_units().copy()
     capacities[ids[2]] = 1
-    with pytest.raises(ValueError, match="contended through-tail"):
+    with pytest.raises(core.ContendedThroughTailError) as error:
         core.replay_forwarding(g, p, capacities=capacities)
+    assert error.value.edge == ids[2]
+    assert error.value.claims == (7, 43)
 
 
 @pytest.mark.parametrize("reserving", [True, False])
