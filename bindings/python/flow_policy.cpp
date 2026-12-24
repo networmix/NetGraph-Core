@@ -68,6 +68,20 @@ std::optional<Amount> request_units(const py::object& offer) {
   return units_or_inf(offer, "offer");
 }
 
+struct PlaceRequest {
+  std::optional<Amount> offer;
+  OutputOptions outputs;
+};
+
+// The checked arguments of place(). The operation comes before the offer (the call's order).
+PlaceRequest place_request(const FlowPolicy& policy, const py::object& offer, const py::object& outputs) {
+  const auto& engine = detail::PolicyAccess::engine(policy);
+  detail::check_place_operation(engine);
+  PlaceRequest request {request_units(offer), outputs_of(outputs)};
+  detail::check_policy_arguments(engine, detail::PolicyOperation::Place, request.offer);
+  return request;
+}
+
 // A design demand argument: None absent; float('inf') the inner nullopt; an integer passed on for
 // the call's own checks in their order (one outside int64 as -1, outside the domain like it); any
 // other value raises the domain text here (a conversion failure comes first).
@@ -220,13 +234,9 @@ void register_flow_policy(py::module_& m) {
           "place",
           [](const py::object& self, const py::object& offer, const py::object& outputs) {
             auto& p = policy_value(self);
-            // The operation comes before the offer (the call's order).
-            detail::check_place_operation(detail::PolicyAccess::engine(p));
-            const auto v = request_units(offer);
-            const auto o = outputs_of(outputs);
-            detail::check_policy_arguments(detail::PolicyAccess::engine(p), detail::PolicyOperation::Place, v);
+            const auto request = place_request(p, offer, outputs);
             auto [obj, slot] = new_object<PlacementResult>();
-            native_call([&] { *slot = p.place(v, o); });
+            native_call([&] { *slot = p.place(request.offer, request.outputs); });
             return std::move(obj);
           },
           py::arg("offer"), py::arg("outputs") = py::none(),
@@ -354,16 +364,13 @@ void register_flow_policy(py::module_& m) {
           "_place_traced",
           [](const py::object& self, const py::object& offer, const py::object& outputs) {
             auto& p = policy_value(self);
-            detail::check_place_operation(detail::PolicyAccess::engine(p));
-            const auto v = request_units(offer);
-            const auto o = outputs_of(outputs);
-            detail::check_policy_arguments(detail::PolicyAccess::engine(p), detail::PolicyOperation::Place, v);
+            const auto request = place_request(p, offer, outputs);
             auto [obj, slot] = new_object<PlacementResult>();
             auto [trace_obj, trace] = new_object<detail::Trace>();
             auto pair = py::reinterpret_steal<py::tuple>(checked(PyTuple_New(2)).release());
             PyTuple_SET_ITEM(pair.ptr(), 0, obj.release().ptr());
             PyTuple_SET_ITEM(pair.ptr(), 1, trace_obj.release().ptr());
-            native_call([&] { *slot = detail::place_traced(p, v, o, *trace); });
+            native_call([&] { *slot = detail::place_traced(p, request.offer, request.outputs, *trace); });
             return pair;
           },
           py::arg("offer"), py::arg("outputs") = py::none(),
