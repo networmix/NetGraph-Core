@@ -250,8 +250,8 @@ struct TunnelFlow {
 // share blocking).
 struct TunnelPlan {
   std::int64_t tunnels_per_head {0};
-  std::optional<Amount> design_demand {};
-  std::vector<std::pair<NodeId, Amount>> design_by_head {};
+  std::optional<Counter128> design_demand {};
+  std::vector<std::pair<NodeId, Counter128>> design_by_head {};
   Amount total_reserved_bandwidth {0};
   std::optional<std::vector<NodeId>> heads_with_capacity {};
   std::optional<bool> insufficient_resolution {};

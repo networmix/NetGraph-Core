@@ -84,11 +84,15 @@ struct T2Objectives {
 [[nodiscard]] T2Objectives t2_objectives(const Graph& g, std::span<const EdgeId> edges, std::span<const Amount> x,
                                          std::span<const Amount> V, Amount u, bool headroom);
 
-// The heads' design shares RR(D, H, i) as (head, share) in roster order (TunnelPlan::design_by_head).
-[[nodiscard]] std::vector<std::pair<NodeId, Amount>> design_by_head(std::span<const NodeId> reachable_sources, Amount D);
+constexpr U128 wide_units(Amount value) noexcept { return {0, static_cast<std::uint64_t>(value)}; }
 
-[[nodiscard]] TunnelPlan distributed_te_plan(const PolicyEngine& pe, Amount design, const ForwardingProgram* program);
-[[nodiscard]] TunnelPlan t2_plan(const PolicyEngine& pe, std::optional<Amount> design, const T2Layout& layout,
+inline U128 design_share(U128 total, std::uint64_t members, std::uint64_t rank) noexcept {
+  const auto [q, r] = divmod_wide(total, members);
+  return rank < r ? add(q, {0, 1}) : q;
+}
+
+[[nodiscard]] TunnelPlan distributed_te_plan(const PolicyEngine& pe, U128 design, const ForwardingProgram* program);
+[[nodiscard]] TunnelPlan t2_plan(const PolicyEngine& pe, std::optional<U128> design, const T2Layout& layout,
                                  std::size_t tunnel_count, Amount max_lossless_offer);
 
 } // namespace netgraph::core::detail

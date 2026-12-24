@@ -183,16 +183,6 @@ TunnelSetupResult setup_t1_slot(const Graph& graph, const Eligibility* eligibili
   return t;
 }
 
-std::vector<std::pair<NodeId, Amount>> design_by_head(std::span<const NodeId> reachable_sources, Amount D) {
-  std::vector<std::pair<NodeId, Amount>> out;
-  out.reserve(reachable_sources.size());
-  const auto H = static_cast<std::int64_t>(reachable_sources.size());
-  for (std::int64_t i = 0; i < H; ++i) {
-    out.emplace_back(reachable_sources[static_cast<std::size_t>(i)], round_robin_share(D, H, i));
-  }
-  return out;
-}
-
 std::vector<TunnelSetupResult> setup_distributed_te_tunnels(const Graph& graph, const Eligibility* eligibility, std::span<const NodeId> reachable_sources,
                                   std::span<const NodeId> destinations, const DistributedTE& ca, Cost c0, Amount D,
                                   std::vector<Amount> U, const Eligibility* last_resort) {

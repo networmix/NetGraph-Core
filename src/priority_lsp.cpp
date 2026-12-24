@@ -6,15 +6,8 @@
 namespace netgraph::core::detail {
 namespace {
 
-constexpr U128 units(Amount value) noexcept { return {0, static_cast<std::uint64_t>(value)}; }
-
-U128 share(U128 total, std::uint64_t members, std::uint64_t rank) noexcept {
-  const auto [q, r] = divmod_wide(total, members);
-  return rank < r ? add(q, {0, 1}) : q;
-}
-
 Amount narrow_through(U128 value, Amount upper) noexcept {
-  return value < units(upper) ? static_cast<Amount>(value.lo) : upper;
+  return value < wide_units(upper) ? static_cast<Amount>(value.lo) : upper;
 }
 
 struct Plan {
@@ -36,13 +29,13 @@ Plan plan(const PolicyEngine& pe, const DistributedTE& routing, U128 design,
   out.slots.reserve(heads * slots);
   for (std::uint64_t j = 0; j < slots; ++j) {
     for (std::size_t h = 0; h < heads; ++h) {
-      const auto nominal = share(share(design, heads, h), slots, j);
+      const auto nominal = design_share(design_share(design, heads, h), slots, j);
       auto search = [&](Amount width, std::span<const Amount> view) {
         return setup_t1_slot(g, pe.eligibility, pe.reachable_sources[h], pe.allowed_destinations,
                              routing, pe.c0, width, view, marks);
       };
       TunnelSetupResult slot;
-      if (units(upper) < nominal) slot.status = TunnelStatus::InsufficientBandwidth;
+      if (wide_units(upper) < nominal) slot.status = TunnelStatus::InsufficientBandwidth;
       else slot = search(static_cast<Amount>(nominal.lo), out.shadow);
       if (slot.status != TunnelStatus::Up) {
         out.all_at_offer = false;
@@ -95,7 +88,7 @@ ProgramFlow nominal_flow(const PolicyEngine& pe, const Plan& selected, U128 desi
     for (std::size_t i = 0; i < edges.size(); ++i) out[i] = service[static_cast<std::size_t>(edges[i])];
   };
   std::vector<Amount> injections(view.num_sources());
-  if (!(units(kDomainLimit - 1) < design)) {
+  if (!(wide_units(kDomainLimit - 1) < design)) {
     source_shares(view, static_cast<Amount>(design.lo), injections);
   } else {
     view.nominal_entry_supply_.resize(view.data->entries.size());
@@ -103,9 +96,9 @@ ProgramFlow nominal_flow(const PolicyEngine& pe, const Plan& selected, U128 desi
       const auto entries = view.entries_for_source(h);
       auto live = [&](std::int32_t e) { return view.data->entries[static_cast<std::size_t>(e)].weight != 0; };
       const auto count = static_cast<std::uint64_t>(std::ranges::count_if(entries, live));
-      const auto offered = share(design, view.num_sources(), h);
+      const auto offered = design_share(design, view.num_sources(), h);
       std::uint64_t rank = 0;
-      for (auto e : entries) if (live(e)) view.nominal_entry_supply_[static_cast<std::size_t>(e)] = share(offered, count, rank++);
+      for (auto e : entries) if (live(e)) view.nominal_entry_supply_[static_cast<std::size_t>(e)] = design_share(offered, count, rank++);
     }
   }
   return lossy(view, free, injections);
@@ -124,7 +117,7 @@ std::vector<TunnelSetupResult> plan_priority_t1(
   if (marks != nullptr) {
     auto choose = [&](Plan candidate, bool clipped) {
       auto delivered = nominal_flow(pe, candidate, design, nominal_service);
-      if (units(delivered.delivered) < design) {
+      if (wide_units(delivered.delivered) < design) {
         auto ordinary = plan(pe, routing, design, reservable, shadow, nullptr, clipped);
         auto flow = nominal_flow(pe, ordinary, design, nominal_service);
         if (flow.delivered > delivered.delivered) return ordinary;

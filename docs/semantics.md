@@ -2715,8 +2715,8 @@ sources and cover every up tunnel's first edge, even when capture is off.
   plan in `row.plan`. A claim bound to several has no single plan. Tunnel IDs
   match `row.by_tunnel`. T1 bandwidth shows the full physical hold once per slot,
   even for a member using only part of it. A zero-offer member can inspect the same
-  slots. A design demand exceeding the plan's signed 64-bit field raises `OverflowError`
-  on capture. Without capture, `lsp_plans` is empty and shared programs and plans are absent.
+  slots. Design demand and each head’s share use 128-bit counters in C++, exact integers
+  in Python. Without capture, `lsp_plans` is empty and shared programs and plans are absent.
 
 Here two claims use the same three T1 tunnels. Each sends one unit, leaving a spare
 tunnel. After link 0 fails, the head switches to the two survivors.
@@ -2958,8 +2958,6 @@ Other exceptions have more specific meanings.
 - `ShortestPathCacheMiss` is a separate exception for a missing frozen entry.
 - `MemoryError` indicates a checked allocation failure.
 - `RuntimeError` indicates an internal invariant failure or exhausted identity counter.
-- `OverflowError` can arise when [capturing a shared set](#shared-lsp-sets) whose
-  design demand is too large for a plan.
 
 ### Limits that refuse a call
 

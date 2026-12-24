@@ -738,7 +738,7 @@ std::string evaluation_case(Routing routing, Admission admission, DesignArg offe
     const std::string offered = !r.requested.has_value() ? (r.by_source.value()[0].offered.has_value() ? "first-hop experiment" : "inf")
                                                          : std::to_string(lo(r.requested));
     const std::string d = !r.plan.has_value() ? "None"
-                          : r.plan->design_demand.has_value() ? std::to_string(*r.plan->design_demand)
+                          : r.plan->design_demand.has_value() ? std::to_string(r.plan->design_demand->lo)
                                                               : "inf";
     got = "offer=" + offered + " design_demand=" + d;
   });
@@ -1503,7 +1503,7 @@ TEST(ContractExamples, T2_dead_head) {
   in.lossy_offer = 10;
   const auto r = t2(in);
   EXPECT_EQ(r.entry_ids, (std::vector<std::int32_t> {1, 3}));
-  EXPECT_EQ(r.plan.design_by_head, (std::vector<std::pair<NodeId, Amount>> {{0, 5}, {1, 5}}));
+  EXPECT_EQ(r.plan.design_by_head, (std::vector<std::pair<NodeId, Counter128>> {{0, {0, 5}}, {1, {0, 5}}}));
   EXPECT_EQ(r.plan.heads_with_capacity, std::optional<std::vector<NodeId>>(v({1})));
   expect_t2_core(r, 5, {0, 2}, fraction(5), 0);
   EXPECT_EQ(r.plan.planned_bandwidth_per_tunnel, 3);

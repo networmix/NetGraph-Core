@@ -637,13 +637,24 @@ Decomposition decompose(const Graph& graph, std::span<const EdgeId> edges, std::
   return out;
 }
 
+static TunnelPlan design_plan(const PolicyEngine& pe, std::optional<U128> design) {
+  TunnelPlan plan;
+  if (!design) return plan;
+  plan.design_demand = Counter128 {design->hi, design->lo};
+  const auto heads = pe.reachable_sources.size();
+  plan.design_by_head.reserve(heads);
+  for (std::size_t i = 0; i < heads; ++i) {
+    const auto x = design_share(*design, heads, i);
+    plan.design_by_head.emplace_back(pe.reachable_sources[i], Counter128 {x.hi, x.lo});
+  }
+  return plan;
+}
+
 // The plan of a T1 setup for the design D: the tunnel count, D, the heads' shares and the holds
 // of the up tunnels counted once each.
-TunnelPlan distributed_te_plan(const PolicyEngine& pe, Amount D, const ForwardingProgram* program) {
-  TunnelPlan plan;
+TunnelPlan distributed_te_plan(const PolicyEngine& pe, U128 D, const ForwardingProgram* program) {
+  auto plan = design_plan(pe, D);
   plan.tunnels_per_head = std::get<DistributedTE>(pe.config.routing).tunnel_count.per_head;
-  plan.design_demand = D;
-  plan.design_by_head = design_by_head(pe.reachable_sources, D);
   if (program != nullptr) {
     for (const auto& t : program->tunnels()) plan.total_reserved_bandwidth += t.reserved_bandwidth;
   }
@@ -652,11 +663,9 @@ TunnelPlan distributed_te_plan(const PolicyEngine& pe, Amount D, const Forwardin
 
 // T2 plan for design D (nullopt: unlimited), K tunnels and forwarding bound F.
 // The fluid optimum can be positive even when no whole-unit tunnel fits.
-TunnelPlan t2_plan(const PolicyEngine& pe, std::optional<Amount> D, const T2Layout& lay, std::size_t K, Amount F) {
-  TunnelPlan plan;
+TunnelPlan t2_plan(const PolicyEngine& pe, std::optional<U128> D, const T2Layout& lay, std::size_t K, Amount F) {
+  auto plan = design_plan(pe, D);
   plan.tunnels_per_head = lay.count;
-  plan.design_demand = D;
-  if (D.has_value()) plan.design_by_head = design_by_head(pe.reachable_sources, *D);
   plan.heads_with_capacity = lay.live;
   plan.insufficient_resolution = !lay.live.empty() && lay.common == 0;
   plan.max_fractional_bandwidth_per_tunnel = std::pair<Amount, Amount> {lay.fluid_num, lay.fluid_den};
@@ -1369,6 +1378,11 @@ std::vector<Amount> reservation_view(const PolicyEngine& pe, const LedgerTotals&
 // unlimited; T1's is finite, checked by check_policy_arguments).
 std::optional<Amount> design_of(const PolicyCall& rq) noexcept { return rq.design.has_value() ? *rq.design : rq.offer; }
 
+std::optional<U128> wide_design_of(const PolicyCall& rq) noexcept {
+  const auto design = design_of(rq);
+  return design ? std::optional<U128>(wide_units(*design)) : std::nullopt;
+}
+
 // The tunnel models' forward(): the installed program forwarded with its plan (and the call's
 // black holes), records per program entry, T1's holds kept.
 PendingPolicyUpdate forward_tunnels(const PolicyEngine& pe, const PolicyEpoch& cur, ServiceCapacityWorkspace& W, const PolicyCall& rq,
@@ -1425,7 +1439,7 @@ PendingPolicyUpdate apply_distributed_te_call(const PolicyEngine& pe, const Poli
     }
   }
   return forward_entries(pe, cur, W, rq, before_program, view, view_active(view), true,
-                         std::make_shared<const TunnelPlan>(distributed_te_plan(pe, D, view.program.get())),
+                         std::make_shared<const TunnelPlan>(distributed_te_plan(pe, wide_units(D), view.program.get())),
                          lossy ? &*lossy : nullptr);
 }
 
@@ -1439,7 +1453,7 @@ PendingPolicyUpdate place_t2(const PolicyEngine& pe, const PolicyEpoch& cur, Ser
   std::vector<Amount> V;
   W.dense(V);
   const auto& gl = std::get<CentralizedTE>(pe.config.routing);
-  const auto wide_design = D ? std::optional<U128>(U128 {0, static_cast<std::uint64_t>(*D)}) : std::nullopt;
+  const auto wide_design = wide_design_of(rq);
   auto layout = [&](const Eligibility* last_resort) {
     return t2_layout(g, pe.eligibility, pe.reachable_sources, pe.allowed_destinations, *gl.tunnel_count,
                      gl.prefer_headroom, wide_design, V, last_resort);
@@ -1470,7 +1484,7 @@ PendingPolicyUpdate place_t2(const PolicyEngine& pe, const PolicyEpoch& cur, Ser
     }
   }
   return forward_entries(pe, cur, W, rq, before_program, view, view_active(view), false,
-                         std::make_shared<const TunnelPlan>(t2_plan(pe, D, lay, view.program->tunnels().size(), F)),
+                         std::make_shared<const TunnelPlan>(t2_plan(pe, wide_design, lay, view.program->tunnels().size(), F)),
                          lossy ? &*lossy : nullptr);
 }
 
@@ -2058,11 +2072,11 @@ PendingPolicyUpdate empty_roster(const PolicyEngine& pe, const PolicyEpoch& cur,
   if (rq.operation == PolicyOperation::Forward) {
     s.next_epoch.plan = cur.plan;
   } else if (is<DistributedTE>(pe)) {
-    s.next_epoch.plan = std::make_shared<const TunnelPlan>(distributed_te_plan(pe, *design_of(rq), nullptr));
+    s.next_epoch.plan = std::make_shared<const TunnelPlan>(distributed_te_plan(pe, wide_units(*design_of(rq)), nullptr));
   } else if (t2(pe)) {
     T2Layout none;
     none.count = std::get<CentralizedTE>(pe.config.routing).tunnel_count->up_to ? 1 : std::get<CentralizedTE>(pe.config.routing).tunnel_count->per_head;
-    s.next_epoch.plan = std::make_shared<const TunnelPlan>(t2_plan(pe, design_of(rq), none, 0, 0));
+    s.next_epoch.plan = std::make_shared<const TunnelPlan>(t2_plan(pe, wide_design_of(rq), none, 0, 0));
   }
   PlacementResult& out = s.result;
   out.call_undelivered = v;

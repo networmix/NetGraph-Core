@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Shared tunnel plans** report the full design even above 64 bits. In C++, TunnelPlan uses Counter128 for design_demand and the amounts in design_by_head.
+
 ### Fixed
 
 - **Pinned priority claims** validate synthetic ingress even when the caller omits the forwarding program from the outputs.

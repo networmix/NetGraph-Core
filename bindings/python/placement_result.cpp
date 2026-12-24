@@ -33,7 +33,8 @@ const char* termination_name(Termination t) {
   return "?";
 }
 
-py::object inf_or(const std::optional<Amount>& r) {
+template <class T>
+py::object inf_or(const std::optional<T>& r) {
   return r.has_value() ? py::object(int_object(*r)) : py::object(float_object(std::numeric_limits<double>::infinity()));
 }
 

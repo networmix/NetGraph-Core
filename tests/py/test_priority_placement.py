@@ -569,19 +569,33 @@ def test_two_path_mesh_publication(reserving):
     assert (again.delivered, again.edge_flows) == (failed.delivered, failed.edge_flows)
 
 
-def test_mesh_plan_design_overflow_is_explicit():
-    g, _ = graph(2, [(0, 1, 5, 1)])
-    route = core.DistributedTE(core.TunnelCount(1))
-    sets = {0: core.LspSet(0, 1, route)}
-    claim = core.Claim(0, 1, (1 << 62) - 1, route, lsp_sets={0: [0]})
-    claims = dict.fromkeys(range(3), claim)
-    with pytest.raises(OverflowError, match="LSP set 0.*design demand"):
-        core.place_priority(
-            g, claims, lsp_sets=sets, outputs=core.OutputOptions(program=True)
+@pytest.mark.parametrize("count", [3, 5])
+@pytest.mark.parametrize("reserving", [True, False])
+def test_mesh_plan_wide_design(count, reserving):
+    g, _ = graph(3, [(0, 2, 5, 1), (1, 2, 5, 1)])
+    route = (
+        core.DistributedTE(core.TunnelCount(1))
+        if reserving
+        else core.CentralizedTE(
+            source_allocation=core.SourceAllocation.EQUAL,
+            tunnel_count=core.TunnelCount(1),
         )
-    assert [
-        r.admitted for r in core.place_priority(g, claims, lsp_sets=sets).rows.values()
-    ] == [2, 2, 1]
+    )
+    sets = {0: core.LspSet([0, 1], 2, route)}
+    offer = (1 << 62) - 1
+    claim = core.Claim([0, 1], 2, offer, route, lsp_sets={0: [0], 1: [0]})
+    claims = dict.fromkeys(range(count), claim)
+    plain = core.place_priority(g, claims, lsp_sets=sets)
+    p = core.place_priority(
+        g, claims, lsp_sets=sets, outputs=core.OutputOptions(program=True)
+    )
+    assert [r.admitted for r in p.rows.values()] == [
+        r.admitted for r in plain.rows.values()
+    ]
+    total = offer * count
+    for plan in [p.lsp_plans[0], p.rows[0].plan]:
+        assert plan.design_demand == total
+        assert plan.design_by_head == ((0, (total + 1) // 2), (1, total // 2))
 
 
 @pytest.mark.parametrize("offer", [0, 3])

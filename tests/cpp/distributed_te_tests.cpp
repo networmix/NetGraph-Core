@@ -299,7 +299,7 @@ TEST(T1Setup, RoundOrder) {
   EXPECT_EQ(heads, v({0, 1, 0, 1}));
   EXPECT_EQ(indices, (std::vector<std::int32_t> {0, 1, 2, 3}));
   EXPECT_EQ(locals, (std::vector<std::int32_t> {0, 0, 1, 1}));
-  EXPECT_EQ(split.plan->design_by_head, (std::vector<std::pair<NodeId, Amount>> {{0, 3}, {1, 2}}));
+  EXPECT_EQ(split.plan->design_by_head, (std::vector<std::pair<NodeId, Counter128>> {{0, {0, 3}}, {1, {0, 2}}}));
   EXPECT_EQ(requests(*p->replace(10, 10, OutputOptions {.program = true}).program), (Amounts {3, 3, 2, 2}));
 }
 
@@ -431,7 +431,7 @@ TEST(T1Setup, MaskedSource) {
   auto p = make(g, {0, 1}, {2}, t1(2, LOSSY), &mask);
   const auto r = p->replace(10, 10, OutputOptions {.program = true, .by_source = true});
   EXPECT_EQ(requests(*r.program), (Amounts {5, 5}));
-  EXPECT_EQ(r.plan->design_by_head, (std::vector<std::pair<NodeId, Amount>> {{1, 10}}));
+  EXPECT_EQ(r.plan->design_by_head, (std::vector<std::pair<NodeId, Counter128>> {{1, {0, 10}}}));
   EXPECT_EQ(source_rows(r), (std::vector<SourceRow> {{0, 0, 0, 0, 0, 0}, {1, 10, 10, 10, 0, 0}}));
   EXPECT_EQ(vec(r.program->sources()), v({0, 1}));
 }
@@ -559,8 +559,8 @@ TEST(T1Operations, ContractCall) {
   EXPECT_EQ(r.call_source_drops, 6);
   EXPECT_EQ(r.plan->total_reserved_bandwidth, 6);
   EXPECT_EQ(r.plan->tunnels_per_head, 2);
-  EXPECT_EQ(r.plan->design_demand, std::optional<Amount> {12});
-  EXPECT_EQ(r.plan->design_by_head, (std::vector<std::pair<NodeId, Amount>> {{0, 6}, {1, 6}}));
+  EXPECT_EQ(r.plan->design_demand, (Counter128 {0, 12}));
+  EXPECT_EQ(r.plan->design_by_head, (std::vector<std::pair<NodeId, Counter128>> {{0, {0, 6}}, {1, {0, 6}}}));
   EXPECT_EQ(*r.edge_reservations, (Amounts {0, 6}));
   EXPECT_EQ(rows(r), (Rows {{0, 0, NB, 0, 0, 0}, {1, 1, UP, 3, 3, 0}, {2, 0, NB, 0, 0, 0}, {3, 1, UP, 3, 3, 0}}));
   EXPECT_EQ(source_rows(r), (std::vector<SourceRow> {{0, 6, 6, 0, 6, 0}, {1, 6, 6, 6, 0, 0}}));

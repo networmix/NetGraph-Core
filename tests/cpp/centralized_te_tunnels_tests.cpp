@@ -223,8 +223,8 @@ TEST(T2Objectives, ContractCall) {
   ASSERT_TRUE(r.plan.has_value());
   const auto& pl = *r.plan;
   EXPECT_EQ(pl.tunnels_per_head, 16);
-  EXPECT_EQ(pl.design_demand, Amount {49152});
-  EXPECT_EQ(pl.design_by_head, (std::vector<std::pair<NodeId, Amount>> {{0, 49152}}));
+  EXPECT_EQ(pl.design_demand, (Counter128 {0, 49152}));
+  EXPECT_EQ(pl.design_by_head, (std::vector<std::pair<NodeId, Counter128>> {{0, {0, 49152}}}));
   EXPECT_EQ(pl.total_reserved_bandwidth, 0);
   EXPECT_EQ(pl.heads_with_capacity, (std::vector<NodeId> {0}));
   EXPECT_EQ(pl.insufficient_resolution, false);
@@ -583,7 +583,7 @@ TEST(T2Operations, AllDead) {
       const auto r = p->replace(Amount {10}, Amount {10}, OutputOptions {.program = true, .by_source = true});
       const auto& pl = *r.plan;
       EXPECT_EQ(pl.tunnels_per_head, up ? 1 : 2);
-      EXPECT_EQ(pl.design_by_head, (std::vector<std::pair<NodeId, Amount>> {{0, 5}, {1, 5}}));
+      EXPECT_EQ(pl.design_by_head, (std::vector<std::pair<NodeId, Counter128>> {{0, {0, 5}}, {1, {0, 5}}}));
       EXPECT_EQ(pl.heads_with_capacity, std::vector<NodeId> {});
       EXPECT_EQ(pl.insufficient_resolution, false);
       EXPECT_EQ(pl.max_fractional_bandwidth_per_tunnel, (std::pair<Amount, Amount> {0, 1}));
@@ -947,7 +947,7 @@ TEST(TunnelEvaluators, T2Capacity) {
   offered.offer = Amount {5};
   const auto r5 = evaluate_demand(*g, v({0}), v({3}), offered);
   EXPECT_EQ(r5.call_delivered, 5);
-  EXPECT_EQ(r5.plan->design_demand, Amount {5});
+  EXPECT_EQ(r5.plan->design_demand, (Counter128 {0, 5}));
   const auto one = one10();
   const std::vector<std::pair<std::vector<NodeId>, std::vector<NodeId>>> pairs = {{v({0}), v({1})}, {v({0}), v({1})}};
   for (const std::int32_t workers : {1, 2}) {

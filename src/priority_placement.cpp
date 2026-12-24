@@ -1045,13 +1045,6 @@ PriorityPlacement place_priority(std::shared_ptr<const Graph> graph,
     owners.push_back(std::make_unique<FlowPolicy>(entry, claim.sources, claim.destinations,
         FlowPolicyConfig {claim.routing, Admission::Lossless}, claim.eligibility.get()));
   }
-  if (outputs.program) {
-    for (const auto& set : sets) {
-      if (set.design > detail::U128 {0, static_cast<std::uint64_t>(std::numeric_limits<Amount>::max())}) {
-        throw std::overflow_error("LSP set " + std::to_string(set.id) + " design demand does not fit TunnelPlan");
-      }
-    }
-  }
   for (std::size_t i = 0; i < claim_order.size(); ++i) {
     if (!owners[i]) continue;
     const auto& claim = claim_order[i]->second;
@@ -1153,7 +1146,7 @@ PriorityPlacement place_priority(std::shared_ptr<const Graph> graph,
     for (std::size_t i = 0; i < sets.size(); ++i) {
       const auto& set = sets[i];
       const auto& program = capture->sets[i].program;
-      const auto design = static_cast<Amount>(set.design.lo);
+      const auto design = set.design;
       auto plan = set.strict() ? detail::distributed_te_plan(set.engine(), design, program.get()) :
           detail::t2_plan(set.engine(), design, set.t2, program->tunnels().size(),
                           set_lossless_offer(set.engine(), program, C));
