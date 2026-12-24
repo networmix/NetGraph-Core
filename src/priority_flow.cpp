@@ -15,11 +15,6 @@
 #include "netgraph/core/detail/search_detail.hpp"
 
 namespace netgraph::core::detail {
-namespace {
-
-Counter128 units(Amount value) noexcept { return {0, static_cast<std::uint64_t>(value)}; }
-
-} // namespace
 
 PriorityArcs::PriorityArcs(const Graph& g)
     : forward(static_cast<std::size_t>(g.num_edges())), reverse(g.incoming_edges().begin(), g.incoming_edges().end()),
@@ -474,10 +469,10 @@ PlacementResult PriorityFlow::result(const OutputOptions& outputs,
       !support_ && source_rule_ == SourceAllocation::Optimized;
   PlacementResult result;
   result.call_delivered = result.delivered = result.delivery_delta = value_;
-  result.requested = units(offer_);
-  result.admitted = units(value_);
+  result.requested = counter_of(offer_);
+  result.admitted = counter_of(value_);
   result.call_undelivered = offer_ - value_;
-  result.unadmitted = units(offer_ - value_);
+  result.unadmitted = counter_of(offer_ - value_);
   result.termination = value_ == offer_ ? Termination::Complete : empty_outcome();
   result.routes_changed = result.weights_changed = value_ != 0;
   if (curve_applies) result.marginal_cost_curve = curve_;
@@ -497,14 +492,14 @@ PlacementResult PriorityFlow::result(const OutputOptions& outputs,
     result.by_source.emplace();
     for (NodeId source : pe.sources) {
       const auto x = net[static_cast<std::size_t>(source)];
-      result.by_source->push_back({.source = source, .admitted = units(x), .delivered = x});
+      result.by_source->push_back({.source = source, .admitted = counter_of(x), .delivered = x});
     }
   }
   auto dec = decompose(g, {}, flow_, roster, pe.allowed_destinations, withdrawal_);
   for (const auto& path : dec.paths) {
     const auto source = roster[static_cast<std::size_t>(path.roster_index)];
     result.by_tunnel.push_back({static_cast<std::int32_t>(result.by_tunnel.size()), source,
-                                TunnelStatus::Up, units(path.weight), path.weight, {}});
+                                TunnelStatus::Up, counter_of(path.weight), path.weight, {}});
   }
   if (outputs.program) {
     const auto weights = source_rule_ == SourceAllocation::Optimized ? std::span<const Amount>(dec.supplies) : std::span<const Amount>(weights_);

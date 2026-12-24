@@ -284,12 +284,10 @@ bool any_output(const OutputOptions& outputs) noexcept {
 
 // ---------------------------------------------------------------- the demand's state
 
-// The result's 128-bit amounts (Counter128 values stay below 2^127).
-Counter128 c128(Amount x) noexcept { return Counter128 {0, static_cast<std::uint64_t>(x)}; }
-
 // a - b, for a >= b.
 Counter128 minus(const Counter128& a, const Counter128& b) noexcept {
-  return Counter128 {a.hi - b.hi - (a.lo < b.lo ? 1U : 0U), a.lo - b.lo};
+  const auto diff = sub({a.hi, a.lo}, {b.hi, b.lo});
+  return {diff.hi, diff.lo};
 }
 
 // The demand's state after a call: its complete entry (`after`, whose inventory names each
@@ -306,7 +304,7 @@ void fill_state(const PolicyEngine& pe, const LedgerEntry& after, const Counter1
   if (!infinite) out.requested = requested;
   out.delivered = after.delivered;
   if (!lossy) {
-    out.admitted = c128(out.delivered);
+    out.admitted = counter_of(out.delivered);
     if (!infinite) out.unadmitted = minus(requested, out.admitted);
   } else {
     out.edge_drops = after.aggregate_drops();
@@ -314,7 +312,7 @@ void fill_state(const PolicyEngine& pe, const LedgerEntry& after, const Counter1
     out.offered = offered;
     out.admitted = offered;
     out.unadmitted = Counter128 {};
-    out.source_drops = minus(minus(offered, c128(out.delivered)), dropped);
+    out.source_drops = minus(minus(offered, counter_of(out.delivered)), dropped);
   }
   if (!outputs.by_source) return;
   auto& rows = out.by_source.emplace(pe.sources.size());
@@ -353,9 +351,9 @@ void fill_state(const PolicyEngine& pe, const LedgerEntry& after, const Counter1
   }
   Counter128 row_edge_drops {};
   for (auto& row : rows) {
-    row.admitted = lossy ? *row.offered : c128(row.delivered);
+    row.admitted = lossy ? *row.offered : counter_of(row.delivered);
     if (lossy) {
-      row.source_drops = minus(minus(*row.offered, c128(row.delivered)), row.total_edge_drops);
+      row.source_drops = minus(minus(*row.offered, counter_of(row.delivered)), row.total_edge_drops);
       accumulate_counter(row_edge_drops, row.total_edge_drops, "drops");
     }
   }
@@ -369,8 +367,7 @@ Counter128 total_cost_of(const Graph& graph, const LedgerEntry& after) {
   U128 sum {};
   for (const auto& [e, x] : after.aggregate_carried()) {
     const U128 p = mul_u64(static_cast<std::uint64_t>(cost[static_cast<std::size_t>(e)]), static_cast<std::uint64_t>(x));
-    const std::uint64_t lo = sum.lo + p.lo;
-    sum = U128 {sum.hi + p.hi + (lo < sum.lo ? 1U : 0U), lo};
+    sum = add(sum, p);
   }
   return Counter128 {sum.hi, sum.lo};
 }
@@ -778,7 +775,7 @@ std::vector<std::pair<EdgeId, Counter128>> plus(const std::vector<std::pair<Edge
   for (const auto& [e, x] : add) {
     while (i < base.size() && base[i].first < e) out.push_back(base[i++]);
     Counter128 sum = i < base.size() && base[i].first == e ? base[i++].second : Counter128 {};
-    accumulate_counter(sum, c128(x), "drops");
+    accumulate_counter(sum, counter_of(x), "drops");
     out.emplace_back(e, sum);
   }
   out.insert(out.end(), base.begin() + static_cast<std::ptrdiff_t>(i), base.end());
@@ -833,7 +830,7 @@ void set_flags(PlacementResult& out, const ForwardingProgram* before, const Forw
 std::vector<TunnelFlow> optimized_flow_tunnel_rows(const ForwardingProgram& program) {
   std::vector<TunnelFlow> rows;
   rows.reserve(program.tunnels().size());
-  for (const auto& t : program.tunnels()) rows.push_back(TunnelFlow {t.entry_id, t.head, TunnelStatus::Up, c128(t.weight), t.weight, {}});
+  for (const auto& t : program.tunnels()) rows.push_back(TunnelFlow {t.entry_id, t.head, TunnelStatus::Up, counter_of(t.weight), t.weight, {}});
   return rows;
 }
 
@@ -886,9 +883,9 @@ PendingPolicyUpdate place_pooled(const PolicyEngine& pe, const PolicyEpoch& cur,
     }
   }
   PendingPolicyUpdate s;
-  s.entry = derived_entry(*pe.graph, pe.policy_id, pe.config.admission, pe.allowed_destinations, view, false,
+  s.entry = derived_entry(pe.policy_id, pe.config.admission, pe.allowed_destinations, view, false,
                           old, v, lossy ? cur.offered : Counter128 {}, flow);
-  if (lossy) accumulate_counter(offered, c128(fw.offered), "offered");
+  if (lossy) accumulate_counter(offered, counter_of(fw.offered), "offered");
   PlacementResult& out = s.result;
   out.call_delivered = lossy ? flow.delivered : flow.delivered - before;
   out.call_undelivered = v ? std::optional(*v - out.call_delivered) : std::nullopt;
@@ -1132,7 +1129,7 @@ PendingPolicyUpdate place_optimized_flow(const PolicyEngine& pe, const PolicyEpo
   out.total_cost = total_cost_of(g, s.entry);
   const bool curve = dense && !prescribed;
   if (curve) out.marginal_cost_curve = sol.payload.marginal_cost_curve;
-  if (curve && rq.outputs != nullptr && rq.outputs->min_cut) out.min_cut = sol.payload.min_cut;
+  if (curve && rq.outputs->min_cut) out.min_cut = sol.payload.min_cut;
   if (kTraced && trace) {
     if (!global) trace->set("prepare", created ? routes_trace(pe, prep) : Trace::null());
     if (prescribed) trace->set("probes", std::move(probes));
@@ -1252,7 +1249,7 @@ PendingPolicyUpdate forward_entries(const PolicyEngine& pe, const PolicyEpoch& c
     flow = std::move(*given);
     call_delivered = flow.delivered;
     flow.source_drops += *v - flow.offered;
-    accumulate_counter(offered, c128(*v), "offered");
+    accumulate_counter(offered, counter_of(*v), "offered");
   } else {
     std::vector<Amount> inject(k, 0);
     if (rq.is_full_offer()) {
@@ -1265,7 +1262,7 @@ PendingPolicyUpdate forward_entries(const PolicyEngine& pe, const PolicyEpoch& c
     // The whole offer is sent: what no head receives (every remaining captured weight 0) is lost at
     // the sources, outside every row.
     flow.source_drops += *v - flow.offered;
-    accumulate_counter(offered, c128(*v), "offered");
+    accumulate_counter(offered, counter_of(*v), "offered");
   }
   PendingPolicyUpdate s;
   // The by_tunnel amounts per entry, kept only when the program has tunnels (only they have rows).
@@ -1277,7 +1274,7 @@ PendingPolicyUpdate forward_entries(const PolicyEngine& pe, const PolicyEpoch& c
   if (view.derived_records()) {
     if (lossy && !flow.drops.empty()) call_edge_drops = nonzero_pairs(view.prepared_route(0)->forwarding_edges, flow.drops);
     else if (lossy) for (const auto& e : flow.entries) call_edge_drops.insert(call_edge_drops.end(), e.edge_drops.begin(), e.edge_drops.end());
-    s.entry = derived_entry(*pe.graph, pe.policy_id, pe.config.admission, pe.allowed_destinations, view, true,
+    s.entry = derived_entry(pe.policy_id, pe.config.admission, pe.allowed_destinations, view, true,
                             own, v, lossy ? cur.offered : Counter128 {}, flow);
   }
   s.drafts.resize(view.derived_records() ? 0 : n);
@@ -1305,14 +1302,14 @@ PendingPolicyUpdate forward_entries(const PolicyEngine& pe, const PolicyEpoch& c
       r.edge_flows = std::move(f.edge_flows);
       r.delivered = f.delivered;
       if (rows) {
-        assigned[e] = c128(f.delivered);
+        assigned[e] = counter_of(f.delivered);
         delivered[e] = f.delivered;
       }
       continue;
     }
     r.edge_drops = plus(b != nullptr ? b->edge_drops : std::vector<std::pair<EdgeId, Counter128>> {}, f.edge_drops);
     r.offered = b != nullptr ? b->offered.value_or(Counter128 {}) : Counter128 {};
-    accumulate_counter(*r.offered, c128(f.assigned), "offered");
+    accumulate_counter(*r.offered, counter_of(f.assigned), "offered");
     r.delivered = (b != nullptr ? b->delivered : 0) + f.delivered;
     r.edge_flows = b != nullptr ? plus(b->edge_flows, f.edge_flows) : std::move(f.edge_flows);
     call_edge_drops.insert(call_edge_drops.end(), f.edge_drops.begin(), f.edge_drops.end());
@@ -1329,7 +1326,7 @@ PendingPolicyUpdate forward_entries(const PolicyEngine& pe, const PolicyEpoch& c
   if (lossy) {
     s.next_epoch.source_drops_by_source = cur.source_drops_by_source.empty() ? std::vector<Counter128>(k) : cur.source_drops_by_source;
     for (std::size_t h = 0; h < k; ++h) {
-      accumulate_counter(s.next_epoch.source_drops_by_source[h], c128(flow.source_drops_by_source[h]), "offered");
+      accumulate_counter(s.next_epoch.source_drops_by_source[h], counter_of(flow.source_drops_by_source[h]), "offered");
       if (!s.next_epoch.source_drops_by_source[h].is_zero()) lost.emplace_back(view.source(h), s.next_epoch.source_drops_by_source[h]);
     }
   }
@@ -1520,7 +1517,7 @@ PendingPolicyUpdate finish_by_source(const PolicyEngine& pe, const PolicyCall& r
   if (view.derived_records()) {
     if (!flow.drops.empty()) call_edge_drops = nonzero_pairs(view.prepared_route(0)->forwarding_edges, flow.drops);
     else for (const auto& e : flow.entries) call_edge_drops.insert(call_edge_drops.end(), e.edge_drops.begin(), e.edge_drops.end());
-    s.entry = derived_entry(g, pe.policy_id, pe.config.admission, pe.allowed_destinations, view, false,
+    s.entry = derived_entry(pe.policy_id, pe.config.admission, pe.allowed_destinations, view, false,
                             nullptr, v, {}, flow);
   }
   auto flows = view.derived_records() ? std::vector<FlowRecord> {} : source_specs(pe, LedgerAccess::entry(pe.ledger, pe.policy_id));
@@ -1555,7 +1552,7 @@ PendingPolicyUpdate finish_by_source(const PolicyEngine& pe, const PolicyCall& r
     r.delivered = got[i];
     if (!lossy) continue;
     r.edge_drops = plus(std::vector<std::pair<EdgeId, Counter128>> {}, drops[i]);
-    r.offered = c128(flow.offered_by_source[i]);
+    r.offered = counter_of(flow.offered_by_source[i]);
     call_edge_drops.insert(call_edge_drops.end(), drops[i].begin(), drops[i].end());
   }
   std::vector<Counter128> assigned(n);
@@ -1563,12 +1560,12 @@ PendingPolicyUpdate finish_by_source(const PolicyEngine& pe, const PolicyCall& r
   std::vector<Counter128> dropped(n);
   for (std::size_t e = 0; e < n; ++e) {
     const auto& f = flow.entries[e];
-    assigned[e] = c128(lossy ? f.assigned : f.delivered);
+    assigned[e] = counter_of(lossy ? f.assigned : f.delivered);
     delivered[e] = f.delivered;
-    for (const auto& [x, d] : f.edge_drops) accumulate_counter(dropped[e], c128(d), "drops");
+    for (const auto& [x, d] : f.edge_drops) accumulate_counter(dropped[e], counter_of(d), "drops");
   }
-  const Counter128 requested = v.has_value() ? c128(*v) : Counter128 {};
-  const Counter128 offered = lossy ? c128(flow.offered) : Counter128 {};
+  const Counter128 requested = v.has_value() ? counter_of(*v) : Counter128 {};
+  const Counter128 offered = lossy ? counter_of(flow.offered) : Counter128 {};
   PlacementResult& out = s.result;
   out.call_delivered = lossy ? flow.delivered : flow.admitted;
   if (v.has_value()) out.call_undelivered = *v - out.call_delivered;
@@ -1619,11 +1616,7 @@ PendingPolicyUpdate forward_installed(const PolicyEngine& pe, ServiceCapacityWor
 } // namespace
 
 const char* model_name(const Routing& r) noexcept {
-  if (std::holds_alternative<ShortestPaths>(r)) return "ShortestPaths";
-  if (is_t2(r)) return "CentralizedTE with tunnel_count";
-  if (std::holds_alternative<CentralizedTE>(r)) return "CentralizedTE";
-  if (std::holds_alternative<DistributedTE>(r)) return "DistributedTE";
-  return "Pinned";
+  return is_t2(r) ? "CentralizedTE with tunnel_count" : model_class(r);
 }
 
 const char* model_class(const Routing& r) noexcept {
@@ -2091,7 +2084,7 @@ PendingPolicyUpdate empty_roster(const PolicyEngine& pe, const PolicyEpoch& cur,
   if (uses_optimized_flow(pe)) out.total_cost = Counter128 {};
   if (optimized_global) {
     out.marginal_cost_curve.emplace();
-    if (rq.outputs != nullptr && rq.outputs->min_cut) out.min_cut.emplace();
+    if (rq.outputs->min_cut) out.min_cut.emplace();
     s.next_epoch.marginal_cost_curve.emplace();
   }
   if (kTraced && rq.trace) rq.trace->set("roster", Trace::list());
@@ -2118,26 +2111,24 @@ void check_policy_offer(const PolicyEngine& pe, PolicyOperation operation, std::
   // A Lossy full offer is finite; ShortestPaths's place(+inf) is its first-hop experiment.
   if (lossy && !offer.has_value() && ((operation != PolicyOperation::Place) || is<Pinned>(pe))) invalid("LOSSY forwarding requires a finite offer");
 }
-void check_policy_design_model(const PolicyEngine& pe) {
-  if (!tunnel_model(pe)) invalid(std::string(model_name(pe.config.routing)) + " does not accept design_demand");
+void check_design(const Routing& routing, const std::optional<std::optional<Amount>>& design) {
+  if (!design) return;
+  const bool distributed = std::holds_alternative<DistributedTE>(routing);
+  if (!distributed && !is_t2(routing)) invalid(std::string(model_class(routing)) + " does not accept design_demand");
+  if (*design && (**design < 0 || **design >= kDomainLimit)) {
+    invalid("design_demand must be an integer in [0, 2^62) or permitted +inf");
+  }
+  if (distributed && !*design) invalid("DistributedTE requires a finite design demand");
 }
 
 void check_policy_arguments(const PolicyEngine& pe, PolicyOperation operation, std::optional<Amount> offer,
     const std::optional<std::optional<Amount>>& design, const Eligibility* black_holes) {
-  const PolicyCall rq {operation, offer, design, black_holes};
   check_policy_offer(pe, operation, offer);
-  const bool t1 = is<DistributedTE>(pe);
-  // The design demand: the tunnel models' alone, in its domain, T1's finite (absent: the offer).
-  if (rq.design.has_value()) {
-    check_policy_design_model(pe);
-    if (rq.design->has_value() && (**rq.design < 0 || **rq.design >= kDomainLimit)) {
-      invalid("design_demand must be an integer in [0, 2^62) or permitted +inf");
-    }
-  }
-  if (t1 && rq.operation != PolicyOperation::Forward && (rq.design.has_value() ? !rq.design->has_value() : !rq.offer.has_value())) {
+  check_design(pe.config.routing, design);
+  if (is<DistributedTE>(pe) && operation != PolicyOperation::Forward && !design && !offer) {
     invalid("DistributedTE requires a finite design demand");
   }
-  if (rq.operation == PolicyOperation::Forward && rq.black_holes != nullptr && rq.black_holes->graph_uid() != pe.graph->uid()) {
+  if (operation == PolicyOperation::Forward && black_holes != nullptr && black_holes->graph_uid() != pe.graph->uid()) {
     invalid("black_holes belongs to another graph");
   }
 }
@@ -2196,7 +2187,7 @@ PendingPolicyUpdate compute(const PolicyEngine& pe, const PolicyCall& rq) {
   // The first termination row: a request of 0 is COMPLETE, also for a full-offer call, which
   // still prepared and publishes what it computed.
   if (rq.offer == Amount {0}) s.result.termination = Termination::Complete;
-  if (rq.outputs != nullptr && any_output(*rq.outputs)) prepare_outputs(pe, rq.totals, *rq.outputs, s.entry, s.result);
+  if (any_output(*rq.outputs)) prepare_outputs(pe, rq.totals, *rq.outputs, s.entry, s.result);
   return s;
 }
 
@@ -2532,16 +2523,7 @@ void FlowPolicy::remove() {
   auto& pe = *engine_;
   const auto gate = LedgerAccess::lock(pe.ledger);
   (void)LedgerAccess::detach(pe.ledger, pe.policy_id);
-  // A new epoch; the ledger entry and its identities have already retired.
-  pe.epoch.program.reset();
-  pe.epoch.plan.reset();
-  pe.epoch.marginal_cost_curve.reset();
-  pe.epoch.source_drops_by_source.clear();
-  pe.epoch.by_tunnel.clear();
-  pe.epoch.requested = Counter128 {};
-  pe.epoch.offered = Counter128 {};
-  pe.epoch.infinite = false;
-  pe.epoch.prepared = false;
+  pe.epoch = {};
 }
 
 Amount FlowPolicy::delivered() const {

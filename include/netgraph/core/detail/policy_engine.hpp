@@ -21,6 +21,8 @@
 
 namespace netgraph::core::detail {
 
+constexpr Counter128 counter_of(Amount value) noexcept { return {0, static_cast<std::uint64_t>(value)}; }
+
 struct DeletionCapture;
 // A detached argument search may be run by the binding; the callback and its
 // context are native stack values, invoked synchronously before any lock.
@@ -147,7 +149,7 @@ void check_place_operation(const PolicyEngine& pe);
 // gate, after every argument check.
 void check_forward_operation(const PolicyEngine& pe);
 void check_policy_offer(const PolicyEngine& pe, PolicyOperation operation, std::optional<Amount> offer);
-void check_policy_design_model(const PolicyEngine& pe);
+void check_design(const Routing& routing, const std::optional<std::optional<Amount>>& design);
 // All argument/immutable checks of a scalar call. No epoch or ledger state is read.
 void check_policy_arguments(const PolicyEngine& pe, PolicyOperation operation, std::optional<Amount> offer,
     const std::optional<std::optional<Amount>>& design = {}, const Eligibility* black_holes = nullptr);

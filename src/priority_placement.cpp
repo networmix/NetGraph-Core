@@ -23,8 +23,6 @@
 namespace netgraph::core {
 namespace {
 
-Counter128 count(Amount amount) noexcept { return {0, static_cast<std::uint64_t>(amount)}; }
-
 template <class T>
 auto ranked(std::span<const std::pair<std::int64_t, T>> input, const char* message) {
   std::vector<const std::pair<std::int64_t, T>*> order;
@@ -1177,9 +1175,9 @@ PriorityPlacement place_priority(std::shared_ptr<const Graph> graph,
     auto row = rows[i].controller ? rows[i].controller->result(row_outputs, C, result.service_) :
         rows[i].fixed ? rows[i].fixed->evaluate(grants[i], std::nullopt, row_outputs) : std::move(projections[i]);
     row.delivered = row.delivery_delta = row.call_delivered = grants[i];
-    row.admitted = count(grants[i]);
-    row.requested = count(offers[i]);
-    row.unadmitted = count(offers[i] - grants[i]);
+    row.admitted = detail::counter_of(grants[i]);
+    row.requested = detail::counter_of(offers[i]);
+    row.unadmitted = detail::counter_of(offers[i] - grants[i]);
     row.call_undelivered = offers[i] - grants[i];
     if (rows[i].fixed && rows[i].empty_outcome != Termination::NoRoute) {
       const auto& view = detail::PolicyAccess::engine(*rows[i].fixed).view;

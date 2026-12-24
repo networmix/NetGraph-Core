@@ -438,7 +438,7 @@ std::vector<FlowRecord> LedgerEntry::records(const Graph& graph, std::uint64_t u
   return out;
 }
 
-LedgerEntry derived_entry(const Graph&, std::int64_t owner, Admission admission, std::span<const NodeId> destinations,
+LedgerEntry derived_entry(std::int64_t owner, Admission admission, std::span<const NodeId> destinations,
     const ForwardingView& view, bool entry_records, const LedgerEntry* previous, std::optional<Amount> offer,
     Counter128 offset, ProgramFlow& flow) {
   LedgerEntry out;

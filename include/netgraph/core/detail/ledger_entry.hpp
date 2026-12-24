@@ -120,7 +120,7 @@ inline void accumulate_counter(Counter128& value, const Counter128& increment, c
 // Consumes a complete set of records, keeping their identity fields only in the common entry.
 // Every allocation precedes publication; the caller owns the pending value until then.
 [[nodiscard]] LedgerEntry stored_entry(const Graph& graph, std::int64_t owner, std::span<FlowRecord> records);
-[[nodiscard]] LedgerEntry derived_entry(const Graph&, std::int64_t owner, Admission, std::span<const NodeId> destinations,
+[[nodiscard]] LedgerEntry derived_entry(std::int64_t owner, Admission, std::span<const NodeId> destinations,
     const ForwardingView&, bool entry_records, const LedgerEntry* previous, std::optional<Amount> offer,
     Counter128 offset, ProgramFlow& flow);
 

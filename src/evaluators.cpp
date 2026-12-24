@@ -66,13 +66,7 @@ EvaluatorCall evaluator_call(const FlowPolicyConfig& config, const std::optional
   const bool t1 = std::holds_alternative<DistributedTE>(r);
   const auto* gl = std::get_if<CentralizedTE>(&r);
   const bool t2 = gl != nullptr && gl->tunnel_count.has_value();
-  if (design.has_value()) {
-    if (!t1 && !t2) throw std::invalid_argument(model + " does not accept design_demand");
-    if (design->has_value() && !in_domain(**design)) {
-      throw std::invalid_argument("design_demand must be an integer in [0, 2^62) or permitted +inf");
-    }
-    if (t1 && !design->has_value()) throw std::invalid_argument("DistributedTE requires a finite design demand");
-  }
+  detail::check_design(r, design);
   if (t1 && !design.has_value()) throw std::invalid_argument("DistributedTE evaluation requires design_demand");
   EvaluatorCall call;
   if (offer.has_value()) call.offer = **offer;
