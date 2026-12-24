@@ -23,6 +23,7 @@
 #include "netgraph/core/detail/enum_domain.hpp"
 #include "netgraph/core/detail/concurrency.hpp"
 #include "netgraph/core/detail/int128.hpp"
+#include "netgraph/core/detail/last_fitting.hpp"
 #include "netgraph/core/detail/ledger_entry.hpp"
 #include "netgraph/core/detail/route_builders.hpp"
 
@@ -1261,14 +1262,7 @@ Amount largest_fit(const PreparedRoute& plan, std::span<const Amount> view_m, Am
       }
     }
   }
-  while (hi - lo > 1) {
-    const Amount mid = lo + (hi - lo) / 2;
-    if (fits(mid)) {
-      lo = mid;
-    } else {
-      hi = mid;
-    }
-  }
+  lo = last_fitting(lo, hi, fits);
   if (probes - start > kProbeBudget) {
     throw std::logic_error("T_max search: " + std::to_string(probes - start) + " probes, above the bisection bound 62");
   }

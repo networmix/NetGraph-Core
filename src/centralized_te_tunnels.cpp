@@ -71,6 +71,7 @@
 #include "netgraph/core/detail/graph_access.hpp"
 #include "netgraph/core/detail/min_cost_flow.hpp"
 #include "netgraph/core/detail/int128.hpp"
+#include "netgraph/core/detail/last_fitting.hpp"
 #include "netgraph/core/detail/tunnel_setup.hpp"
 
 namespace netgraph::core::detail {
@@ -234,16 +235,8 @@ struct Sizing {
     hi = std::min(hi, in / K);
     if (hi < 1 || !feasible(u128(1), 0)) return 0;
     if (feasible(u128(static_cast<std::uint64_t>(hi)), 0)) return hi;
-    Amount lo = 1;  // fits; hi does not
-    while (hi - lo > 1) {
-      const Amount mid = lo + (hi - lo) / 2;
-      if (feasible(u128(static_cast<std::uint64_t>(mid)), 0)) {
-        lo = mid;
-      } else {
-        hi = mid;
-      }
-    }
-    return lo;
+    // 1 fits; hi does not.
+    return last_fitting(Amount {1}, hi, [&](Amount size) { return feasible(u128(static_cast<std::uint64_t>(size)), 0); });
   }
 
   // s* as a reduced fraction (numerator, denominator), given U (live heads exist).

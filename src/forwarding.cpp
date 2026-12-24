@@ -50,7 +50,6 @@
 
 #include <algorithm>
 #include <limits>
-#include <numeric>
 #include <queue>
 #include <stdexcept>
 #include <string>
@@ -59,6 +58,7 @@
 
 #include "netgraph/core/detail/int128.hpp"
 #include "netgraph/core/detail/endpoints.hpp"
+#include "netgraph/core/detail/last_fitting.hpp"
 #include "netgraph/core/detail/sparse.hpp"
 #include "netgraph/core/detail/route_builders.hpp"
 #include "netgraph/core/detail/strong_components.hpp"
@@ -1449,18 +1449,8 @@ ProgramFlow general_lossless(const ForwardingView& view, const AvailableCapacity
     if (fits(upper)) {
       best = upper;
     } else {
-      // The largest fitting total in [lo, upper - 1]: lo fits and upper does not (a prefix).
-      Amount a = lo;
-      Amount b = upper;
-      while (b - a > 1) {
-        const Amount mid = a + (b - a) / 2;
-        if (fits(mid)) {
-          a = mid;
-        } else {
-          b = mid;
-        }
-      }
-      best = a;
+      // Admitted totals form a prefix: lo fits and upper does not.
+      best = detail::last_fitting(lo, upper, fits);
     }
   }
   // The loads of the admitted total.
@@ -2411,13 +2401,7 @@ Amount lossless_path_limit(const ForwardingView& view, Amount admitted, Amount o
   if (view.black_holes != nullptr) pooled_view(plan, view, unlimited, capacity);
   const auto fits = [&](Amount amount) { return allocate(plan, amount, loads, capacity); };
   if (fits(upper)) return upper;
-  Amount lo = admitted, hi = upper;
-  while (hi - lo > 1) {
-    const Amount mid = std::midpoint(lo, hi);
-    if (fits(mid)) lo = mid;
-    else hi = mid;
-  }
-  return lo;
+  return detail::last_fitting(admitted, upper, fits);
 }
 
 ProgramFlow lossy(const ForwardingView& view, const AvailableCapacityFn& free, std::span<const Amount> injections) {

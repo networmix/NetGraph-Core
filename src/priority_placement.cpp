@@ -13,6 +13,7 @@
 
 #include "netgraph/core/detail/edge_amounts.hpp"
 #include "netgraph/core/detail/forwarding_replay.hpp"
+#include "netgraph/core/detail/last_fitting.hpp"
 #include "netgraph/core/detail/policy_engine.hpp"
 #include "netgraph/core/detail/priority_capture.hpp"
 #include "netgraph/core/detail/priority_flow.hpp"
@@ -63,14 +64,10 @@ std::vector<Amount> fill_fixed(std::span<const Amount> offers, std::span<const s
     if (prefix_fits && next_choice == detail::kAfterAllTurns) return trial;
     std::uint64_t lo = next_choice;
     if (!prefix_fits) {
-      lo = 0;
-      std::uint64_t hi = next_choice;
-      while (hi - lo > 1) {
-        const auto mid = std::midpoint(lo, hi);
-        prefix(mid);
-        if (probe(trial)) lo = mid;
-        else hi = mid;
-      }
+      lo = detail::last_fitting(std::uint64_t {0}, next_choice, [&](std::uint64_t before) {
+        prefix(before);
+        return probe(trial);
+      });
     }
     prefix(lo);
     grants = trial;
@@ -686,12 +683,8 @@ std::vector<Amount> fill_free(std::span<const Row> rows, std::span<const Amount>
         return;
       }
     }
-    auto lo = std::uint64_t {0}, hi = detail::kAfterAllTurns;
-    while (hi - lo > 1) {
-      const auto mid = std::midpoint(lo, hi);
-      if (left_before(mid) >= 0) lo = mid;
-      else hi = mid;
-    }
+    const auto lo = detail::last_fitting(std::uint64_t {0}, detail::kAfterAllTurns,
+                                         [&](std::uint64_t before) { return left_before(before) >= 0; });
     tied.clear();
     for (auto row : resource.members) {
       const auto next = amount_before(row, lo);
@@ -881,15 +874,7 @@ std::vector<Amount> fill_routed(std::span<const Row> rows, std::span<const Amoun
           }
           return true;
         };
-        if (!fits(boundary)) {
-          std::uint64_t lo = 0, hi = boundary;
-          while (hi - lo > 1) {
-            const auto mid = std::midpoint(lo, hi);
-            if (fits(mid)) lo = mid;
-            else hi = mid;
-          }
-          boundary = lo;
-        }
+        if (!fits(boundary)) boundary = detail::last_fitting(std::uint64_t {0}, boundary, fits);
       }
       {
         auto fits = [&](std::uint64_t before) {
@@ -908,15 +893,7 @@ std::vector<Amount> fill_routed(std::span<const Row> rows, std::span<const Amoun
           }
           return true;
         };
-        if (!fits(boundary)) {
-          std::uint64_t lo = 0, hi = boundary;
-          while (hi - lo > 1) {
-            const auto mid = std::midpoint(lo, hi);
-            if (fits(mid)) lo = mid;
-            else hi = mid;
-          }
-          boundary = lo;
-        }
+        if (!fits(boundary)) boundary = detail::last_fitting(std::uint64_t {0}, boundary, fits);
       }
       make_prefix(boundary);
       bool fixed_grew = false;
