@@ -7,13 +7,13 @@ from pathlib import Path
 
 def test_fixture_selection(tmp_path):
     root = Path(__file__).parent
-    for folder in ("p1_amount", "p2_transaction"):
+    for folder in ("network", "policies"):
         shutil.copytree(
             root / folder,
             tmp_path / folder,
             ignore=shutil.ignore_patterns("snapshots", "__pycache__"),
         )
-    runner = tmp_path / "p2_transaction" / "run_fixtures.py"
+    runner = tmp_path / "policies" / "run_fixtures.py"
     snapshots = runner.parent / "snapshots"
     known = "four_calls_MaxFlow"
 

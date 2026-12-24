@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import _p1  # noqa: F401
+import _network  # noqa: F401
 from snap import Snap, jsonable
 from units import ContractError
 

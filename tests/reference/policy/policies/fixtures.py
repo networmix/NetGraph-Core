@@ -15,7 +15,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-import _p1  # noqa: F401
+import _network  # noqa: F401
 import certify
 import policy as P
 import search

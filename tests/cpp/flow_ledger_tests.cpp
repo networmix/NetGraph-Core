@@ -451,7 +451,7 @@ TEST(FlowLedger, FlowIdsOfOtherLedgersAndUnknownIds) {
 
 TEST(FlowLedger, RecordsCarryTheContractFields) {
   // Lossy Equal on the diamond 10/10/1/10: 10 then 1 (the reference fixture
-  // lossy_diamond_10_then_1, tests/reference/policy/p2_transaction/fixtures.py).
+  // lossy_diamond_10_then_1, tests/reference/policy/policies/fixtures.py).
   auto g = shared(make_graph(4, {{0, 1, 10, 1}, {0, 2, 10, 1}, {1, 3, 1, 1}, {2, 3, 10, 1}}));
   const auto inv = id_of_input(*g);
   FlowLedger fg(g);
@@ -850,7 +850,7 @@ TEST(FlowLedger, TheRecordCheckReportsEachBrokenClause) {
 TEST(FlowLedger, NoRouteCallsRecordTheEpochState) {
   // A positive request with an empty roster creates nothing, but the epoch records it: after
   // +inf a finite request (place(0) included) is rejected until remove() (the epoch state:
-  // the reading of the reference in tests/reference/policy/p2_transaction/). CentralizedTE on a
+  // the reading of the reference in tests/reference/policy/policies/). CentralizedTE on a
   // support: Pinned keeps one record per program entry even when every entry is masked
   // (below, and test_programs.py::test_all_failed_entries_still_have_records).
   auto g = shared(make_graph(2, {{0, 1, 5, 1}}));

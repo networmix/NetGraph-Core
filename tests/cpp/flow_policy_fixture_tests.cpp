@@ -295,7 +295,7 @@ const J& data() {
 
 TEST(PolicyFixtures, TheDataHoldsEveryReferenceFixture) {
   const J& d = data();
-  EXPECT_EQ(d.at("format").s, "p2-fixtures/1");
+  EXPECT_EQ(d.at("format").s, "policy-fixtures/1");
   EXPECT_EQ(d.at("fixtures").a.size(), 31U);
 }
 

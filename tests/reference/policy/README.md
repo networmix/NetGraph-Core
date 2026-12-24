@@ -27,20 +27,18 @@ contains the data and replay tests. Updating the reference requires a checkout.
 
 ## Exporter layout
 
-The model uses `p1_amount/` for arithmetic, graphs and search and
-`p2_transaction/` for policies and fixtures. The exporter is `export_policy_fixtures.py`.
+The model uses `network/` for arithmetic, graphs and search and
+`policies/` for policies and fixtures. The exporter is `export_policy_fixtures.py`.
 It locates the repository three levels above this directory and loads
-`p2_transaction` directly.
-`_p1.py` adds the sibling `p1_amount`. The exporter removes its own directory
+`policies` directly.
+`_network.py` adds the sibling `network`. The exporter removes its own directory
 from the import path to avoid shadowing `recorder.py`, verifies the exact
 file for every module in `CLOSURE` and rejects any import of Core.
 Use the exporter, which calls `run_one`, to avoid writing local snapshots.
 
-Keep the JSON `source` field intact. It is part of the byte comparison.
-
 ## Where the reference differs from Core
 
-The fixtures use integer amounts. The helper in `p1_amount/units.py` rounds
+The fixtures use integer amounts. The helper in `network/units.py` rounds
 half up, while [Core conversion](../../../docs/semantics.md#the-conversion-exactly)
 rounds down. At a resolution of 1, the helper converts 1.5 to 2 and Core
 converts it to 1. Supply capacities and offers in whole units.

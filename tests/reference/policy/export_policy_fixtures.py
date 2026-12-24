@@ -2,11 +2,11 @@
 
     python3 -I -B tests/reference/policy/export_policy_fixtures.py [--check] [--out PATH]
 
-The frozen reference in ``p2_transaction/`` and ``p1_amount/`` computes the expected
+The frozen reference in ``policies/`` and ``network/`` computes the expected
 values. See ``README.md`` here for differences from Core. The JSON ``source``
 string is part of the byte comparison.
 
-Before importing ``p2_transaction/fixtures.py``, the recorder replaces
+Before importing ``policies/fixtures.py``, the recorder replaces
 ``ledger.FlowGraph`` and ``policy.FlowPolicy`` with subclasses that log construction
 and calls. Each fixture in ``tests/data/policy_fixtures.json`` contains
 
@@ -42,12 +42,12 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[2]
-P2 = HERE / "p2_transaction"
+POLICIES = HERE / "policies"
 OUT = REPO / "tests" / "data" / "policy_fixtures.json"
-# The modules of the reference: each must come from this bundle (p2_transaction/ or
-# p1_amount/), never from an installed package of the same name.
+# The modules of the reference: each must come from this bundle (policies/ or
+# network/), never from an installed package of the same name.
 CLOSURE = (
-    ("_p1", "fixtures", "policy", "recorder", "run_fixtures"),
+    ("_network", "fixtures", "policy", "recorder", "run_fixtures"),
     (
         "apportion",
         "certify",
@@ -62,11 +62,11 @@ CLOSURE = (
 )
 
 # Keep the exporter's directory off the import path so it cannot shadow reference
-# modules such as p2_transaction/recorder.py.
+# modules such as policies/recorder.py.
 sys.path[:] = [p for p in sys.path if Path(p or ".").resolve() != HERE]
-sys.path.insert(0, str(P2))
+sys.path.insert(0, str(POLICIES))
 
-import _p1  # noqa: E402, F401  (p1_amount added to sys.path)
+import _network  # noqa: E402, F401  (network added to sys.path)
 import ledger  # noqa: E402
 from snap import jsonable  # noqa: E402
 from units import ContractError  # noqa: E402
@@ -340,7 +340,7 @@ def export() -> dict:
     from fixtures import FIXTURES
     from run_fixtures import run_one
 
-    for directory, names in zip((P2, HERE / "p1_amount"), CLOSURE, strict=True):
+    for directory, names in zip((POLICIES, HERE / "network"), CLOSURE, strict=True):
         for name in names:
             origin = Path(sys.modules[name].__file__).resolve()
             if origin != directory / f"{name}.py":
@@ -357,10 +357,7 @@ def export() -> dict:
             raise AssertionError(f"{fx.name}: the reference fails its own fixture")
         out.append({"name": fx.name, "graphs": REC.graphs, "ops": REC.ops})
     return {
-        "format": "p2-fixtures/1",
-        "source": "prototype 2 of the design tree dev/design/2026-10-streamline (untracked by "
-        "design): prototypes/p2_transaction in integer units (APPROACH 9), exported by "
-        "gates/1c/export_fixture_data.py",
+        "format": "policy-fixtures/1",
         "fixtures": out,
     }
 

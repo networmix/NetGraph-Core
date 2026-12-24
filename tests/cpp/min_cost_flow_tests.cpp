@@ -1,6 +1,6 @@
 // The integer minimum-cost flow core through place_global_units: a first solve on a fresh graph,
 // the witness graphs (hand-built examples; expected values derived by hand and from the reference flow core,
-// tests/reference/policy/p1_amount/flowcore.py), the certificate in its two branches, input
+// tests/reference/policy/network/flowcore.py), the certificate in its two branches, input
 // validation, determinism, and randomized graphs certified against an exhaustive optimum (tier a)
 // and an independent solver (tier b), which is itself checked against the exhaustive optimum.
 #include <gtest/gtest.h>
@@ -26,7 +26,7 @@ namespace {
 constexpr Amount kL62m1 = (Amount{1} << 62) - 1;
 
 // The counters fixed by the per-tier order and the augmenting-path sequence, compared
-// with the reference flow core (tests/reference/policy/p1_amount/flowcore.py): dijkstra_runs,
+// with the reference flow core (tests/reference/policy/network/flowcore.py): dijkstra_runs,
 // dijkstra_pops, settled, dinic_phases, augmentations. arc_scans
 // is the implementation's own diagnostic (the level search here first marks the vertices that
 // reach t* and stops at t*'s level, so it examines a different number of arcs than the

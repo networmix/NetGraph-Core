@@ -11,7 +11,7 @@ import sys
 import time
 from pathlib import Path
 
-import _p1  # noqa: F401
+import _network  # noqa: F401
 from fixtures import FIXTURE_MAP, FIXTURES
 from recorder import PSnap
 
