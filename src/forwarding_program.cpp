@@ -188,7 +188,6 @@ std::shared_ptr<const ForwardingProgram> optimized_flow_program(
     ProgramEntry entry;
     entry.entry_id = t.entry_id;
     entry.head = t.head;
-    entry.roster_index = path.roster_index;
     entry.weight = path.weight;
     entry.tunnel_position = static_cast<std::int32_t>(i);
     entry.min_route_cost = route_cost;
@@ -216,7 +215,6 @@ std::shared_ptr<const ForwardingProgram> shortest_path_program(
     auto& entry = p->entries[i];
     entry.entry_id = static_cast<std::int32_t>(i);
     entry.head = reachable_sources[i];
-    entry.roster_index = static_cast<std::int32_t>(i);
     entry.weight = 1;
     entry.split_context_position = 0;
   }
@@ -261,7 +259,6 @@ std::shared_ptr<const ForwardingProgram> distributed_te_program(
     ProgramEntry entry;
     entry.entry_id = t.entry_id;
     entry.head = t.head;
-    entry.roster_index = s.roster_index;
     entry.weight = t.weight;
     entry.tunnel_position = static_cast<std::int32_t>(i);
     entry.min_route_cost = up ? s.path_cost : kUnreachable;

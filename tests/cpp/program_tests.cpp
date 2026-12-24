@@ -2127,7 +2127,7 @@ TEST(ProgramLayouts, ViewOwnsItsStorage) {
   ASSERT_EQ(source->num_sources(), 1U);
   ASSERT_FALSE(source->borrowed);  // a tunnel's record route is made: the view holds its state
   const detail::ForwardingView copy(*source);
-  const auto stale = detail::with_black_holes(*source, &dark);
+  const auto stale = detail::make_forwarding_view(*g, source->program, nullptr, v({2}), &dark, true);
   EXPECT_NE(copy.status_.data(), source->status_.data());
   EXPECT_NE(copy.source_entry_positions_.data(), source->source_entry_positions_.data());
   EXPECT_EQ(copy.program, source->program);
@@ -2169,7 +2169,7 @@ TEST(ProgramLayouts, BorrowedViewReadsItsProgram) {
   ASSERT_TRUE(source->borrowed);
   EXPECT_TRUE(source->status_.empty() && source->prepared_routes_.empty() && source->source_entry_positions_.empty());
   const detail::ForwardingView copy(*source);
-  const auto stale = detail::with_black_holes(*source, &dark);
+  const auto stale = detail::make_forwarding_view(*g, source->program, nullptr, v({3}), &dark, true);
   EXPECT_TRUE(copy.borrowed);
   EXPECT_FALSE(stale.borrowed);
   const auto* plan = source->prepared_route(0).get();

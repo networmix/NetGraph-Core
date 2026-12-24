@@ -153,8 +153,6 @@ struct ForwardingView {
 [[nodiscard]] ForwardingView make_forwarding_view(const Graph& graph, std::shared_ptr<const ForwardingProgram> program,
                                        const Eligibility* mask, std::span<const NodeId> destinations,
                                        const Eligibility* dark, bool records = false);
-// The same view with other black holes (the program, its replay and its structure shared).
-[[nodiscard]] ForwardingView with_black_holes(const ForwardingView& view, const Eligibility* dark);
 
 // One entry's part of a forwarding: its share (assigned), what it delivered, what it lost at the
 // source (a route without a member), what it carried and dropped per edge (ascending EdgeId,

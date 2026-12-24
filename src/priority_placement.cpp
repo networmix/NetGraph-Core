@@ -836,7 +836,6 @@ std::vector<Amount> fill_routed(std::span<const Row> rows, std::span<const Amoun
   std::vector<std::vector<std::size_t>> members(spare.size());
   std::vector<EdgeId> used, path;
   std::vector<std::uint8_t> run(rows.size(), 0);
-  const bool mixed = std::ranges::any_of(rows, [](const Row& row) { return !row.controller; });
   auto make_prefix = [&](std::uint64_t before) {
     target = grant;
     for (auto i : active) {
@@ -849,7 +848,7 @@ std::vector<Amount> fill_routed(std::span<const Row> rows, std::span<const Amoun
     if (!probe(fixed)) throw std::logic_error("priority placement: the committed fixed programs do not fit its peaks");
     spare = scratch.service;
   };
-  if (mixed) current_spare();
+  current_spare();
   for (;;) {
     active.clear();
     for (std::size_t i = 0; i < rows.size(); ++i) if (grant[i] != offers[i]) active.push_back(i);
@@ -902,7 +901,7 @@ std::vector<Amount> fill_routed(std::span<const Row> rows, std::span<const Amoun
           boundary = lo;
         }
       }
-      if (mixed) {
+      {
         auto fits = [&](std::uint64_t before) {
           make_prefix(before);
           fixed = target;

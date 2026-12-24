@@ -76,6 +76,15 @@ LossyCounters& thread_lossy_counters() noexcept {
   return c;
 }
 
+static void reset_lossy_counters() noexcept {
+  auto& counters = thread_lossy_counters();
+  counters.groups = 0;
+  counters.rounds = 0;
+  counters.event_structures = 0;
+  counters.barriers.clear();
+  counters.dependencies = 0;
+}
+
 std::array<std::int64_t, 5>& thread_forwarding_limits() noexcept {
   thread_local std::array<std::int64_t, 5> limits {};
   return limits;
@@ -386,20 +395,6 @@ ForwardingView make_forwarding_view(const Graph& graph, std::shared_ptr<const Fo
     }
     v.prepared_routes_.push_back(std::make_shared<const PreparedRoute>(restrict_prepared_route(graph, *c.prepared_route, roots, live_dests, replay)));
     for (std::size_t r = 0; r < entries.size(); ++r) v.context_source_indices_[static_cast<std::size_t>(entries[r])] = static_cast<std::int32_t>(r);
-  }
-  finish_view(v);
-  return v;
-}
-
-ForwardingView with_black_holes(const ForwardingView& view, const Eligibility* dark) {
-  ForwardingView v = view;
-  v.black_holes = has_black_holes(dark) ? dark : nullptr;
-  if (v.borrowed && v.black_holes == nullptr) return v;
-  materialize(v);
-  // The statuses again from the replay's (a black hole never fails a tunnel; a mask does).
-  for (std::size_t t = 0; t < v.data->tunnels.size(); ++t) {
-    const auto e = static_cast<std::size_t>(v.data->tunnel_entry_positions[t]);
-    if (v.status_[e] == TunnelStatus::Blackholed) v.status_[e] = TunnelStatus::Up;
   }
   finish_view(v);
   return v;
@@ -2428,11 +2423,7 @@ Amount lossless_path_limit(const ForwardingView& view, Amount admitted, Amount o
 ProgramFlow lossy(const ForwardingView& view, const AvailableCapacityFn& free, std::span<const Amount> injections) {
   if (injections.size() != view.num_sources()) throw std::logic_error("forwarding: the injections are not head-aligned");
 #if NETGRAPH_CORE_PRIVATE_HOOKS
-  thread_lossy_counters().groups = 0;
-  thread_lossy_counters().rounds = 0;
-  thread_lossy_counters().event_structures = 0;
-  thread_lossy_counters().barriers.clear();
-  thread_lossy_counters().dependencies = 0;
+  reset_lossy_counters();
 #endif
   if (view.pooled) return pooled_lossy(view, free, injections);
   const ForwardingView* const views[] = {&view};
@@ -2453,11 +2444,7 @@ std::vector<ProgramFlow> lossy(std::span<const ForwardingDemand> demands, const 
     injections.push_back(d.injections);
   }
 #if NETGRAPH_CORE_PRIVATE_HOOKS
-  thread_lossy_counters().groups = 0;
-  thread_lossy_counters().rounds = 0;
-  thread_lossy_counters().event_structures = 0;
-  thread_lossy_counters().barriers.clear();
-  thread_lossy_counters().dependencies = 0;
+  reset_lossy_counters();
 #endif
   return joint_lossy(views, injections, free);
 }
@@ -2494,6 +2481,13 @@ std::vector<NodeId> ingress_sources(const Graph& graph, const ForwardingProgram&
 }
 
 namespace {
+
+TunnelStatus replay_status(const Tunnel& tunnel, NodeId source, const Eligibility* down,
+                           std::span<const NodeId> switches) {
+  if (tunnel.status != TunnelStatus::Up || !down ||
+      std::ranges::all_of(path_of(tunnel), [&](EdgeId e) { return down->allows_edge(e); })) return tunnel.status;
+  return std::binary_search(switches.begin(), switches.end(), source) ? TunnelStatus::Failed : TunnelStatus::Blackholed;
+}
 
 struct ReplayView {
   ForwardingView view;
@@ -2557,16 +2551,9 @@ ReplayView make_replay_view(const Graph& graph, const ForwardingReplay& replay, 
     NodeId head = entry.head;
     if (entry.tunnel_position >= 0) {
       const auto& tunnel = p.tunnels[static_cast<std::size_t>(entry.tunnel_position)];
-      v.status_[e] = tunnel.status;
+      if (pool && tunnel.status == TunnelStatus::Up) head = targets[static_cast<std::size_t>(path_of(tunnel).front())];
+      v.status_[e] = replay_status(tunnel, head, down, switchover);
       if (tunnel.status != TunnelStatus::Up) continue;
-      const auto path = path_of(tunnel);
-      if (pool) {
-        head = targets[static_cast<std::size_t>(path.front())];
-      }
-      if (std::any_of(path.begin(), path.end(), is_down)) {
-        v.status_[e] = std::binary_search(switchover.begin(), switchover.end(), head)
-                       ? TunnelStatus::Failed : TunnelStatus::Blackholed;
-      }
     }
     r.source_of_entry[e] = source_position(r.sources, head);
     if (v.status_[e] != TunnelStatus::Failed) {
@@ -2690,11 +2677,7 @@ MeshReplay distribute_sets(const PriorityCapture& capture, const Eligibility* do
     for (std::size_t i = 0; i < slots.size(); ++i) {
       const auto& t = slots[i];
       const auto source = set.slots[i].physical_source;
-      auto state = t.status;
-      if (state == TunnelStatus::Up && down && std::ranges::any_of(path_of(t), [&](EdgeId e) { return !down->allows_edge(e); })) {
-        state = std::binary_search(switches.begin(), switches.end(), source) ? TunnelStatus::Failed : TunnelStatus::Blackholed;
-      }
-      status.push_back(state);
+      status.push_back(replay_status(t, source, down, switches));
       order.push_back({{t.head, source}, i});
     }
     std::sort(order.begin(), order.end());
