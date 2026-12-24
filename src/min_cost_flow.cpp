@@ -34,9 +34,10 @@
   For a never-settled vertex, start at zero and add the whole sum. This equals updating every
   vertex after every Dijkstra: reached vertices by their distance, the others by D_k.
   Thus every positive residual arc, real or virtual, has non-negative reduced cost.
-  Delete e = (u, v), with flow f_e > 0, from a copy and run three repairs, each with a fixed
+  Delete e = (u, v), with flow f_e > 0, from a copy. Tests certify all three repairs, each with a fixed
   origin and target and that all-vertex update before Dinic phases. First move up to f_e from
-  u to v; call the amount moved m. If r = f_e - m > 0, move r from u to s*, then from t* to v.
+  u to v. The loss is r = f_e - m for m units moved. Only the test certificate continues:
+  if r > 0, move r from u to s*, then from t* to v.
   The u -> s* repair reuses the first repair's failed search because nothing has changed.
   The result has maximum value (the solved value minus r) and minimum cost on the view without e. Working
   potentials certify its cost; the real sources' full residual closure certifies its value.
@@ -375,14 +376,10 @@ public:
     const std::int32_t u = network_->edge_sources[k];
     const std::int32_t v = network_->edge_destinations[k];
     if (r > 0) {
-      bool reuse = true;
-#if NETGRAPH_CORE_PRIVATE_HOOKS
-      if (probe_ != nullptr && probe_->rerun_failed_search) reuse = false;
-#endif
-      if (repair(2, u, virtual_source_, r, reuse, c) != r) {
+      if (repair<2>(u, virtual_source_, r, c) != r) {
         throw std::logic_error("deletion re-solve: the remainder has no residual path back to the sources");
       }
-      if (repair(3, virtual_sink_, v, r, false, c) != r) {
+      if (repair<3>(virtual_sink_, v, r, c) != r) {
         throw std::logic_error("deletion re-solve: the deficit has no residual path from the destinations");
       }
     }
@@ -424,7 +421,7 @@ private:
     arc_residual_[fwd] = 0;
     arc_residual_[bwd] = 0;
     emit(0, false, 0, c);
-    const Amount m = repair(1, u, v, f, false, c);
+    const Amount m = repair<1>(u, v, f, c);
     return f - m;
   }
 
@@ -709,26 +706,32 @@ private:
     return false;
   }
 
-  // One fixed-origin repair of the deletion re-solve: tiers from `origin` to `target` until
-  // `amount` is moved or the target is unreachable; with `reuse`, the first tier reuses the
-  // last search (from the same origin, nothing changed since). Returns the amount moved.
-  Amount repair(int index, std::int32_t origin, std::int32_t target, Amount amount, bool reuse, MinCostFlowCounters& c) {
+  // Only the certificate's second repair can reuse the previous failed
+  // search. Production computes loss with the first repair alone.
+  template <int Index>
+  Amount repair(std::int32_t origin, std::int32_t target, Amount amount, MinCostFlowCounters& c) {
     search_source_ = origin;
     search_target_ = target;
     Amount moved = 0;
-    bool search = !reuse;
     while (moved < amount) {
-      if (search) {
+      bool reuse = false;
+      if constexpr (Index == 2) {
+        reuse = moved == 0;
+#if NETGRAPH_CORE_PRIVATE_HOOKS
+        if (probe_ != nullptr && probe_->rerun_failed_search) reuse = false;
+#endif
+        if (reuse && !reached<I128>(search_target_)) {
+          throw std::logic_error("deletion re-solve: the reused search did not reach the repair's target");
+        }
+      }
+      if (!reuse) {
         const bool hit = dijkstra<I128>(c);
         update_all();
-        emit(index, false, moved, c);
+        emit(Index, false, moved, c);
         if (!hit) break;
-      } else if (!reached<I128>(search_target_)) {
-        throw std::logic_error("deletion re-solve: the reused search did not reach the repair's target");
       }
-      search = true;
       const Amount before = moved;
-      moved = drain<I128>(c, amount, moved, [&](Amount total) { emit(index, true, total, c); });
+      moved = drain<I128>(c, amount, moved, [&](Amount total) { emit(Index, true, total, c); });
       if (moved == before) throw std::logic_error("flow core: a successful Dijkstra drained nothing");
     }
     return moved;
