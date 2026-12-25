@@ -726,6 +726,9 @@ The table shows which settings go together.
 | T2: `CentralizedTE` with `tunnel_count` | `EQUAL`, always stated; `OPTIMIZED` means the same with a single source | both | `prefer_headroom`, `support` |
 | `Pinned` | that of its program | both | `black_holes` |
 
+`CentralizedTE`, with and without tunnels, and `DistributedTE` also accept
+[`last_resort`](#last-resort-te-edges).
+
 All of these values are immutable, and sequences such as `edge_weights` are copied. A policy checks
 the combination when it is built, and its `config` shows the defaults filled in. The [order of the
 checks](#configuration-and-policies) is described at the end of the page.
@@ -2727,7 +2730,8 @@ points:
 | Worker count | an argument; the environment variables are read only by Python |
 | Invalid input | `std::invalid_argument` |
 
-Python keeps every object alive that another one needs. In C++, the graph must outlive the ledger
-and the ledger its policies. An `Action` refers to its policy and black holes without owning them,
-so they must exist until `apply_actions` returns. `SpfOptions` has an additional `min_residual`, and
-`spf` takes an optional `SpfQueue`, which affects speed but not results.
+Python keeps every object alive that another one needs. In C++, a ledger shares ownership of its
+graph, but the ledger and the `Eligibility` must outlive the policies that use them. An `Action`
+refers to its policy and black holes without owning them, so they must exist until `apply_actions`
+returns. `SpfOptions` has an additional `min_residual`, and `spf` takes an optional `SpfQueue`,
+which affects speed but not results.
