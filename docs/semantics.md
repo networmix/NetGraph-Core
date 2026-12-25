@@ -130,18 +130,19 @@ and becomes 1. If a positive input is smaller than one unit, `to_units` refuses 
 float32 values widen exactly, and integers become the nearest double, ties to even. A scalar or a
 0-dimensional NumPy array gives an `int`, and a sequence or a 1-dimensional array gives an `int64`
 array. NaN, infinity, negative values, positive values below `q` and results of `2^62` or more raise
-`ValueError`, and a masked NumPy entry raises `TypeError`. An error in a vector names the index of
-the entry.
+`ValueError`, and a masked NumPy entry raises `TypeError`. An error in a single entry of a vector
+names its index; a wrong type or shape of a whole NumPy array is reported without one.
 
 `as_float(x, resolution)` multiplies a unit count, which can be any signed integer, by `q` and
-rounds the product to the nearest double, ties to even. It is exact for every count up to `2^53`. A
-product beyond the largest finite double raises `ValueError`. An integer gives a `float` and a
-vector a `float64` array.
+rounds the product to the nearest double, ties to even. It is exact for every count from `-2^53` to
+`2^53`. A product beyond the largest finite double raises `ValueError`. An integer gives a `float`
+and a vector a `float64` array.
 
 - A successful `to_units` result converts back exactly, so `as_float(to_units(b, q), q) - b` lies in
   `(-q, 0]`.
-- In the other direction, `to_units(as_float(u, q), q) == u` for every `u` up to `2^53`, and above
-  that only when `u` is itself a double.
+- In the other direction, `to_units(as_float(u, q), q) == u` for every `u` from 0 to `2^53`, and for
+  a larger `u` below `2^62` only if `u` is itself a double. Negative counts and those from `2^62` on
+  have no way back, because `to_units` refuses them.
 - Rounding errors add up when parts are converted separately. With `q = 1`, two amounts of 1.5 give
   1 unit each, while their sum gives 3. Convert a demand once and split the units.
 
@@ -795,11 +796,10 @@ and an offer of 10, the equal split puts 5 units on each path and loses 3.
 | `RESIDUAL_SNAPSHOT` | its free capacity in the service view when the route is prepared |
 
 Weights stay as they are until the route is prepared again, even if the free capacity changes.
-`CAPACITY` and `RESIDUAL_SNAPSHOT` also remove branches from which every way to the destination has
-weight
-0. `EXPLICIT` weights affect only their own router. A router further up the route does not see that
-   all the weights of a next hop are zero and keeps sending it a share, which is lost there under
-   `LOSSY` and stops admission under `LOSSLESS`.
+`CAPACITY` and `RESIDUAL_SNAPSHOT` also remove a branch if all its ways to the destination have
+weight 0. `EXPLICIT` weights affect only their own router. A router further up the route does not
+see that all the weights of a next hop are zero and keeps sending it a share, which is lost there
+under `LOSSY` and stops admission under `LOSSLESS`.
 
 ```python
 g = graph(2, [(0, 1, 10, 1), (0, 1, 10, 1)])
@@ -1094,7 +1094,8 @@ For example, T2 with `TunnelCount(2, up_to=True)` and a design and offer of 8 on
 plans two tunnels instead of one, because that puts 4 planned units on the marked link instead of 8.
 If the unmarked link has capacity 2 and cost 1, the marked one capacity 10 and cost 2, the design is
 3 and the offer 10, the marked layout would deliver only 4 under `LOSSLESS` or 7 under `LOSSY`. One
-tunnel on the marked link delivers all 10, so the ordinary result is used.
+tunnel on the marked link delivers all 10, so the ordinary result is used. With the same design and
+an offer of 3, both deliver everything, and the marked layout with its two tunnels stays.
 
 ## The result
 
@@ -1110,7 +1111,7 @@ that `call_source_drops` leaves out.
 | `call_delivered` | units delivered by this call |
 | `call_undelivered` | the offer minus `call_delivered`, or infinity for an infinite offer |
 | `call_edge_drops` | units that this call lost on edges, as `[(EdgeId, units)]` |
-| `call_source_drops` | units that this call lost at a source without a usable route; losses at a router whose next hops all have weight 0 appear only in `source_drops` |
+| `call_source_drops` | units that this call lost at a source without a usable route; losses at a router further along the route whose next hops all have weight 0 appear only in `source_drops` |
 | `delivery_delta` | the change in the demand's delivery, negative if it went down |
 | `termination` | [how the call ended](#termination) |
 | `routes_changed`, `weights_changed`, `reservations_changed` | [what changed in the installed program](#flags) |
@@ -1422,8 +1423,9 @@ sources and the call ends [`NO_ACTIVE_WEIGHT`](#termination).
 entirely unchanged and drop the traffic that reaches a failed node or edge. Every router still
 splits over all its next hops. Traffic to a failed node is dropped on the edge that enters it, and a
 failed source loses its own share. A tunnel that runs into a black hole is reported as `BLACKHOLED`.
-The lost traffic takes no capacity from other traffic. Under `LOSSLESS`, only totals that put
-nothing on a black hole are admitted.
+On its way to the failure, the lost traffic uses capacity like any other traffic, so it can displace
+traffic that would have arrived. It uses none on the failed edge and behind it. Under `LOSSLESS`,
+only totals that put nothing on a black hole are admitted.
 
 If an element is both excluded by the policy's `eligibility` and a black hole, the exclusion
 applies.
@@ -1659,9 +1661,12 @@ meaning.
 ### Epochs
 
 An epoch begins when a policy is created and again at every `replace`, `forward` or `remove`. Within
-an epoch the offers of `place` add up, and routes and fixed weights stay as they were prepared.
-`remove()` also takes the demand's traffic and holds off the ledger and clears its program, so the
-next offer computes new routes. New records get new numbers.
+an epoch the offers of `place` add up. The routes and weights of `ShortestPaths` with `EQUAL` or
+`WEIGHTED` allocation stay as they were prepared, and a pinned program does not change. A
+controller, including `ShortestPaths` with `OPTIMIZED` allocation, solves again for the sum at every
+`place`, so its program can change within an epoch. `remove()` also takes the demand's traffic and
+holds off the ledger and clears its program, so the next offer computes new routes. New records get
+new numbers.
 
 ```python
 g = graph(4, [(0, 1, 10, 1), (1, 3, 10, 1), (0, 2, 2, 1), (2, 3, 2, 1)])
@@ -2088,9 +2093,11 @@ tunnels and finds that one per head fits. Head 0 delivers 1 of its 100 units, an
 
 **Up to L tunnels.** With `TunnelCount(L, up_to=True)` the controller chooses one count from 1 to L
 for all heads. It takes the count whose tunnels carry the most of the design demand of the live
-heads without loss, and among equal ones the smallest. If edges are marked as last resort, the count
-with the fewest planned units on them comes before the smallest. The choice depends on the design
-and not on the offer, and it does not promise that the whole design fits.
+heads without loss. If several counts carry the same amount, it takes the smallest, or, if edges are
+marked as last resort, first the one with the fewest planned units on them. This choice depends on
+the design and not on the offer, and it does not promise that the whole design fits. With
+last-resort edges, however, the offer decides [whether the result with or without marks is
+used](#last-resort-te-edges), and the two can have different counts.
 
 ```python
 g = graph(3, [(0, 2, 6, 1), (1, 2, 3, 1), (1, 2, 3, 1)])
