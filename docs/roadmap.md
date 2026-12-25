@@ -44,6 +44,16 @@ Nothing is scheduled yet.
 
 Not scheduled. One entry per item: what it is, and why it is not scheduled or what would make it worth doing.
 
+- **Per-call losses at a router without a weight** — `PlacementResult.call_source_drops`
+  counts only units lost at a source. If the next hops of a router further along all have an
+  `EXPLICIT` weight of 0, the units lost there appear in `source_drops` but in no `call_` loss
+  field, so `call_delivered`, `call_edge_drops` and `call_source_drops` do not add up to the
+  offer. For example, node 0 has edges to nodes 1 and 2, both lead to node 3, every capacity
+  is 10, and the weights are 1 except for 0 on the edge 1 -> 3. A `LOSSY` `place(8)` from 0 to
+  3 reports `call_delivered` 4, `call_source_drops` 0 and no `call_edge_drops`, while
+  `source_drops` is 4. Counting these units in `call_source_drops` would change what the field
+  means, and a new field would extend the result, so either belongs in a release that may
+  change the API.
 - **Batch allocation across LSP exits** — `place_priority` can choose between two LSP exits
   one traffic unit at a time. In a four-node example with a million units per exit, placement
   took about 2 seconds alone and 4 seconds alongside a shortest-path claim. Time grew linearly
