@@ -1,4 +1,4 @@
-"""Independent references for pooled sources and the source allocation (docs/semantics.md, section 7).
+"""Independent references for pooled sources and the source allocation (docs/semantics.md, "Sources and destinations").
 
 Nothing here calls the extension. ``rr`` and ``ha`` are the round robin and the highest averages
 (the latter one unit at a time, with exact cross-products). ``PooledReference`` replays a ShortestPaths

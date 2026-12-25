@@ -1,5 +1,5 @@
 """The apportionment through the private hooks (``_round_robin``, ``_highest_averages``;
-docs/semantics.md#1-units-the-one-numeric-domain)."""
+docs/semantics.md#splitting-whole-units)."""
 
 from __future__ import annotations
 

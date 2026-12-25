@@ -52,7 +52,7 @@ demand's links.
   avoid retaining an extra mask per policy.
 - **Failure handling.** Make preparation atomic and retryable. Include its
   result construction in the checked allocation paths to support retries after `MemoryError`.
-- **Python construction.** Document the existing [pybind11 allocation limit](../../semantics.md#8-failures-threads-and-lifetimes)
+- **Python construction.** Document the existing [pybind11 allocation limit](../../semantics.md#failures-threads-and-lifetimes)
   for the capture constructor. A separate factory would need its own safety argument.
 - **Diagnostics.** Accept the added keyword in generated `FlowPolicy` type
   errors. Keeping a diagnostic unchanged alone does not justify a second API.

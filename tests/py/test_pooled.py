@@ -1,4 +1,4 @@
-"""Pooled ShortestPaths sources (docs/semantics.md, section 7): one split per shared router,
+"""Pooled ShortestPaths sources (docs/semantics.md, "Pooled sources"): one split per shared router,
 attribution to sources by highest averages, the equal source allocation's entry that cannot pass anything,
 Lossy forwarding through a source, weights read once per epoch, the first-hop experiment,
 increments and epochs. The values are derived by hand; the random tests compare every field with the independent reference of

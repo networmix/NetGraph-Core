@@ -1,4 +1,4 @@
-// An independent reference of the search semantics (docs/semantics.md#4-search) for the tests: the member graph
+// An independent reference of the search semantics (docs/semantics.md#search) for the tests: the member graph
 // by an explicit per-pair choice, Bellman-Ford distances, the tight-edge DAG and the pruned
 // DAG by two-sided distances, and the canonical single path by enumerating every simple walk.
 // It shares no code with the traversal core (no queue, no lists, no extractor).
@@ -42,7 +42,7 @@ struct Query {
   [[nodiscard]] bool prefer() const { return tie_break != RouteTieBreak::FewerHops; }
 };
 
-// Without a residual the availability is the static capacity (docs/semantics.md#4-search):
+// Without a residual the availability is the static capacity (docs/semantics.md#search):
 // HIGHER_AVAILABLE_CAPACITY and HIGHER_CAPACITY read the capacity, HIGHER_HEADROOM capacity /
 // capacity. HIGHER_HEADROOM is 0 on an edge of capacity 0.
 inline Prio prio_of(const Query& q, EdgeId e) {

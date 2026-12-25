@@ -1,4 +1,4 @@
-"""The public search through the binding (``spf``, docs/semantics.md#4-search): results, the
+"""The public search through the binding (``spf``, docs/semantics.md#search): results, the
 DAG's canonical form, the validation order on unnarrowed values, the enumerations, and the
 all-or-nothing construction of the result objects."""
 

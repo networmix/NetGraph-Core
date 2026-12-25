@@ -1,4 +1,4 @@
-"""Graph on integer units (docs/semantics.md#2-the-graph): construction, validation order, EdgeIds,
+"""Graph on integer units (docs/semantics.md#the-graph): construction, validation order, EdgeIds,
 read-only views, Eligibility."""
 
 from __future__ import annotations

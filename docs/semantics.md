@@ -1,32 +1,37 @@
 # NetGraph-Core semantics
 
-Start with the [installation and first calculation](../README.md#installation).
+This page is the reference for what NetGraph-Core calculates: units and graphs, routing policies,
+their results, and errors. For installation and a first calculation, start with the
+[README](../README.md#installation).
+
+The page begins with the network model and with calculations that each start from an empty network,
+including link failures. It then covers demands that share capacity, tunnels and priorities. The
+order in which arguments are checked, the error texts and the size limits come last, because they
+matter only when a call is refused.
 
 | Question | Where to look |
 | --- | --- |
-| How do I represent a link and its bandwidth? | [Units](#1-units-the-one-numeric-domain), [graph and edge IDs](#2-the-graph), [exclusions](#eligibility) |
-| Which routes can traffic take? | [DAGs and paths](#3-route-values-predecessordag-and-path), [shortest paths](#shortest-paths), [K shortest paths](#k-shortest-paths) |
-| How much can I send? | [Independent evaluations](#10-evaluators), [splitting and admission](#5-route-allocations-and-admission) |
-| How do demands share links? | [Ledger](#6-the-ledger), [policies](#7-policies), [ordered or simultaneous actions](#several-demands-at-once), [priorities](#placing-one-controlled-priority) |
-| How do I plan tunnels? | [Distributed setup](#t1-tunnels-set-up-by-their-heads), [centralized planning](#t2-the-controllers-equal-tunnels), [shared sets](#shared-lsp-sets) |
-| What changes after a failure? | [Failure models](#failure-studies), [replay per device](#per-device-reaction-with-fixed-injection), [edge sensitivity](#10-evaluators) |
-| Where did traffic go? | [Results](#the-result), [termination](#termination), [losses](#losses-on-shared-edges) |
-| Can I reuse state across calls? | [Epochs](#epochs), [threads and errors](#8-failures-threads-and-lifetimes), [shortest-path cache](#9-the-shortest-path-cache) |
-| Which names should I use? | [Terms](#terms), [Python signatures](../python/netgraph_core/__init__.pyi), [C++ names](#11-c-names) |
+| How do I represent a link and its bandwidth? | [Units](#units), [the graph](#the-graph), [eligibility](#eligibility) |
+| How much can I send, and what does each link failure cost? | [Evaluators](#evaluators) |
+| Which routes can traffic take? | [Search](#search), [routing policies](#routing-policies) |
+| How is traffic split, admitted or lost? | [Splitting and admission](#splitting-and-admission), [the result](#the-result) |
+| What happens after a failure, before and after routing converges? | [Failure studies](#failure-studies) |
+| How do demands share links? | [Shared capacity](#shared-capacity), [several demands at once](#several-demands-at-once), [priorities](#placing-one-controlled-priority) |
+| How do I plan tunnels? | [T1](#t1-tunnels-set-up-by-their-heads), [T2](#t2-the-controllers-equal-tunnels), [shared LSP sets](#shared-lsp-sets) |
+| Why was my call refused? | [Exceptions](#exception-classes), [validation order and error texts](#validation-order-and-error-texts) |
+| How does this look in C++? | [C++ names](#c-names) |
 
-Run the Python examples in order in one session. Most use the [setup helpers](#example-setup).
-Names beginning with an underscore are internal. To check which build Python loaded,
-`ngc.import_files()` returns the package and native extension paths, in that order.
+## Overview
 
-## How the engine works
+A **demand** sends traffic from one or more sources to one or more destinations over a directed
+`Graph`. A `FlowPolicy` holds the routing configuration of one demand and places its traffic on a
+`FlowLedger`, which records what all the policies of a network carry and reserve. When the question
+is about one demand on an otherwise empty network, an [evaluator](#evaluators) creates the ledger
+and the policy for you.
 
-A **demand** sends traffic from one or more sources to one or more destinations.
-A `FlowPolicy` routes that demand on a directed `Graph`. Policies that share capacity use
-the same `FlowLedger`, which tracks traffic and tunnel reservations separately.
-
-Here node 0 has two equal-cost routes to node 3. Equal-cost multipath (ECMP) splits
-traffic between next hops. With `LOSSY` admission the policy sends all 10 units and
-reports any losses.
+In the example below, node 0 has two equal-cost routes to node 3, and equal-cost multipath (ECMP)
+splits the traffic between the two next hops. With `LOSSY` admission the policy sends all 10 units
+and reports what is lost on the way.
 
 ```python
 import netgraph_core as ngc
@@ -46,42 +51,37 @@ print(ledger.carried().tolist(), ledger.residual().tolist())
 [5, 2, 5, 2] [5, 0, 5, 0]
 ```
 
-In [EdgeId order](#2-the-graph), 0 -> 1 is edge 0, 0 -> 2 edge 1,
-1 -> 3 edge 2 and 2 -> 3 edge 3. Node 0 splits the 10 units equally over its two next hops, 5 and 5.
-Edge 1 carries 2 of its 5 and drops 3, so 7 arrive. `LOSSY` sends the whole offer, so the call is
-`COMPLETE` although 3 units were lost; with `LOSSLESS` the same policy would admit only 5, the
-largest offer whose equal split overloads no edge.
+The graph numbers its edges [by source, cost and destination](#the-graph), so 0 -> 1 is edge 0,
+0 -> 2 is edge 1, 1 -> 3 is edge 2 and 2 -> 3 is edge 3. Node 0 sends 5 units to each next hop. Edge
+1 has room for 2 of its 5 units and drops 3, so 7 units arrive. The call is `COMPLETE` even though
+traffic was lost, because `LOSSY` admission sends the whole offer. `LOSSLESS` admission would admit
+only 5 units, the largest amount whose equal split overloads no edge.
 
-## Terms
+### Terms
 
-- A **unit** is the smallest traffic amount. Its physical size is the graph's resolution `q`.
-- An **EdgeId** indexes an edge after the graph sorts the input. An **Eligibility** mask excludes nodes and edges.
-- A **static** route depends on the graph and mask, independently of load. A **tight edge**
-  lies on a shortest path. For a forward search, `d(u) + cost(u, v) = d(v)`. For a reverse
-  search, `cost(u, v) + d(v) = d(u)`. Positive costs make the tight edges a directed
-  acyclic graph (DAG). A **support** restricts routing to a set of edges.
-- The **roster** lists participating sources in node ID order. A **head** is a source
-  at the start of its routes. [Source allocation](#the-source-allocation) divides traffic
-  among heads. [Route allocation](#5-route-allocations-and-admission) divides it within the network.
-- A **program** records routes and split weights. A **tunnel** follows a single path.
-  A **split route** can branch at routers. A **split context** groups traffic that a router
-  divides in one operation. [Separate contexts](#supplied-dags-from_dag) can round differently.
-- The **offer** is the amount requested. **Admission** determines how much enters the network.
-  A **record** describes one source's or one entry's share. An **epoch** groups incremental
-  calls between [resets of the policy's state](#epochs).
-- **Residual** is free service capacity. A policy's **service view** adds back its own
-  traffic. A tunnel's **hold** reserves setup bandwidth. The **setup view** adds the
-  policy's own holds back to unreserved bandwidth.
-- **T1** denotes tunnels set up by individual heads (`DistributedTE`). **T2** denotes
-  centrally planned tunnels (`CentralizedTE` with a tunnel count). The **design demand**
-  sizes the tunnels and can differ from the offer.
-- A **controller** solves for the demand as a whole. A **minimum cut** separates sources
-  from destinations with the least total capacity. A **marginal cost curve** reports how
-  the cost changes as the controller delivers more, including any rerouting of earlier flow.
+- An **offer** is the amount a call asks to send. **Admission** decides how much of it enters the
+  network, and what enters is then delivered or, with `LOSSY` admission, partly lost.
+- The **roster** is the set of sources that take part in a demand, in ascending node ID. [Source
+  allocation](#source-allocation) divides the traffic among them, and [route
+  allocation](#splitting-and-admission) divides it at the routers. A source at the start of its
+  tunnels or routes is also called their **head**.
+- A **program** is the forwarding state that a policy installs: its routes and their integer
+  weights. It consists of **tunnels**, which follow one path each, and **split routes**, which can
+  branch at routers.
+- A **record** in the ledger describes the traffic of one source or of one program entry.
+- **Residual** capacity is what carried traffic leaves free. The **service view** of a policy is the
+  residual with the policy's own traffic given back, that is, the capacity it could use if it
+  rearranged its traffic.
+- A tunnel's **hold** is bandwidth reserved for its setup. Holds are accounted separately from
+  carried traffic.
+- An **epoch** is the series of incremental calls between two [resets](#epochs) of a policy.
+- **T1** stands for tunnels set up independently by their heads (`DistributedTE`), and **T2** for
+  tunnels laid out by a controller (`CentralizedTE` with a tunnel count). Their **design demand** is
+  the volume the tunnels are sized for, which can differ from the offer.
 
 ### Example setup
 
-The helpers below use edge tuples in input order.
+The examples on this page run in order in one Python session. Most of them use these two helpers:
 
 ```python
 import netgraph_core as ngc
@@ -96,14 +96,19 @@ def config(routing, admission=ngc.Admission.LOSSLESS):
     return ngc.FlowPolicyConfig(routing=routing, admission=admission)
 ```
 
-## 1. Units: the one numeric domain
+Names that begin with an underscore are internal. `ngc.import_files()` returns the paths of the
+package and of the native extension that Python loaded.
 
-Choose a physical bandwidth per unit, `q`, and pass it as `Graph`'s required `resolution`.
-The graph takes capacities already in units. Changing `q` alone changes the network's
-physical capacity. Convert capacities and offers with `to_units` and results with `as_float`.
-Edge costs are positive integers independent of `q`.
+## The network model
 
-At `q = 1/4` (a quarter of a Gbit/s, say):
+### Units
+
+All capacities and traffic amounts are whole numbers of units. The physical size of one unit is the
+graph's **resolution** `q`, a power of two in `[2^-32, 2^32]` that you state when you build the
+graph. With capacities in Gb/s, `q = 1` makes a unit 1 Gb/s, and `q = 1/4` makes it 250 Mb/s, which
+lets traffic split more finely. The graph takes capacities that are already in units, so convert
+physical values with `to_units` and results with `as_float`. Edge costs are positive integers and do
+not depend on `q`.
 
 ```python
 print(ngc.to_units([2.6, 0.375, 0.25, 0.0], 0.25).tolist())
@@ -115,61 +120,38 @@ print(ngc.as_float([10, 1], 0.25).tolist())
 [2.5, 0.25]
 ```
 
-A capacity of 2.6 is about 10.4 units and becomes 10 units. A capacity of 0.375 is exactly
-1.5 units and becomes 1 unit.
+At `q = 1/4`, a capacity of 2.6 is about 10.4 units and becomes 10, and 0.375 is exactly 1.5 units
+and becomes 1. If a positive input is smaller than one unit, `to_units` refuses it; choose a smaller
+`q` and convert all the amounts again.
 
 ### The conversion exactly
 
-- **Resolution.** A graph's resolution `q` is a power of two in `[2^-32, 2^32]`, given
-  explicitly when the graph is built; there is no default. Use a smaller `q` for finer splits.
-- **Amounts.** Capacities, residuals, allocations, requests, deliveries, offers and drops are
-  integers in units of `q`. In Python they are `int` (exact, unbounded); per-edge arrays are
-  NumPy `int64[E]`. Cumulative counters that are sums over many calls (a Lossy record's
-  `offered` and its per-edge `edge_drops`) may exceed 64 bits; Python returns them as exact `int`.
-  Cumulative counters must remain below `2^127`. A call that would reach that limit raises
-  `ValueError('<counter> limit exceeded')` and publishes nothing; the cumulative request is
-  checked before computation.
-- **Domain.** Every edge capacity, and the sum of all capacities, is below `2^62` units. Edge
-  costs are integers of at least 1 and their sum is below `2^62`, so no path cost reaches the
-  sentinel `UNREACHABLE` (the largest `int64`). An offer is an integer in `[0, 2^62)` units or
-  positive infinity (`float('inf')`, "as much as possible") where the operation allows it.
-  See [exception classes](#exception-classes) for type and range errors. The limits on the sizes of a call are in
-  [section 8](#limits-that-refuse-a-call).
-- **`to_units(x, resolution)`** reads each physical input as a binary64 value `b`. Python floats and
-  NumPy float64 keep their exact value, float32 widens exactly, and integers become the nearest
-  double, ties to even (`2^53 + 1` becomes `2^53`, `2^53 + 3` becomes `2^53 + 4`). It returns
-  `floor(b/q)`. A scalar or 0-d NumPy array gives an `int`; a Python sequence or 1-d NumPy
-  array gives an `int64` array. Signed zero gives 0. NaN, infinity, negative values, positive
-  values below `q` and results at or above `2^62` raise `ValueError`.
-- **Precision.** A decimal and its parsed double yield the same unit count when both lie in the
-  same interval `[n*q, (n+1)*q)` and both are accepted. At `q = 2^-32`, `np.float32(0.1)` is
-  exactly `13421773/134217728` and gives 429496736 units. The Python float `0.1` gives 429496729.
-- **Array inputs.** A NumPy masked entry raises `TypeError` before its hidden value is read.
-  An invalid vector element is identified by its zero-based index.
-- **`as_float(x, resolution)`** takes a unit count `u = x` and returns the correctly rounded binary64 value of the exact product `u*q`
-  (nearest, ties to even). Here `u` may be any signed, unbounded integer, unlike graph and
-  flow amounts. An integer scalar gives a `float`, an integer vector a `float64` array.
-  An int or NumPy integer, a subclass included, is never read as a sequence.
-  The result is finite exactly when `abs(u*q) < 2^1024 - 2^970`; otherwise it raises
-  `ValueError('as_float: <u> units times the resolution exceed the largest finite double')`.
-  Every `abs(u) <= 2^53`, including the endpoint, converts exactly. Beyond `2^53`, an integer
-  of binary length `L` converts exactly iff it is divisible by `2^(L - 53)`; `2^53 + 1`
-  gives `2^53*q`, and `2^53 + 3` gives `(2^53 + 4)*q`. Costs are never converted.
-- **Round trip.** `to_units(as_float(u, q), q) == u` for every `u` in `[0, 2^53]` at every
-  resolution, and for larger `u` in `[0, 2^62)` exactly when `u` is exactly representable in binary64. Otherwise the
-  result is the units of the rounded value. The first failure, `2^53 + 1`, comes back as
-  `2^53`; `2^62 - 1` becomes `2^62*q`, which `to_units` refuses.
-- **Error bound.** Every successful `to_units` result `u` is exactly representable in binary64, so
-  `as_float` adds no error. The error `as_float(to_units(b, q), q) - b` is in `(-q, 0]`.
-  Against an input changed by binary64 promotion, add the promotion error to that interval.
-- **Sums.** Converting `N > 0` values separately gives a total rounding error in `(-N*q, 0]`
-  relative to the promoted values. With `q = 1`, two amounts of 1.5 each give 1 unit;
-  converting their sum gives 3 units. Convert a demand once, then split the whole units.
-- Use `graph.resolution()` for subsequent conversions. If one input falls below a unit,
-  choose a smaller `q` and convert all amounts again, checking the capacity sum.
-- **Conservation.** At every node, the traffic that arrives plus what the node injects equals what
-  it sends on plus what it delivers plus what it loses there, exactly; an edge carries what it is
-  sent minus what it drops. The ledger's totals are exactly the sums of its records.
+`to_units(x, resolution)` reads each input as a binary64 value `b` and returns `floor(b/q)`. NumPy
+float32 values widen exactly, and integers become the nearest double, ties to even. A scalar or a
+0-dimensional NumPy array gives an `int`, and a sequence or a 1-dimensional array gives an `int64`
+array. NaN, infinity, negative values, positive values below `q` and results of `2^62` or more raise
+`ValueError`, and a masked NumPy entry raises `TypeError`. An error in a vector names the index of
+the entry.
+
+`as_float(x, resolution)` multiplies a unit count, which can be any signed integer, by `q` and
+rounds the product to the nearest double, ties to even. It is exact for every count up to `2^53`. A
+product beyond the largest finite double raises `ValueError`. An integer gives a `float` and a
+vector a `float64` array.
+
+- A successful `to_units` result converts back exactly, so `as_float(to_units(b, q), q) - b` lies in
+  `(-q, 0]`.
+- In the other direction, `to_units(as_float(u, q), q) == u` for every `u` up to `2^53`, and above
+  that only when `u` is itself a double.
+- Rounding errors add up when parts are converted separately. With `q = 1`, two amounts of 1.5 give
+  1 unit each, while their sum gives 3. Convert a demand once and split the units.
+
+Every edge capacity and the sum of all capacities must be below `2^62` units, and so must the sum of
+all edge costs. In Python, amounts are exact `int` values and per-edge arrays are NumPy `int64[E]`.
+Counters that add up over many calls can exceed 64 bits and are still exact.
+
+Because amounts are whole units, traffic is conserved exactly. At every node, what arrives plus what
+the node injects equals what it sends on, delivers and loses there. An edge carries what it receives
+minus what it drops, and the totals of a ledger equal the sums of its records.
 
 ```python
 print(ngc.to_units([1.5, 2.5, 1.0, 0.0], 1.0).tolist())
@@ -183,25 +165,20 @@ print(ngc.to_units(10.0, 2.0**-12), ngc.as_float(40960, 2.0**-12))
 
 ### Splitting whole units
 
-When `I` units are split over `k` members, every member gets whole units. The members have a
-fixed order, which decides every remainder and every tie. A router orders its next-hop edges
-by the destination node id, not by the link metric or EdgeId. Among links to the same node,
-ties follow input order. The caller supplies the canonical node ids and link input order.
-The same next-hop order applies to placement and replay. Sources follow ascending node
-ID. A head's entries follow program order.
+When `I` units are split over `k` members, each member gets a whole number of units, and the fixed
+order of the members decides who gets the remainder. A router orders its next hops by destination
+node ID, and parallel links to the same node by their position in the input. The cost of a link and
+its EdgeId play no part. Sources are ordered by node ID, and the tunnels of a head by their order in
+the program. Placement and replay use the same orders.
 
-- **Round robin** (`EQUAL`) gives one unit to each member in turn, starting with member 0.
-  With `k > 0` members, `I // k` complete rounds give each member that many units.
-  The first `I % k` members get one extra unit. For ten units and three members, member 0
-  gets units 1, 4, 7 and 10, member 1 gets 2, 5 and 8, and member 2 gets 3, 6 and 9.
-  The split is `[4, 3, 3]`.
-  With the same members in the same order, each new unit increases exactly one share
-  and leaves the others unchanged.
-- **Highest averages** (`WEIGHTED`, the D'Hondt rule): the units are handed out one at a time,
-  each to the member with the largest `w / (a + 1)` (its weight `w` over its current count `a`
-  plus one), ties to the earlier member in that order. Equal positive weights give round robin.
+**Round robin** is the rule of `EQUAL` splits. It gives one unit to each member in turn, so every
+member gets `I // k` units and the first `I % k` members get one more. Ten units over three members
+give `[4, 3, 3]`.
 
-Highest averages with weights 2 and 1, unit by unit:
+**Highest averages** (the D'Hondt rule) is the rule of `WEIGHTED` splits. It also hands out one unit
+at a time, each to the member with the largest `w / (a + 1)`, where `w` is the member's weight and
+`a` the number of units it already has. Ties go to the earlier member. With weights 2 and 1 the
+units go as follows:
 
 | Unit | `w / (a + 1)`: member 0, member 1 | Goes to | Counts after |
 | --- | --- | --- | --- |
@@ -211,8 +188,6 @@ Highest averages with weights 2 and 1, unit by unit:
 | 4 | 2/3, 1/2 | 0 | 3, 1 |
 | 5 | 2/4, 1/2 (a tie) | 0 | 4, 1 |
 | 6 | 2/5, 1/2 | 1 | 4, 2 |
-
-The fifth unit goes to member 0 because the quotients tie. The sixth goes to member 1.
 
 ```python
 # Three parallel links of 10 share 10 units by round robin; two links weighted 2:1 share 5, then 6.
@@ -235,70 +210,33 @@ H(5, [2, 1]): [4, 1]
 H(6, [2, 1]): [4, 2]
 ```
 
-- `RR(I, k, i)` denotes member `i`'s round-robin share. `H(I, w)` denotes the full vector of
-  highest-averages shares. When every weight is zero, no unit is assigned. Otherwise the
-  shares add to `I` and the following rounding bounds apply.
-- Both are monotone: when `I` grows, no member's share shrinks.
-- **The local rounding bound.** For one split into `k` members, each member's absolute rounding
-  error, relative to that split's actual integer input and effective weights, is below `k` units
-  (`k * q` physically), and below one unit for equal positive weights. This is a local bound, not
-  an end-to-end delivery bound.
-- Highest averages is not the closest proportional rounding: weights `[100, 1, 1, 1]` and 50 units
-  give `[50, 0, 0, 0]` (total absolute error `300/103` against the exact shares
-  `[5000/103, 50/103, 50/103, 50/103]`, where `[49, 1, 0, 0]` would have `200/103`).
+The rest of this page writes `RR(I, k)` for the vector of round-robin shares, `RR(I, k, i)` for the
+share of member `i`, and `H(I, w)` for the vector of highest-averages shares. The shares add up to
+`I`, except that nothing is assigned when all the weights are zero. Three properties follow from
+handing out one unit at a time:
 
-## 2. The graph
+- When `I` grows, no share shrinks. [Lossless admission](#splitting-and-admission) relies on this.
+- Equal positive weights give round robin: `H(I, [w] * k) = RR(I, k)`.
+- In one split, a share differs from its exact proportion by less than `k` units, and by less than
+  one unit when the positive weights are equal. The bound applies to each router separately. It does
+  not bound the error of the traffic delivered end to end.
 
-Build a `Graph` once. Subsequent calls identify edges by **EdgeId**. The graph sorts
-edges by source, cost, destination and input position, in that order. This order determines
-array indices and path comparisons. [Next-hop splits](#splitting-whole-units) have their
-own tie rule.
+Highest averages favours large weights and is not the closest proportional rounding. Weights
+`[100, 1, 1, 1]` and 50 units give `[50, 0, 0, 0]`, although `[49, 1, 0, 0]` would be closer to the
+exact proportions.
 
-- **Construction.** `Graph(num_nodes, edge_sources, edge_destinations, edge_capacity_units,
-  edge_costs, resolution, *, headroom_exempt_input_positions=())` builds an immutable directed
-  multigraph. Parallel edges and self-loops are allowed. The arrays are in input order (the caller's). Capacities are already in units; use
-  `to_units` for physical values. The optional positions also use input order, not EdgeIds.
-  They mark edges that contribute zero to [T2's headroom objective](#t2-the-controllers-equal-tunnels).
-  Marked edges retain their route costs, capacities, and eligibility. Empty means every edge
-  contributes, and duplicate positions are allowed.
-  Mark the edges that model no link, such as the edges from a private head that pools several
-  sources: the objective then compares the load of real links only.
-- **Validation order.** When an input has several defects, the first in this order is reported (a
-  wrong type as a `TypeError`, a value outside its domain as a `ValueError`): the resolution (a
-  bool is a `TypeError`); the capacity values (each an integer in `[0, 2^62)`; floats and booleans
-  are rejected with `TypeError`, not rounded); the array shapes; a zero or negative cost; the remaining
-  bounds (node ids in range, then the capacity and cost sums below `2^62`, both added up edge by
-  edge in input order: the first edge at which a running sum reaches `2^62` reports that sum, the
-  capacity sum before the cost sum at the same edge); finally the headroom-exempt input positions
-  (integers in `[0, E)`). Integers are read
-  without narrowing, so the reported error does not depend on how the same input is represented.
-- **Size.** Node ids and EdgeIds are `int32`: a graph has at most `INT32_MAX` (`2^31 - 1`) nodes
-  and at most as many edges. The constructor accepts every graph within these bounds, and the
-  searches and route values work on all of them. A flow solve has slightly smaller limits
-  ([section 8](#limits-that-refuse-a-call)).
-- **Mapping inputs.** `input_positions()[e]` gives the input position of EdgeId `e`.
-  To pass an input-ordered NumPy array of weights or residuals, index it by `input_positions()`.
-  To exclude an edge by its input position, invert that map. Both masks and outputs use
-  EdgeIds, including paths, flows, cuts and sensitivity entries. Passing an in-range input
-  position as an EdgeId can silently select a different link.
-- **Layout guarantees.** The out-edges of node `u` are exactly the ids
-  `outgoing_offsets()[u]` to `outgoing_offsets()[u + 1] - 1`, in `(cost, destination, input)`
-  order, and `edge_destinations()[e]` is the head of `e`. The in-edges of node `v` are
-  `incoming_edges()[incoming_offsets()[v]:incoming_offsets()[v + 1]]`, as EdgeIds in
-  `(cost, source, input)` order. Both offset arrays have `N + 1` entries, starting at 0 and ending
-  at `E`, also for an empty graph.
-- **Accessors.** `edge_capacity_units()`, `edge_costs()` (`int64[E]`), `edge_sources()`,
-  `edge_destinations()`, `input_positions()`, `outgoing_offsets()`, `incoming_offsets()` and
-  `incoming_edges()` (`int32`) are read-only NumPy views that keep the graph alive;
-  `num_nodes()`,
-  `num_edges()` and `resolution()` read the sizes; `uid()` is a process-unique number, never
-  reused.
-- **Ids belong to one graph.** Building a graph from different arrays, or with another release of
-  the library, may renumber the edges. Every value bound to a graph (Eligibility, PredecessorDAG,
-  Path, program, ledger, cache) is rejected with another graph.
+### The graph
 
-The three edges below, sorted by (source, cost, destination), are 0 -> 1 (cost 1), 0 -> 2 (cost 5)
-and 1 -> 2: EdgeIds 0, 1 and 2, from input positions 2, 1 and 0.
+`Graph(num_nodes, edge_sources, edge_destinations, edge_capacity_units, edge_costs, resolution, *,
+headroom_exempt_input_positions=())` builds an immutable directed graph. Parallel edges and
+self-loops are allowed. A bidirectional link is two edges.
+
+The graph sorts its edges by source, cost, destination and input position, and the rank of an edge
+in that order is its **EdgeId**. Everything that names an edge or lists values per edge uses
+EdgeIds: masks, paths, flows, drops and cuts. An input position is also a valid EdgeId, so using one
+in place of the other selects a different link without an error. `input_positions()[e]` gives the
+input position of edge `e`. Index an input-ordered NumPy array by `input_positions()` to put it into
+EdgeId order, and invert that map to find the EdgeId of an input edge.
 
 ```python
 # Input positions 0, 1, 2 correspond to 1 -> 2, 0 -> 2, 0 -> 1.
@@ -312,28 +250,36 @@ sources [0, 0, 1] destinations [1, 2, 2] costs [1, 5, 1]
 input_positions [2, 1, 0] outgoing_offsets [0, 2, 3, 3]
 ```
 
+The three edges, sorted by source, cost and destination, are 0 -> 1 (cost 1), 0 -> 2 (cost 5) and
+1 -> 2. They get EdgeIds 0, 1 and 2 and come from input positions 2, 1 and 0.
+
+- `edge_sources()`, `edge_destinations()`, `edge_capacity_units()`, `edge_costs()` and
+  `input_positions()` are read-only NumPy arrays in EdgeId order.
+- The out-edges of node `u` are the EdgeIds from `outgoing_offsets()[u]` to
+  `outgoing_offsets()[u + 1] - 1`. The in-edges of node `v` are
+  `incoming_edges()[incoming_offsets()[v]:incoming_offsets()[v + 1]]`, in the order of cost, source
+  and input position. Both offset arrays have `N + 1` entries.
+- `num_nodes()`, `num_edges()` and `resolution()` give the sizes and the unit. `uid()` is a number
+  that the process never uses for another graph.
+- EdgeIds depend on all the edges of a graph. If you store results or compare graphs, use input
+  positions or your own names for the links.
+- Objects made for one graph, such as masks, paths, programs and ledgers, are refused by every other
+  graph, including one built from equal arrays.
+- `headroom_exempt_input_positions` lists input positions of edges that stand for no physical link,
+  for example edges from an artificial node that pools several sources. The [headroom objective of
+  T2](#t2-the-controllers-equal-tunnels) ignores them. Their costs, capacities and eligibility apply
+  as usual.
+
+Node IDs and EdgeIds are 32-bit, so a graph has at most `2^31 - 1` nodes and as many edges. A flow
+solve has slightly [smaller limits](#limits-that-refuse-a-call).
+
 ### Eligibility
 
-An `Eligibility` says which nodes and edges of one graph may be used, for
-example to model a failure or a maintenance window. It is built from lists of exclusions and
-never changes.
-
-- `graph.eligibility(excluded_nodes=(), excluded_edges=())` builds the value. Duplicates and
-  unsorted lists are accepted; out-of-range ids raise `ValueError`. An edge is allowed when it is
-  not excluded and both its endpoints are allowed. `node_allowed()` and `edge_allowed()` are
-  read-only boolean views.
-- Empty lists give the all-allowed value, whose `uid()` is 0. Every other value has a fresh uid;
-  equal lists built twice give two different uids. Wherever an Eligibility is optional, `None`
-  means everything is allowed.
-- `Eligibility.intersect(a, b)` allows what both allow. When the result equals one operand, that
-  operand is returned (same uid); otherwise the result is a new value with a new uid. Both
-  operands must belong to the same graph.
-- Uids matter for the [shortest-path cache](#9-the-shortest-path-cache): its key contains the
-  Eligibility uid, so build each state once and reuse the value.
-- An excluded endpoint takes no part in a search or a policy: an excluded root or target in a
-  set is skipped, and an excluded single endpoint gives an empty result.
-
-Excluding node 2 of the graph above also excludes the two edges that touch it:
+An `Eligibility` states which nodes and edges of a graph may be used, for example to model a failure
+or maintenance. `graph.eligibility(excluded_nodes=(), excluded_edges=())` builds it from lists of
+IDs, in any order and with repeats allowed. Excluding a node also excludes the edges that touch it.
+`node_allowed()` and `edge_allowed()` return the result as read-only boolean arrays. Wherever an
+`Eligibility` is optional, `None` allows everything.
 
 ```python
 mask = g.eligibility(excluded_nodes=[2])
@@ -344,10 +290,21 @@ print(mask.node_allowed().tolist(), mask.edge_allowed().tolist(), mask.uid() != 
 [True, True, False] [True, False, False] True
 ```
 
+Node 2 of the graph above is excluded, and with it both edges that lead to it.
+
+`Eligibility.intersect(a, b)` allows what both values allow. Every value has a `uid()`, which is 0
+when everything is allowed and new for every other value, even if it repeats an earlier list. Since
+the [shortest-path cache](#the-shortest-path-cache) looks values up by `uid()`, build each failure
+state once and reuse it. For the same reason, `intersect` returns one of its operands when the
+result equals it.
+
+Searches and policies skip excluded endpoints. If every source or every destination is excluded, the
+result is empty and no error is raised.
+
 ### Which link gets the extra unit?
 
-Both paths below cost 3. The first hop to node 2 costs less and gets EdgeId 0.
-The split gives its first unit to node 1, the lower next-hop ID, over EdgeId 1.
+Both paths below cost 3. The link to node 2 is cheaper and has EdgeId 0, but the single unit goes to
+node 1, which has the lower node ID, over EdgeId 1.
 
 ```python
 g = graph(4, [(0, 1, 10, 2), (0, 2, 10, 1), (1, 3, 10, 1), (2, 3, 10, 2)])
@@ -360,44 +317,189 @@ print(g.input_positions().tolist(), ngc.evaluate_demand(g, 0, 3, opts).edge_flow
 [1, 0, 2, 3] [0, 1, 1, 0]
 ```
 
-## 3. Route values: PredecessorDAG and Path
+## Evaluators
 
-A route is either a DAG of predecessor edges (the shape a search returns:
-possibly many equal-cost walks) or a `Path` (one explicit walk, each hop one edge or several
-parallel edges). Both are immutable, bound to their graph and checked once when built.
+An evaluator answers a question about a network that carries nothing else. Each evaluation starts
+from the full capacity of the graph.
 
-- **`PredecessorDAG`.** For node `v`, its entries are `parents()[k]` (the parent node) and
-  `via_edges()[k]` (the edge from that parent) for `k` from `parent_offsets()[v]` to
-  `parent_offsets()[v + 1] - 1`, in strictly ascending EdgeId. This is the one canonical form:
-  two DAGs of the same graph are equal exactly when their entries are equal; DAGs of different
-  graphs are never equal. `parents()` and `via_edges()` are read-only views; `parent_offsets()`
-  is built on demand. `graph_uid()` returns the `uid()` of the graph the DAG belongs to.
-- **`PredecessorDAG.from_csr(graph, parent_offsets, parents, via_edges)`** validates, before
-  reading any structure: `parent_offsets` has `N + 1` entries, starts at 0, never decreases and
-  ends at `len(parents) == len(via_edges)`; then every id is in range, every via edge joins its
-  parent to its node, no `(node, via)` pair repeats, the DAG has no cycle and every node's entries are in
-  ascending via EdgeId. A wrong type raises `TypeError`; structural and range defects raise
-  `ValueError`, in the order above.
-- **`Path(graph, hops)`.** `hops` is a list of hops, each a non-empty list of EdgeIds that share
-  one `(u, v)` pair (parallel members). Validation, in order: every member id in range, no
-  member twice, at least one hop, no empty hop, the members of a hop share `(u, v)`, consecutive
-  hops connect, no node is visited twice. The members keep the caller's order. `cost()` is the
-  sum over the hops of each hop's cheapest member; `source()`, `destination()` and `hops()` read
-  the walk. `to_dag()` gives the equivalent `PredecessorDAG`. A single-member walk is `[[e1], [e2], ...]`.
-- **`resolve_to_paths(graph, dag, source, destination, split_parallel_edges=False,
-  max_paths=None)`** lists the `source -> destination` walks of a DAG as `Path` values in
-  increasing `(cost, hop count, EdgeId sequence)`, where a hop costs its cheapest member and is represented in the key by its lowest
-  member id. With `split_parallel_edges=False` the parallel members of a pair stay together in
-  one hop (ascending); with `True` every member combination is a separate path, and the paths are
-  sorted by each path's own `(cost, hop count, EdgeId sequence)`. `max_paths` (at least 1) keeps
-  the first paths of that order. An out-of-range endpoint, `source == destination`, a foreign DAG or
-  `max_paths < 1` raises `ValueError`. Valid graph endpoints with no walk in the DAG give `[]`.
+| Function | What it returns |
+| --- | --- |
+| `evaluate_demand(graph, sources, destinations, options)` | the placement of one demand |
+| `evaluate_pairs(graph, pairs, options, per_pair_eligibility=None, workers=None)` | an independent placement for each `(sources, destinations)` pair, in input order |
+| `evaluate_edge_failures(graph, sources, destinations, options, workers=None)` | the placement of one demand and the change in its delivery when each edge is removed |
 
+For demands that compete for capacity, use [policies on one ledger](#shared-capacity). To evaluate a
+demand on a network that already carries traffic, use
+[`FlowPolicy.evaluate`](#operations-evaluate-replace-and-forward).
 
-Two parallel edges 0 -> 1 of costs 1 and 3 (EdgeIds 0 and 1), then 1 -> 2 (EdgeId 2). A hop that
-holds both parallel edges costs its cheapest member, so the path costs 1 + 1. The same route as a
-DAG lists node 1's two entries and node 2's one; listing its walks with the parallel members
-split gives the cost-2 and the cost-4 path:
+### When routing limits delivery
+
+A can reach C directly on a 10 Gb/s link or through B on two 20 Gb/s links. Each link costs 1, so
+the direct route is the only shortest path.
+
+```python
+import netgraph_core as ngc
+
+A, B, C = 0, 1, 2
+triangle = ngc.Graph(
+    num_nodes=3,
+    edge_sources=[A, A, B],
+    edge_destinations=[C, B, C],
+    edge_capacity_units=[10, 20, 20],
+    edge_costs=[1, 1, 1],
+    resolution=1.0,
+)
+controller = ngc.CentralizedTE(source_allocation=ngc.SourceAllocation.OPTIMIZED)
+for routing in (ngc.ShortestPaths(), controller):
+    options = ngc.EvaluationOptions(ngc.FlowPolicyConfig(routing=routing))
+    result = ngc.evaluate_demand(triangle, A, C, options)
+    print(result.call_delivered)
+```
+
+```text
+10
+30
+```
+
+Without an offer, each evaluation asks for as much as its routing can deliver. Shortest-path routing
+delivers the 10 Gb/s of the direct link. The controller also uses the longer route and delivers 30
+Gb/s, the whole capacity leaving A.
+
+### Evaluation options
+
+`EvaluationOptions(config, *, eligibility=None, cache=None, outputs=None, design_demand=None,
+offer=None)` is used by all three evaluators. `config` selects the [routing](#routing-policies) and
+the admission, `eligibility` excludes nodes and edges, and `outputs` requests [optional result
+fields](#optional-outputs). `design_demand` sizes the tunnels of T1 and T2. A supplied
+[`cache`](#the-shortest-path-cache) is read by `ShortestPaths` only.
+
+`offer` is a finite number of units. In a batch it applies to every pair, and in a failure study to
+the baseline and to every failed network. If you omit it, the meaning depends on the model:
+
+| Model | Without `offer`, `LOSSLESS` | Without `offer`, `LOSSY` |
+| --- | --- | --- |
+| `ShortestPaths` `EQUAL` or `WEIGHTED` | the largest amount delivered without loss | the [first-hop experiment](#splitting-and-admission) |
+| `ShortestPaths` `OPTIMIZED`, `CentralizedTE` without a tunnel count | the optimum | not supported |
+| T1, which always needs a finite `design_demand` | the largest amount those tunnels carry without loss | an error |
+| T2 | the same, for tunnels of the given design or, without a design, of unlimited size | the design demand is offered; without a finite one, an error |
+| `Pinned` | the largest amount the program carries without loss | an error |
+
+With T2, a missing `design_demand` means the offer if there is one. Pass no offer instead of
+`float('inf')`, which the evaluators refuse.
+
+For the **maximum flow** between two node sets, use
+`CentralizedTE(source_allocation=ngc.SourceAllocation.OPTIMIZED)` without an offer. With
+`OutputOptions(min_cut=True)` the result also contains a [minimum cut](#cost-curve-and-minimum-cut).
+With `EQUAL` sources the same controller finds the largest total whose equal shares all fit.
+
+`evaluate_pairs` combines `options.eligibility` with `per_pair_eligibility[i]`, where `None` adds no
+exclusion. It does not accept `Pinned`, because a program has fixed endpoints.
+
+### Interpreting edge failures
+
+`evaluate_edge_failures` returns a `SensitivityResult`. Its `baseline` is the result of
+`evaluate_demand`, and `entries` lists a `SensitivityEntry(edge, delivery_reduction)` per candidate
+edge in ascending EdgeId. The reduction is the delivery of the baseline minus the delivery of a new
+evaluation with that edge excluded and all other options unchanged. It is not the load of the edge,
+since traffic can move to other routes, and it is negative when the network delivers more without
+the edge.
+
+```python
+g = graph(4, [(0, 1, 10, 1), (1, 3, 10, 1), (0, 2, 2, 1), (2, 3, 2, 1)])
+for name, cfg in (("ShortestPaths", config(ngc.ShortestPaths())),
+                  ("CentralizedTE", ngc.FlowPolicyConfig(routing=ngc.CentralizedTE(source_allocation=ngc.SourceAllocation.OPTIMIZED)))):
+    s = ngc.evaluate_edge_failures(g, 0, 3, ngc.EvaluationOptions(cfg))
+    print(name, s.baseline.call_delivered, [(e.edge, e.delivery_reduction) for e in s.entries])
+```
+
+```text
+ShortestPaths 5 [(0, 3), (1, -5), (2, 3), (3, -5)]
+CentralizedTE 12 [(0, 10), (1, 2), (2, 10), (3, 2)]
+```
+
+Under equal splitting, the thin path over edges 1 and 3 limits the whole demand to 5 units. Without
+it the wide path carries 10, so the reduction is -5. The controller loses exactly the capacity of
+the path that fails.
+
+An edge without an entry has reduction 0. For an unrestricted `CentralizedTE` with `OPTIMIZED`
+sources the entries are the edges that carry flow in the baseline, because the baseline remains
+possible without any other edge. All other configurations list every allowed edge, whatever its
+capacity, since an edge of capacity 0 can still attract routes and keep a source in the roster.
+
+Each deletion follows the model of the baseline. `ShortestPaths` and the controllers compute new
+routes, T1 sets up its tunnels again for the same design, and T2 repeats sizing, count choice and
+layout. A supplied `support` stays fixed. `Pinned` [replays its program](#replay-under-a-failure)
+without the edge, so a tunnel that used it fails.
+
+The offer changes the question that a failure study asks. The next example uses ECMP with `LOSSY`
+admission on two parallel links:
+
+```python
+lossy = config(ngc.ShortestPaths(), admission=ngc.Admission.LOSSY)
+for capacities, offers in (((10, 10), (4, None)), ((4, 10), (None, 12))):
+    g = graph(2, [(0, 1, c, 1) for c in capacities])
+    for offer in offers:
+        s = ngc.evaluate_edge_failures(g, 0, 1, ngc.EvaluationOptions(lossy, offer=offer))
+        print(capacities, offer, s.baseline.call_delivered, [e.delivery_reduction for e in s.entries])
+try:
+    ngc.evaluate_demand(g, 0, 1, ngc.EvaluationOptions(lossy, offer=float("inf")))
+except ValueError as error:
+    print(error)
+```
+
+```text
+(10, 10) 4 4 [0, 0]
+(10, 10) None 20 [10, 10]
+(4, 10) None 14 [4, 10]
+(4, 10) 12 10 [0, 6]
+offer must be an integer in [0, 2^62)
+```
+
+On links of 10 and 10, an offer of 4 is delivered in every network. Without an offer, the first-hop
+experiment fills every remaining link, so it delivers 20 before a deletion and 10 after it. On links
+of 4 and 10, an offer of 12 puts 6 units on each link. The smaller one drops 2, and the baseline
+delivers 10. Deleting that link leaves delivery at 10, and deleting the other one reduces it to 4.
+
+### Worker counts
+
+`evaluate_pairs` and `evaluate_edge_failures` can use several threads. An explicit `workers` is a
+positive integer, and at most one worker per task is started. With `workers=None` the default is 1
+if you supply a cache. Otherwise it is read from an environment variable, an integer from 1 to 4096,
+or 1 if the variable is unset.
+
+| Variable | Evaluator |
+| --- | --- |
+| `NGRAPH_CORE_BATCH_THREADS` | `evaluate_pairs` |
+| `NGRAPH_CORE_SENSITIVITY_THREADS` | `evaluate_edge_failures` |
+
+An invalid value raises `ValueError` with the name of the variable. On Windows, assigning an empty
+string removes a variable. If any task fails, the call raises the error of the first failing pair or
+edge and returns no partial result.
+
+## Search
+
+`spf` finds the shortest paths from a set of roots, either to every node or to the nearest of a set
+of targets. `ksp` lists the K shortest simple paths between two nodes. A link's capacity never keeps
+it out of a search, even if it is 0. To search only links with free capacity, supply a `residual`.
+
+### Route values: PredecessorDAG and Path
+
+A `PredecessorDAG` holds many routes at once, for example all the shortest ones. For each node it
+lists the edges on which the routes arrive. The entries of node `v` are `parents()[k]` and
+`via_edges()[k]` for `k` from `parent_offsets()[v]` to `parent_offsets()[v + 1] - 1`, in ascending
+EdgeId. `PredecessorDAG.from_csr(graph, parent_offsets, parents, via_edges)` builds one from such
+arrays. Two DAGs are equal if they belong to the same graph and have the same entries.
+
+A `Path(graph, hops)` is one explicit route. Each hop is a list of parallel edges between the same
+two nodes, so a path over single links is `[[e1], [e2], ...]`. A path visits no node twice. Its
+`cost()` counts the cheapest edge of each hop, and `to_dag()` converts it to a DAG.
+
+`resolve_to_paths(graph, dag, source, destination, split_parallel_edges=False, max_paths=None)`
+lists the paths of a DAG in the order of cost, number of hops and EdgeId sequence. Parallel edges
+stay together in one hop unless you ask for `split_parallel_edges`, which lists every combination as
+a separate path. A hop of several edges is compared by its cheapest cost and its lowest EdgeId.
+`max_paths` keeps the first paths of the order. If the DAG has no path between the two nodes, the
+list is empty.
 
 ```python
 g = graph(3, [(0, 1, 5, 1), (0, 1, 5, 3), (1, 2, 5, 1)])
@@ -413,112 +515,80 @@ print([(p.cost(), p.hops()) for p in ngc.resolve_to_paths(g, dag, 0, 2)],
 [(2, [[0, 1], [2]])] [(2, [[0], [2]]), (4, [[1], [2]])]
 ```
 
-## 4. Search
-
-`spf` finds shortest paths from a set of roots, forward or in reverse,
-either to every node or only to the nearest of a set of targets. It returns the shortest-path
-DAG, which contains every shortest route at once, or, on request, one canonical path chosen by a
-fixed rule. `ksp` lists the K shortest simple paths in a fixed order. Capacity alone never
-removes an edge from a search: an eligible edge of capacity 0 is a route like any other. The route
-choice can keep one of several parallel members (below), and only a supplied residual adds a
-capacity threshold.
+Two parallel edges of costs 1 and 3 lead from 0 to 1, and one edge leads on to 2. The path that
+keeps the parallel edges in one hop costs 1 + 1. Listed separately, the two paths cost 2 and 4.
 
 ### The route choice
 
-`spf`, `ksp`, `ShortestPaths` and T1's constrained shortest path first (CSPF) search
-use the same route choices. The **member graph** consists of the edges left after
-exclusions, any residual threshold and the parallel member rule below.
-Ordinary searches minimize cost first. [T1 with marked edges](#last-resort-te-edges) also considers the number of marks.
+`spf`, `ksp`, `ShortestPaths` and the path search of T1 share the same options for choosing among
+routes of equal cost.
 
-- **`tie_break: RouteTieBreak`**, one of four values: `FEWER_HOPS` (the default: cost, then fewer
-  hops, then the smaller EdgeId sequence), `HIGHER_CAPACITY`, `HIGHER_AVAILABLE_CAPACITY` and
-  `HIGHER_HEADROOM` (cost, then the larger bottleneck of the named edge score, then fewer hops,
-  then the smaller EdgeId sequence).
-- **Edge scores.** `HIGHER_CAPACITY` reads the static capacity; `HIGHER_AVAILABLE_CAPACITY` the
-  availability of the current search; `HIGHER_HEADROOM` the availability divided by the static
-  capacity, compared exactly as a fraction (an edge of capacity 0 scores 0). The availability
-  depends on the caller:
+`multipath=True` keeps every equal-cost route and `False` keeps one canonical path. Only `spf` and
+`ShortestPaths` have this option: a T1 tunnel is always one path, and `ksp` always returns separate
+paths.
 
-  | Caller | Availability |
-  | --- | --- |
-  | `spf`, `ksp` with a `residual` | the supplied `residual` |
-  | `spf`, `ksp` without one | the static capacity (`HIGHER_HEADROOM` then reads 1 on an edge of positive capacity and 0 on an edge of capacity 0) |
-  | `ShortestPaths` | its service view when the program is prepared ([routing models](#routing-models)) |
-  | T1's CSPF | its setup view, minus the requests of the tunnels already up in the same setup ([T1](#t1-tunnels-set-up-by-their-heads)) |
-- **`multipath: bool`** (`ShortestPaths` and `spf` only; default `True`): `True` keeps every
-  equal-cost route (a DAG), `False` the one canonical path. `None` is not a value. T1 always
-  builds single-path tunnels; `ksp` always returns individual paths.
-- **`parallel_edges: bool`** (default `True`): `True` keeps every eligible parallel member of a
-  `(u, v)` pair; `False` keeps one per pair by the member rule.
-- **The member rule** (`parallel_edges=False`). Of the eligible parallel members of a pair, keep
-  the one with the lowest cost; among those, under a `HIGHER_*` rule, the one with the highest
-  score; then the lowest EdgeId. In ordinary routing this choice happens before any route is
-  searched, so it can change which walks exist. [T1 with `last_resort`](#t1-tunnels-set-up-by-their-heads)
-  ranks parallel members by the mark before applying the ordinary choice.
-- **No silent no-op.** With `multipath=True` and `parallel_edges=True` a tie rule has nothing to
-  choose, so a `HIGHER_*` value there is rejected: `spf tie_break requires multipath=False or
-  parallel_edges=False` (and `ShortestPaths tie_break requires multipath=False or
-  parallel_edges=False` for a model). `FEWER_HOPS` is always valid and never prunes the all-routes
-  DAG by hop count. T1 and `ksp` always order paths and need no such rule.
-- **The tie rule never supplies weights** (`ShortestPaths` `WEIGHTED` reads a `WeightBasis`) and
-  never enables a controller objective (T2's headroom objective is its own option).
-- **Static eligibility** (always): the Eligibility. Capacity is never a condition: an edge of
-  capacity 0 is searched like any other.
-- **Residual gating** (only when a `residual` array is supplied): `residual` is an `int64` array
-  in EdgeId order with every entry in `[0, edge_capacity_units[e]]`. It excludes edges whose
-  residual is zero and supplies
-  the availability of the tie scores. It is read during the call only and must not change during
-  it.
+`parallel_edges=True` keeps all the parallel edges between two nodes. With `False`, each pair of
+nodes is first reduced to one edge: the cheapest, then the one with the highest score under a
+`HIGHER_*` rule, then the one with the lowest EdgeId. Routes are searched among the edges that
+remain.
+
+`tie_break` decides between routes of equal cost. `FEWER_HOPS`, the default, prefers fewer hops and
+then the smaller EdgeId sequence. The three `HIGHER_*` rules first prefer the larger **bottleneck**,
+which is the smallest score of an edge along the route:
+
+| `tie_break` | Score of an edge |
+| --- | --- |
+| `HIGHER_CAPACITY` | its capacity |
+| `HIGHER_AVAILABLE_CAPACITY` | its available capacity |
+| `HIGHER_HEADROOM` | its available capacity divided by its capacity, compared exactly; 0 for an edge of capacity 0 |
+
+What counts as available depends on the caller. For `spf` and `ksp` it is the supplied `residual`
+or, without one, the capacity. `ShortestPaths` uses its service view at the moment it prepares its
+routes. T1 uses the bandwidth that is [unreserved at each setup
+attempt](#t1-tunnels-set-up-by-their-heads).
+
+With `multipath=True` and `parallel_edges=True` everything is kept and a tie rule has nothing to
+choose. `FEWER_HOPS` is accepted there, and in particular does not remove longer routes of equal
+cost. A `HIGHER_*` rule is refused, because it would have no effect. Tie rules never influence the
+weights of a `WEIGHTED` split.
 
 ### Shortest paths
 
-`spf(graph, roots, SpfOptions(direction, *, targets=None, tie_break=FEWER_HOPS, multipath=True,
-parallel_edges=True, residual=None, eligibility=None))` returns an `SpfResult` with
-`costs`, `dag` and `target_cost`.
+`spf(graph, roots, options)` returns an `SpfResult`. The options are `SpfOptions(direction, *,
+targets=None, tie_break=FEWER_HOPS, multipath=True, parallel_edges=True, residual=None,
+eligibility=None)`. Roots and targets are node IDs or sequences of them, in which repeats are
+ignored. Every root starts at distance 0.
 
-- **Roots and targets** are one node id or a sequence. Every root starts at distance 0.
-  Duplicates are removed. Validated in this order before any work (`ValueError`): the roots
-  (non-empty, ids in range), the targets (the same), a node in both sets, `multipath=False`
-  without targets (`multipath = false requires targets (the single path joins a root to a
-  target)`), the ineffective tie rule above, the residual (length, then every entry),
-  a foreign Eligibility. Excluded roots and targets are
-  skipped; when every root is excluded the result is empty, not an error.
-- **Direction.** `FORWARD` searches from the roots along the edges. `REVERSE` searches toward the
-  roots against the edges, but the DAG it returns keeps the edges' own orientation: its walks
-  run from a target toward a root. A forward and a reverse search with the roles of roots and
-  targets exchanged describe the same shortest walks.
-- **Without targets** every reachable node gets its final distance: `costs` is a read-only
-  `int64[N]` array with `UNREACHABLE` for the nodes not reached, `dag` holds every tight edge,
-  `target_cost` is `None`.
-- **With targets** the search stops at the cost of the nearest targets (anycast: the nearest of
-  a set). `target_cost` is that cost (`None` when no target is reached), `dag` keeps only the
-  walks that end in a target at that cost, and `costs` is `None`.
-- **The DAG is unique.** With `multipath=True`, costs are positive, so the member graph, the
-  roots, the direction and the targets (or their absence) determine one DAG. The member graph
-  changes through `parallel_edges`, the member rule, static eligibility and residual gating; with
-  the member graph fixed, the tie rule, the capacity and residual values and the C++ queue choice
-  do not change the DAG. A forward search with targets and a reverse search with the
-  roots and the targets exchanged return the same DAG. Without targets the two directions can
-  return different DAGs, also when the reverse search is rooted at a node the forward search
-  reaches: each keeps the edges tight in its own direction.
+- `FORWARD` searches from the roots along the edges, and `REVERSE` searches against the edges toward
+  the roots. In both cases the edges of the returned DAG keep their own direction, so the walks of a
+  reverse search lead to a root.
+- Without targets, `costs` holds the distance of every node as an `int64[N]` array, with
+  `UNREACHABLE` for nodes that were not reached. The DAG contains every **tight** edge, that is,
+  every edge that lies on a shortest path in the direction of the search.
+- With targets, the search stops at the nearest ones. `target_cost` is their distance, or `None` if
+  no target can be reached. The DAG keeps only the walks that lead to a target at that distance, and
+  `costs` is `None`.
+- A `residual` is an `int64` array in EdgeId order with values between 0 and the capacity. Edges
+  with a residual of 0 are left out of the search. The array is read during the call and must not
+  change while it runs.
+
+Since costs are positive, the full DAG is unique: it depends only on the edges that take part, the
+roots, the targets and the direction. A forward search with targets and a reverse search with the
+roles of roots and targets exchanged return the same DAG. Without targets they can differ, because
+each search keeps the edges that are tight in its own direction.
 
 ### The canonical single path
 
-With `multipath=False` (targets required), `spf` returns the one walk from a root to a target
-that is first in this order:
+With `multipath=False`, which requires targets, `spf` returns the first walk from a root to a target
+in this order:
 
-1. the lowest **cost**;
-2. under a `HIGHER_*` tie rule only: the highest **bottleneck**, the smallest edge score along
-   the walk (`FEWER_HOPS` skips this step);
-3. the fewest **hops**;
-4. the lexicographically smallest **sequence of EdgeIds** along the walk.
+1. the lowest cost;
+2. under a `HIGHER_*` rule, the largest bottleneck;
+3. the fewest hops;
+4. the lexicographically smallest sequence of EdgeIds.
 
-The order is total, so the walk is unique. The same walk is returned by a forward search, by a
-reverse search with the roles exchanged and, for one endpoint pair with the same member graph
-and no binding ceiling, by `ksp` with `k=1`. In particular, a walk with fewer hops wins even when its first EdgeId is larger. These steps compare whole
-walks, never their first edge alone. The member rule above is a separate, earlier choice: with
-`parallel_edges=False` each pair is first reduced to one member, and the canonical path is then
-chosen among the walks that remain.
+The steps compare whole walks, so a walk with fewer hops wins even if its first EdgeId is larger. A
+forward search, a reverse search with exchanged roles and `ksp` with `k=1` all return the same walk.
 
 ```python
 F = ngc.Direction.FORWARD
@@ -543,10 +613,10 @@ fewest hops: [[[1]]]
 costs [0, 1, 2] dag [0, 1, 2]
 ```
 
-The bottleneck is the whole walk's, not its first edge's. Below, a direct link 0 -> 2 of capacity 3
-and cost 2 (EdgeId 1) competes with 0 -> 1 -> 2, cost 1 + 1 (EdgeIds 0 and 2), whose first link has
-capacity 10. With the second hop at 10, `HIGHER_CAPACITY` takes the two hops (bottleneck 10 against
-3); with it at 1, the two-hop bottleneck is 1, and every rule takes the direct link:
+A bottleneck is also a property of the whole walk. Below, a direct link 0 -> 2 of capacity 3
+competes with the route through node 1, which costs the same and starts with a link of capacity 10.
+`HIGHER_CAPACITY` prefers the longer route when its second link has capacity 10 as well. When the
+second link has capacity 1, that is the bottleneck, and every rule takes the direct link.
 
 ```python
 for second in (10, 1):
@@ -565,30 +635,12 @@ second hop 1 [[1], [1]]
 
 ### K shortest paths
 
-`ksp(graph, source, destination, KspOptions(k, *, tie_break=FEWER_HOPS, parallel_edges=True,
-cost_ceiling=None, residual=None, eligibility=None))`
-returns a list of `(cost, Path)` pairs; every hop of every Path has one member.
-
-- **Order.** The simple `source -> destination` paths of the member graph in increasing `(cost,
-  -bottleneck under a HIGHER_* rule, hop count, edge-id sequence)`: the canonical order above
-  applied to whole paths. The result is the first `k` paths of that order that are within the
-  ceiling.
-- **Parallel members.** `parallel_edges=True` makes every eligible member a separate path;
-  `parallel_edges=False` keeps one member per pair by the member rule. `ksp` has no `multipath`.
-- **Ceiling.** `cost_ceiling` is `None`, `AbsoluteCost(c)` (cost at most `c`; `AbsoluteCost(0)` is
-  a valid budget) or `CostStretch(f)` (cost at most `f` times the static shortest cost of the
-  member graph under the Eligibility, residual ignored, edges of capacity 0 included). Both are
-  inclusive and compared exactly ([CostStretch](#cost-ceilings-and-the-exact-stretch)). With a
-  stretch, no static route gives `[]`.
-- **Residual gating** at 1 unit when a residual is supplied.
-- Validated in this order before any work (`ValueError` unless stated): `source` and
-  `destination` in range, `source == destination` (`node <v> is in both endpoint sets: source and
-  destination must not overlap`), `k >= 1` (`k must be >= 1 (got <k>)`), the ceiling (a value of
-  another type: `TypeError("cost_ceiling must be AbsoluteCost, CostStretch or None")`; then
-  `cost_ceiling AbsoluteCost cost must be >= 0 (got <c>)` or `cost_ceiling CostStretch factor must
-  be >= 1 (got <n>/<d>)`), the residual (length, then every entry), a foreign Eligibility.
-  `KspOptions` keeps the ceiling as given; `ksp` checks it in this place. An excluded endpoint or
-  no path gives `[]`.
+`ksp(graph, source, destination, options)` returns a list of `(cost, Path)` pairs in the canonical
+order above. The options are `KspOptions(k, *, tie_break=FEWER_HOPS, parallel_edges=True,
+cost_ceiling=None, residual=None, eligibility=None)`. The paths visit no node twice, and each hop is
+a single edge. With `parallel_edges=True`, paths over different parallel edges count as different
+paths. `residual` works as in `spf`. If an endpoint is excluded or no path exists, the list is
+empty.
 
 ```python
 g = graph(3, [(0, 1, 3, 1), (0, 1, 5, 1), (1, 2, 9, 1)])   # parallel members 0 and 1
@@ -610,23 +662,14 @@ print([p.hops() for p in ngc.resolve_to_paths(g, r.dag, 0, 2)],
 
 ### Cost ceilings and the exact stretch
 
-`AbsoluteCost(cost)` is an inclusive cost bound, an integer (`AbsoluteCost cost must be an integer
-(got <type>)`, `TypeError`); a negative cost constructs and is refused where it is used.
-`CostStretch(factor)` is one exact reduced fraction `n/d` with `d >= 1`, converted in this order:
+`ksp` and T1 accept a ceiling on the cost of a path. `AbsoluteCost(c)` admits costs up to and
+including `c`. `CostStretch(f)` admits costs up to `f` times the shortest cost, where the shortest
+cost is taken over all allowed edges, including full ones and those of capacity 0. For `ksp` this is
+the shortest cost between the two nodes. T1 uses [one value for all the
+heads](#t1-tunnels-set-up-by-their-heads).
 
-1. a boolean (Python `bool` or `numpy.bool_`) raises `TypeError`;
-2. a `fractions.Fraction` is taken as it is;
-3. an integer (an `int`, a NumPy integer, any object with `__index__`) is `n/1`;
-4. every other type raises `TypeError`. For example, `CostStretch(1.2)` raises
-   `CostStretch factor must be a Fraction or an integer (got float)`.
-
-Then the reduced components are checked: `CostStretch fraction numerator must be in [-2^63, 2^63)`,
-then `CostStretch fraction denominator must be in [1, 2^63)` (`Fraction(2**64, 2**62)` reduces to
-4/1 and is accepted). `factor` returns the `Fraction`; equality, `hash` and `repr` follow it. A
-factor below 1 is a valid value, refused where the ceiling is used. A path of cost `c` passes
-`CostStretch(Fraction(n, d))` against a baseline `c0` exactly when `c * d <= n * c0`, both products computed
-exactly in 128 bits. For `ksp` the baseline is the static shortest cost; for T1 it is one baseline
-for the whole pool of heads ([T1](#t1-tunnels-set-up-by-their-heads)).
+The factor is an integer or a `fractions.Fraction` of at least 1. It is stored as a reduced fraction
+and compared exactly, so a float such as 1.2 is refused: write `Fraction(6, 5)`.
 
 ```python
 from fractions import Fraction
@@ -644,95 +687,72 @@ for factor in (Fraction(6, 5), Fraction(11, 10)):
 11/10 [5]
 ```
 
-## 5. Route allocations and admission
+The two links cost 5 and 6. A stretch of 6/5 admits a cost of exactly 6, and 11/10 does not.
 
-A route allocation decides how a demand's traffic is split at every router of
-its routes. `EQUAL` splits equally (ECMP); weighted-cost multipath (WCMP, `WEIGHTED`) uses fixed integer weights;
-`OPTIMIZED` is a controller that sends as much as the routes can carry, the cheapest way.
-Admission is a separate choice. `LOSSLESS` admits the largest total that the split carries with no
-edge overloaded and no share left without a route, and refuses the rest before it enters. `LOSSY`
-forwards the whole offer hop by hop, as routers do, and drops on each edge what does not fit.
+## Routing policies
 
-- **Members.** A demand uses the part of its route (a DAG or a path) that reaches its destination
-  set through the edges its allocation may use: its members.
-  - `EQUAL`: every edge of the route, an edge of capacity 0 included. A router splits over every
-    next hop it has, so such an edge receives its round-robin share and carries none of it
-    (`LOSSLESS` then admits only totals that give it nothing; `LOSSY` drops the share there).
-  - `WEIGHTED`: the edges of positive weight (below). A branch left without such an edge is
-    dropped from the route, inside the existing route only: it never takes a longer bypass.
-  - `OPTIMIZED`: every edge of the route, an edge of capacity 0 included, so a zero-capacity
-    shortest route is never bypassed; the solve can put flow only where its service view has free
-    capacity.
-  - `LOSSY` forwards over the same members as `LOSSLESS`.
-- **`OPTIMIZED`** solves the minimum-cost flow of the demand's cumulative amount on its route,
-  over its service view (the free capacity plus the policy's own current allocation). It may move
-  the policy's own earlier allocation (that is what lets it reach the maximum); it never moves
-  another policy's. The solver can undo earlier flow to reach a larger total. Per-edge changes
-  between calls can be negative. With `ShortestPaths` it solves the whole demand at once, over the
-  union of its sources' routes ([section 7](#routing-models)). `OPTIMIZED` is Lossless only: a
-  controller never drops. A solve beyond the flow core's size limits raises `ValueError`
-  ([section 8](#limits-that-refuse-a-call)).
-- **`WEIGHTED`** splits at every node by highest averages over integer weights frozen when the
-  route is prepared. The **weight basis** (`WeightBasis`) says where they come from:
+A `FlowPolicyConfig` combines a routing model with an admission rule. The same configuration works
+in an evaluator and in a [policy on a shared ledger](#policies).
 
-  | `weight_basis` | A member's weight |
-  | --- | --- |
-  | `CAPACITY` (the default) | the static capacity of the outgoing link, not of the branch behind it |
-  | `EXPLICIT` | `edge_weights[e]`: one integer per edge in EdgeId order, each in `[0, 2^62)`, validated in full; a positive weight on an edge of capacity 0 becomes 0 |
-  | `RESIDUAL_SNAPSHOT` | the member's free capacity, read once when the program is prepared: for a policy, its service view at that call's entry (the ledger's residual, plus the policy's own traffic for `evaluate` and `replace`); for `from_routes` and `from_dag`, the `residual` they are given |
+- `ShortestPaths` forwards over shortest paths, as routers with an interior gateway protocol do.
+- `CentralizedTE` is a controller that may use any route, or only the edges of a `support`. With a
+  tunnel count it is T2 and lays out equal tunnels.
+- `DistributedTE` is T1: each head sets up its own tunnels.
+- `Pinned` forwards over a program that already exists and computes no routes.
 
-  The tie rule never chooses weights. Weights are never renormalised: a member whose residual
-  later shrinks limits the demand. Equal positive weights give exactly round robin:
-  `H(x, [w] * k) = RR(x, k)`.
-  With `EXPLICIT` weights, a zero removes that member from the sending router's split. Earlier
-  routers still send their own shares toward it. If traffic reaches a router with no positive
-  next-hop weight, the loss rules below apply there.
-- **`EQUAL`** splits at every node by round robin over its members, which are frozen when the
-  program is prepared.
-- **The lossless bound** (`EQUAL`, `WEIGHTED` and every fixed program). A total fits when its
-  forwarding from zero, by the program's own splits and with no drops, puts no edge above its free
-  capacity and leaves no share without a route (a router or source whose members all have weight
-  0, a head with no usable entry). Because the split rules are monotone, raising a total never
-  takes units away from an edge, so the totals that fit are exactly `0` to some largest `T_max`. An incremental
-  `LOSSLESS` call raises the demand's delivered amount `T` to the smaller of `T` plus the call's
-  offer and `T_max`. When a capacity is what stops it, that edge is exactly full at `T_max`: there
-  is no safety margin. A share without a route can stop it earlier, with every edge below its
-  capacity (the example of two sources below).
-- **Lossy forwarding** (`ShortestPaths` with `WEIGHTED` or `EQUAL`, T1, T2 and `Pinned`). Each
-  call's offer is split at every node by the allocation's rule; each edge carries the smaller of
-  what reaches it and its residual, and the rest is dropped on that edge (where several routes of
-  one program, or of several demands forwarded together, meet on an edge,
-  [the loss rule](#losses-on-shared-edges) divides what it carries). The delivery is what reaches
-  the destination set. A share that has no edge to go on (a `WEIGHTED` node whose members all have
-  weight 0) is lost where it is. Loss at a source appears in `call_source_drops`. Records keep
-  `offered`, `delivered` and per-edge `edge_drops`. Lossy calls are independent: nothing is
-  offered again and two calls are not equivalent to one. An infinite Lossy offer is refused
-  (`LOSSY forwarding requires a finite offer`) except for `ShortestPaths` `place(float('inf'))`.
-- **The first-hop experiment** is that one exception. It asks how much the sources can push into
-  their first links at once: every source injects on each of its first edges exactly that edge's
-  free capacity, all at once, and forwarding then runs as usual from the next node on. The
-  injection is per edge, never one total split over the members:
+### Configuration
 
-```python
-# Two parallel links of 4 and 10. The experiment puts 4 on one and 10 on the other; an ECMP
-# offer of the same 14 splits it 7 and 7 and drops 3 on the 4-unit link.
-g = graph(2, [(0, 1, 4, 1), (0, 1, 10, 1)])
-lossy = config(ngc.ShortestPaths(), admission=ngc.Admission.LOSSY)
-for offer in (float("inf"), 14):
-    r = ngc.FlowPolicy(ngc.FlowLedger(g), 0, 1, lossy).place(offer)
-    print(offer, r.offered, r.call_delivered, r.call_edge_drops, r.termination.name)
-```
+    FlowPolicyConfig(*, routing, admission=Admission.LOSSLESS)
+    ShortestPaths(*, allocation=RouteAllocation.EQUAL, source_allocation=None, weight_basis=None,
+                  edge_weights=None, tie_break=RouteTieBreak.FEWER_HOPS, multipath=True,
+                  parallel_edges=True)
+    CentralizedTE(*, source_allocation, source_weights=None, support=None, tunnel_count=None,
+                  prefer_headroom=False, last_resort=None)
+    DistributedTE(tunnel_count, *, cost_ceiling=None, min_unreserved_bandwidth=0,
+                  tie_break=RouteTieBreak.FEWER_HOPS, parallel_edges=True,
+                  last_resort=None)
+    TunnelCount(per_head, *, up_to=False)
+    Pinned(program, *, black_holes=None)
 
-```text
-inf 14 14 [] EXHAUSTED
-14 14 11 [(0, 3)] COMPLETE
-```
+The table shows which settings go together.
 
-On a diamond with paths of capacity 10 and 2, equal-share forwarding stops at 5 units. Node 0's
-members are EdgeId 0 (toward node 1, capacity 10) and EdgeId 1 (toward node 2, capacity 2).
-`RR(5, 2) = (3, 2)` fits; `RR(6, 2) = (3, 3)` would put 3 units on the 2-unit path. The weighted
-allocation splits by the capacities 10 and 2, and the optimized one solves the flow; both carry
-12:
+| Model | Source allocation | Admission | Other settings |
+| --- | --- | --- | --- |
+| `ShortestPaths()` with `EQUAL` routes (ECMP) | `EQUAL` | both | `tie_break`, `multipath`, `parallel_edges` |
+| `ShortestPaths(allocation=WEIGHTED)` (WCMP) | `EQUAL` | both | the same, and `weight_basis` |
+| `ShortestPaths(allocation=OPTIMIZED)` | `OPTIMIZED` (default) or `EQUAL` | `LOSSLESS` | as for `EQUAL` routes |
+| `CentralizedTE` | `EQUAL`, `OPTIMIZED` or `WEIGHTED`, always stated | `LOSSLESS` | `source_weights` with `WEIGHTED`, `support` |
+| T1: `DistributedTE` | `EQUAL`, not configurable | both | `tie_break`, `parallel_edges`, `cost_ceiling`, `min_unreserved_bandwidth` |
+| T2: `CentralizedTE` with `tunnel_count` | `EQUAL`, always stated; `OPTIMIZED` means the same with a single source | both | `prefer_headroom`, `support` |
+| `Pinned` | that of its program | both | `black_holes` |
+
+All of these values are immutable, and sequences such as `edge_weights` are copied. A policy checks
+the combination when it is built, and its `config` shows the defaults filled in. The [order of the
+checks](#configuration-and-policies) is described at the end of the page.
+
+### Splitting and admission
+
+A **route allocation** decides how a router divides the traffic of a demand among its next hops.
+
+- `EQUAL` splits by [round robin](#splitting-whole-units) over all the next hops of the route. A
+  link of capacity 0 receives its share too, although it can carry none of it.
+- `WEIGHTED` splits by highest averages over integer weights that are fixed when the route is
+  prepared. A next hop of weight 0 receives nothing.
+- `OPTIMIZED` is a controller. It sends as much as the edges of the route can carry, at the lowest
+  total cost, and can use any proportions.
+
+**Admission** decides what happens when the offer does not fit.
+
+`LOSSLESS` admits the largest total that can be forwarded with no loss anywhere, and leaves the rest
+outside the network. Shares never shrink when the total grows, so all totals up to some `T_max` fit
+and none beyond it does. There is no safety margin: an edge that sets the limit is completely full.
+A share that has no usable next hop also stops admission, even if every edge has room.
+
+`LOSSY` sends the whole offer hop by hop, as routers do. Each edge carries what fits into its
+residual capacity and drops the rest. Traffic that reaches a router with no usable next hop is lost
+there. Dropped traffic is not sent again. If flows from several tunnels or demands meet on a full
+edge, it is divided [between them](#losses-on-shared-edges). `OPTIMIZED` allocation and
+`CentralizedTE` without a tunnel count never lose traffic and accept only `LOSSLESS`.
 
 ```python
 g = graph(4, [(0, 1, 10, 1), (1, 3, 10, 1), (0, 2, 2, 1), (2, 3, 2, 1)])
@@ -758,14 +778,53 @@ LOSSY 7 3 COMPLETE drops [(1, 3)]
 record 10 7 [(1, 3)]
 ```
 
-The Lossy call is `COMPLETE` although 3 units were dropped: the whole offer of 10 was forwarded,
-and what did not fit is accounted as drops, not as a shortfall ([section 7](#termination)).
+The diamond has one path of capacity 10 and one of capacity 2. An equal split stops at 5 units,
+since `RR(5, 2) = (3, 2)` fits and `RR(6, 2) = (3, 3)` would put 3 units on the thin path. Weights
+taken from the capacities and the optimizing controller both use the full 12. With `LOSSY` admission
+and an offer of 10, the equal split puts 5 units on each path and loses 3.
 
-An edge of capacity 0 on the only shortest route is still that route. Equal splitting sends it
-the whole offer: Lossless places nothing, Lossy drops all of it there. Weighted splitting gives
-it weight 0 and has no other edge in its route, so nothing can be sent (`NO_ACTIVE_WEIGHT`) and
-a Lossy offer is lost at the source; neither takes the costlier detour. A controller
-(`CentralizedTE`) uses the detour:
+**Weights.** With `allocation=WEIGHTED`, `weight_basis` selects where the weights come from.
+
+| `weight_basis` | Weight of an edge |
+| --- | --- |
+| `CAPACITY` (default) | its capacity, regardless of what lies behind it |
+| `EXPLICIT` | its entry in `edge_weights`, one integer in `[0, 2^62)` per edge in EdgeId order; an edge of capacity 0 always gets weight 0 |
+| `RESIDUAL_SNAPSHOT` | its free capacity in the service view when the route is prepared |
+
+Weights stay as they are until the route is prepared again, even if the free capacity changes.
+`CAPACITY` and `RESIDUAL_SNAPSHOT` also remove branches from which every way to the destination has
+weight
+0. `EXPLICIT` weights affect only their own router. A router further up the route does not see that
+   all the weights of a next hop are zero and keeps sending it a share, which is lost there under
+   `LOSSY` and stops admission under `LOSSLESS`.
+
+```python
+g = graph(2, [(0, 1, 10, 1), (0, 1, 10, 1)])
+W = ngc.RouteAllocation.WEIGHTED
+for model in (ngc.ShortestPaths(allocation=W),
+              ngc.ShortestPaths(allocation=W, weight_basis=ngc.WeightBasis.EXPLICIT, edge_weights=[1, 2])):
+    ledger = ngc.FlowLedger(g)
+    pol = ngc.FlowPolicy(ledger, 0, 1, config(model))
+    print(pol.config.routing.weight_basis.name, pol.place(12).call_delivered, ledger.carried().tolist())
+snapshot = ngc.ShortestPaths(allocation=W, weight_basis=ngc.WeightBasis.RESIDUAL_SNAPSHOT)
+for model in (ngc.ShortestPaths(), snapshot):
+    print(model.allocation.name, ngc.FlowPolicy(ngc.FlowLedger(g, [2, 10]), 0, 1, config(model)).place(12).call_delivered)
+```
+
+```text
+CAPACITY 12 [6, 6]
+EXPLICIT 12 [4, 8]
+EQUAL 4
+WEIGHTED 12
+```
+
+Two links of 10 share an offer of 12 as 6 and 6 by capacity, and as 4 and 8 with weights 1 and 2.
+When only 2 units are free on the first link, an equal split admits 4, while weights taken from the
+free capacity admit all 12.
+
+**Links of capacity 0.** A shortest route stays the shortest route when one of its links has
+capacity 0. No model restricted to shortest paths leaves it for a longer one. An unrestricted
+controller does.
 
 ```python
 # Edge 0: 0 -> 1 of capacity 0 (cost 1); the detour 0 -> 2 -> 1 (5 units, cost 2).
@@ -791,285 +850,60 @@ WEIGHTED LOSSY 0 [] 5 NO_ACTIVE_WEIGHT
 CentralizedTE 5
 ```
 
-Weights: two parallel links of 10 and an offer of 12. Capacity weights split it 6 and 6, explicit
-weights 1 and 2 give 4 and 8. With only 2 units free on the first link (a service baseline of 2
-and 10), equal splitting admits 4, while weights snapshot from the free capacity (2 and 10) admit
-all 12:
+With `EQUAL` splitting the link receives the whole offer, so `LOSSLESS` admits nothing and `LOSSY`
+drops everything on it. With `WEIGHTED` splitting the source has no next hop of positive weight. The
+call ends `NO_ACTIVE_WEIGHT`, and a `LOSSY` offer is lost at the source.
+
+**The first-hop experiment.** `ShortestPaths` with `LOSSY` admission accepts an infinite offer,
+which asks what happens when every source fills its first links. Each source puts on each of its
+first edges exactly the free capacity of that edge, and forwarding continues as usual from the next
+node. No other `LOSSY` model accepts an infinite offer.
 
 ```python
-g = graph(2, [(0, 1, 10, 1), (0, 1, 10, 1)])
-W = ngc.RouteAllocation.WEIGHTED
-for model in (ngc.ShortestPaths(allocation=W),
-              ngc.ShortestPaths(allocation=W, weight_basis=ngc.WeightBasis.EXPLICIT, edge_weights=[1, 2])):
-    ledger = ngc.FlowLedger(g)
-    pol = ngc.FlowPolicy(ledger, 0, 1, config(model))
-    print(pol.config.routing.weight_basis.name, pol.place(12).call_delivered, ledger.carried().tolist())
-snapshot = ngc.ShortestPaths(allocation=W, weight_basis=ngc.WeightBasis.RESIDUAL_SNAPSHOT)
-for model in (ngc.ShortestPaths(), snapshot):
-    print(model.allocation.name, ngc.FlowPolicy(ngc.FlowLedger(g, [2, 10]), 0, 1, config(model)).place(12).call_delivered)
+# Two parallel links of 4 and 10. The experiment puts 4 on one and 10 on the other; an ECMP
+# offer of the same 14 splits it 7 and 7 and drops 3 on the 4-unit link.
+g = graph(2, [(0, 1, 4, 1), (0, 1, 10, 1)])
+lossy = config(ngc.ShortestPaths(), admission=ngc.Admission.LOSSY)
+for offer in (float("inf"), 14):
+    r = ngc.FlowPolicy(ngc.FlowLedger(g), 0, 1, lossy).place(offer)
+    print(offer, r.offered, r.call_delivered, r.call_edge_drops, r.termination.name)
 ```
 
 ```text
-CAPACITY 12 [6, 6]
-EXPLICIT 12 [4, 8]
-EQUAL 4
-WEIGHTED 12
+inf 14 14 [] EXHAUSTED
+14 14 11 [(0, 3)] COMPLETE
 ```
 
-Two sources share a total equally. The first unit goes to source 0. Source 0's only link has capacity
-0, so `WEIGHTED` gives it weight 0 and source 0's share has no route. `LOSSLESS` must give source 0
-nothing, which only the total 0 does, although source 1's link is entirely free:
+Two parallel links of 4 and 10 receive 4 and 10 units in the experiment. An ordinary offer of the
+same 14 units is split 7 and 7, and the smaller link drops 3.
 
-```python
-g = graph(3, [(0, 2, 0, 1), (1, 2, 10, 1)])
-ledger = ngc.FlowLedger(g)
-r = ngc.FlowPolicy(ledger, [0, 1], 2, config(ngc.ShortestPaths(allocation=W))).place(float("inf"))
-print(r.call_delivered, r.termination.name, ledger.residual().tolist())
-```
+### Sources and destinations
 
-```text
-0 EXHAUSTED [0, 10]
-```
+A demand can have several sources and several destinations, but no node can be both. Its traffic
+ends at the first destination it reaches and never passes through one destination to another. It may
+pass through other sources of the demand.
 
-## 6. The ledger
+Only the sources in the **roster** receive a share of the traffic. The roster is fixed when the
+policy is built and consists of the allowed sources that have a route to an allowed destination,
+whatever the capacity of its links. A source whose only route crosses a link of capacity 0 is
+therefore in the roster and keeps its share. With a `support`, the route has to lie inside it.
+`Pinned` takes the roster [from its program](#replay-under-a-failure). If the roster is empty, a
+positive offer ends `NO_ROUTE`.
 
-A `FlowLedger` tracks two independent quantities for each edge of a graph.
-Carried traffic reduces the residual capacity available for forwarding.
-T1 reservations reduce the unreserved bandwidth available for tunnel setup.
-A tunnel can carry more than it holds, and other traffic can use bandwidth it holds.
-Use policies to place and remove traffic. Use `reset()` to clear an unbound ledger.
+`ShortestPaths` sends the traffic of each source to its nearest destinations, and a T1 tunnel leads
+to the destination that its path search reaches first. The controllers optimize over all sources and
+destinations together and may use a more expensive destination to deliver more. To find the traffic
+delivered to one destination, add up the `edge_flows` of the edges that enter it.
 
-- **`FlowLedger(graph, service_baseline=None, *, reservation_baseline=None)`.** The service
-  baseline B and the reservation baseline R0 are each an integer array in EdgeId order with every
-  entry in `[0, edge_capacity_units[e]]` (a physical baseline goes through `to_units` first;
-  anything above the capacity is rejected); `None` means the capacities. `service_baseline` is
-  checked first, then `reservation_baseline`, with the same messages naming each
-  (`service_baseline has length <n>, expected <E> (one entry per edge)`, then
-  `service_baseline[<e>] = <v> is outside [0, edge_capacity_units[<e>] = <c>]`). The baselines
-  never change except through `reset`. A ledger that should model load from outside the library
-  starts from reduced baselines.
-- **Snapshots.** `carried()` L is the exact sum of every record's `edge_flows` and `residual()` is
-  `B - L`; `reserved()` S is the exact sum of every record's `edge_reservations` and
-  `unreserved()` is `R0 - S`; all four are `int64[E]` copies. Each projection keeps its own bound
-  on every edge (`0 <= L <= B`, `0 <= S <= R0`); L and S are never added, and `max(L, S)` is no
-  occupancy. T1's setup reads `unreserved` (other owners' holds included); every forwarding, every
-  `CentralizedTE` solve and T2's layout read `residual` (a T2 plan books no hold). Traffic without
-  a hold can use bandwidth that T1 holds: there is no priority queueing, preemption or policing.
-  `graph()` returns the graph, whose `edge_capacity_units()` returns the capacity view.
-- **Records.** `records()` lists the live records (of bound policies and orphans) as snapshots
-  in FlowId order; `record(flow_id)` reads one. A FlowId is the pair `(ledger uid, id)`; ids are
-  never reused. A FlowId of another ledger, or a retired or unknown id, raises `ValueError`.
-- **`FlowRecord`** fields: `flow_id`; `policy_id` (the ledger-local creation-order identifier of
-  the policy, kept after it becomes an orphan); `sources` and `destinations` (node sets);
-  `admission`; `entry_id` (a T1, T2 or `Pinned` record: the identifier of the program entry it
-  carries; `None` for the records kept per roster source); `route` (the record's route as a
-  `PredecessorDAG`); `min_route_cost` (the cheapest walk of the route; `None` for an empty
-  route); `offered` (Lossy records only, else `None`); `delivered`; `edge_flows`
-  (`[(EdgeId, units)]`, ascending, the carried traffic), `edge_drops` (`[(EdgeId, units)]`,
-  cumulative, ascending) and `edge_reservations` (`[(EdgeId, units)]`, ascending: an up T1
-  tunnel's request on every edge of its path; `[]` for every other record). A record has no
-  allocation field: the policy's configuration says how its traffic was computed and the program
-  how it is forwarded.
-- **`saturated_boundary_edges(sources, eligibility=None)`** is a saturation report of the carried
-  traffic (holds play no part): the edges (eligible, at least 1 unit of capacity) that leave the
-  set of nodes reachable from the allowed sources over edges with at least 1 unit of residual, in
-  ascending EdgeId. It follows edges forward only. It ignores the destinations, so it is not a
-  source-destination cut, and it can be empty while a route exists.
-- **Lifetimes.** The graph outlives the ledger and the ledger outlives its policies (Python keeps
-  them alive for you).
+#### Source allocation
 
-| Ledger state | Reached by | `reset(service_baseline=None, *, reservation_baseline=None)` | `copy.copy(ledger)` |
-| --- | --- | --- | --- |
-| a policy is bound | building a policy on it | `ValueError` | `ValueError` |
-| no policy bound | no policy built yet, or every policy destroyed | allowed: orphaned records with their allocations and holds are cleared, their ids retired, the new baselines set (`None`: the capacities) | a new ledger with a new uid and the same baselines, records, holds and local ID numbers. The new uid changes each FlowId |
-
-A policy destroyed without `remove()` leaves its records, allocations and holds in the ledger as
-**orphans**: readable, never changed again, cleared only by `reset`.
-
-A T1 tunnel reserves 6 units and carries 4 on a link of capacity 10. How much
-can another demand send?
-
-```python
-g = graph(2, [(0, 1, 10, 1)])
-ledger = ngc.FlowLedger(g)
-t1 = ngc.FlowPolicy(ledger, 0, 1, ngc.FlowPolicyConfig(routing=ngc.DistributedTE(ngc.TunnelCount(1))))
-t1.replace(4, design_demand=6)
-print(ledger.carried().tolist(), ledger.residual().tolist(),
-      ledger.reserved().tolist(), ledger.unreserved().tolist())
-print(ngc.FlowPolicy(ledger, 0, 1, config(ngc.ShortestPaths())).place(10).call_delivered)
-```
-
-```text
-[4] [6] [6] [4]
-6
-```
-
-The tunnel holds 6 and carries 4, so the residual is 10 - 4 = 6 and the unreserved capacity
-10 - 6 = 4. The second demand reads the residual alone and places 6.
-
-## 7. Policies
-
-Create a `FlowPolicy(ledger, sources, destinations, config, eligibility=None, cache=None)`
-for each demand. Each endpoint argument accepts a node ID or a nonempty sequence.
-The two sets must be disjoint. A policy binds to its ledger after validation.
-
-| Task | Call |
-| --- | --- |
-| Add traffic within the current epoch | [`place(offer)`](#the-placement-call), except for T1 and T2 |
-| Try a whole offer without changing the ledger | [`evaluate(offer)`](#operations-evaluate-replace-and-forward) |
-| Install a new solution or send a new offer along installed routes | [`replace(offer)` or `forward(offer)`](#operations-evaluate-replace-and-forward) |
-| Release traffic and reservations | [`remove()`](#epochs) |
-| Compare the outcome with the previous state | [Result fields](#the-result) and [change flags](#flags) |
-| Diagnose an exception | [Configuration and call errors](#configuration-and-call-errors) |
-
-### Configuration
-
-    FlowPolicyConfig(*, routing, admission=Admission.LOSSLESS)
-    ShortestPaths(*, allocation=RouteAllocation.EQUAL, source_allocation=None, weight_basis=None,
-                  edge_weights=None, tie_break=RouteTieBreak.FEWER_HOPS, multipath=True,
-                  parallel_edges=True)
-    DistributedTE(tunnel_count, *, cost_ceiling=None, min_unreserved_bandwidth=0,
-                  tie_break=RouteTieBreak.FEWER_HOPS, parallel_edges=True,
-                  last_resort=None)                                               # T1
-    CentralizedTE(*, source_allocation, source_weights=None, support=None, tunnel_count=None,
-                  prefer_headroom=False, last_resort=None)                        # T2 with tunnel_count
-    Pinned(program, *, black_holes=None)
-    TunnelCount(per_head, *, up_to=False)
-
-`FlowPolicyConfig` pairs a routing model with an admission rule. The models are
-read-only. Use `ShortestPaths` for shortest routes, `DistributedTE` for tunnels
-set up separately by each head, `CentralizedTE` for a controller or `Pinned`
-to reuse an installed program.
-
-The Python constructor copies weight inputs into the model. Policies built from
-that model share its immutable arrays by reference, including `edge_weights`.
-Mutating the original Python list cannot change an installed policy's weights.
-
-Constructors check argument types. Policies and evaluators check the combinations
-below, even for an offer of zero. See [validation order](#configuration-and-call-errors).
-
-| Model | route allocation | source allocation: default / allowed | `admission` | route choice | weights |
-| --- | --- | --- | --- | --- | --- |
-| `ShortestPaths()` | `EQUAL` (ECMP, the default) | `EQUAL` / `EQUAL` | `LOSSLESS`, `LOSSY` | `tie_break`, `multipath`, `parallel_edges` | none |
-| `ShortestPaths(allocation=WEIGHTED)` | `WEIGHTED` (WCMP) | `EQUAL` / `EQUAL` | `LOSSLESS`, `LOSSY` | the same | `weight_basis`: `CAPACITY` (default), `EXPLICIT`, `RESIDUAL_SNAPSHOT` |
-| `ShortestPaths(allocation=OPTIMIZED)` | `OPTIMIZED` | `OPTIMIZED` / `EQUAL`, `OPTIMIZED` | `LOSSLESS` | the same | none |
-| `CentralizedTE(source_allocation=...)`, optionally `support` | optimal | required / EQUAL, OPTIMIZED, WEIGHTED | `LOSSLESS` | none | `source_weights` exactly with WEIGHTED |
-| T1: `DistributedTE(TunnelCount(N))` | tunnels | `EQUAL`, fixed | `LOSSLESS`, `LOSSY` | `tie_break`, `parallel_edges` | none |
-| T2: `CentralizedTE(source_allocation=..., tunnel_count=...)`, optionally `support` | tunnels | required; `EQUAL`; `OPTIMIZED` only with one source; never `WEIGHTED` | `LOSSLESS`, `LOSSY` | none (`prefer_headroom`) | none |
-| `Pinned(program)` | the program's | the program's | `LOSSLESS`, `LOSSY` | none | none |
-
-For `ShortestPaths`, `source_allocation=None` selects the default in the table.
-For `WEIGHTED` routing, `weight_basis=None` selects `CAPACITY`. The policy's
-`config` shows the resolved values. The original model stays unchanged.
-
-#### Last-resort TE edges
-
-Both traffic engineering (TE) models accept `last_resort=g.eligibility(excluded_edges=...)`.
-Use `last_resort` to discourage a link and `eligibility` to forbid it. A last-resort
-mask must belong to the same graph and can mark only edges. Use `None` or an
-all-allowed mask for ordinary routing. To discourage transit through a node, mark
-the edges leaving it. Mark both directions of a link only when both should be last resort.
-
-Each marked edge counts once per routed unit for a controller without a tunnel count,
-once per path traversal in a T1 search and once per planned slot in a T2 layout.
-Two marks on the same path count twice. In particular, if every feasible path uses marked edges,
-a path with one mark is preferred to a cheaper path with two. Route selection minimizes charges before
-ordinary cost. Marks leave the graph metric, cost ceilings and reported costs intact.
-Forwarding an installed program requires no new route selection.
-
-Counting per edge can also choose a layout that puts fewer units on clean paths. Consider links
-S–A, A–B, B–T, A–T, S–B, S–C, C–D and D–T, each bidirectional with capacity 1 and cost 1 per
-direction. With both directions of A–T and S–B marked and the edges leaving C and D marked, two units from S
-to T take S–A–T and S–B–T (two charges) and leave the clean S–A–B–T idle. The alternative
-S–A–B–T plus S–C–D–T also costs two charges and more ordinary cost. Counting once per path would
-instead prefer a pair with a clean path, such as that alternative.
-
-**Admission and delivery exception for tunnel layouts.** When a T1 or T2 policy computes new tunnels,
-compare the marked layout with the same policy on the same state and offer without any marks.
-Keep the whole ordinary result if it admits more under `LOSSLESS` or delivers more under `LOSSY`.
-A tie keeps the marked layout. For T2 with an up-to count, the ordinary result uses its own
-count choice, which may differ from the marked one. Core tries no third layout. For T1, changing
-the first reservation can leave no bandwidth for a later attempt. For T2, two tunnels planned at 2
-through a common ingress of capacity 5 may both choose an unmarked branch of capacity 4. At offer
-and design 5, that layout delivers only 4, while two tunnels on the ordinary branch of capacity 5
-deliver all 5. Core uses the ordinary paths in both admission modes, even if a mixed layout could
-also deliver 5.
-
-On parallel links with capacities 10 and 4, the cheaper link alone can carry an offer of 8.
-Excluding it reduces delivery to 4. Marking it uses the other link first and still delivers 8.
-
-```python
-g = graph(2, [(0, 1, 10, 1), (0, 1, 4, 2)])
-cheap = g.eligibility(excluded_edges=[0])
-for excluded, marked in [(None, None), (cheap, None), (None, cheap)]:
-    model = ngc.CentralizedTE(source_allocation=ngc.SourceAllocation.OPTIMIZED,
-                              last_resort=marked)
-    opts = ngc.EvaluationOptions(config(model), eligibility=excluded, offer=8,
-                                 outputs=ngc.OutputOptions(edge_flows=True))
-    r = ngc.evaluate_demand(g, 0, 1, opts)
-    print(r.edge_flows.tolist(), r.total_cost, r.marginal_cost_curve)
-```
-
-```text
-[8, 0] 8 [(1, 8)]
-[0, 4] 8 [(2, 4)]
-[4, 4] 12 [(2, 4), (1, 4)]
-```
-
-The last curve falls from 2 to 1 because the first four units avoid the marked link.
-With T2 and `TunnelCount(2, up_to=True)`, counts 1 and 2 have the same admission score for this
-offer and design of 8. Count 1 puts 8 planned units on the marked link; count 2 puts 4 there.
-With the mark, count 2 wins and the loads are `(4, 4)`. With a clean link of capacity 2 at cost 1, a marked link
-of capacity 10 at cost 2, design 3 and offer 10, the marked choice is also count 2, but it carries only 4 under `LOSSLESS`
-or 7 under `LOSSY`. The ordinary count 1 carries all 10 on the capacity-10 link and is kept.
-
-### The source roster
-
-The roster is the set of sources that take part: they receive shares of the traffic. It is fixed
-when the policy is built.
-
-- For `ShortestPaths`, T1, T2 and `CentralizedTE` it consists of allowed sources that have a static walk
-  to an allowed destination over allowed edges, whatever their capacity, in ascending node id. A
-  source whose only routes cross an edge of capacity 0 is in the roster, receives its share and
-  cannot place it; excluding its last route with an Eligibility removes it from the roster.
-  `CentralizedTE` with a support counts only walks inside the support.
-- For `Pinned` it is the program's heads that still reach a destination under the policy's
-  Eligibility ([replay](#replay-under-a-failure)).
-- The roster decides which sources receive shares. For the computing models it also decides which
-  records exist (T1 and T2: its heads' entries); `Pinned` keeps one record per configured program
-  entry even when no head survives the replay (such a record stays at zero).
-- When requested, `by_source` reports every input source, a source outside the roster with a zero row.
-- A positive offer with an empty roster ends `NO_ROUTE`: a computing model creates no record, and
-  `Pinned` creates or keeps its per-entry records at zero.
-
-### The source allocation
-
-The source allocation says how a demand's total enters at its roster sources, separately from how
-it is routed:
-
-- **`EQUAL`**: a total `x` enters as the round robin `RR(x, k, i) = x // k + (1 if i < x % k else
-  0)` at roster member `i` (`k` members, ascending node id): the first members get one extra
-  unit. See [blocked sources](#equal-source-allocation-and-a-source-that-cannot-pass-anything) for how admission handles a share that cannot pass.
-- **`OPTIMIZED`** (controllers only): the controller chooses how much enters at each source (one
-  virtual source joined to every roster source), whatever maximises the delivery and then
-  minimises its cost, subject to [mark preferences](#last-resort-te-edges).
-- **`WEIGHTED`** (`CentralizedTE` without `tunnel_count` only): a total `x` enters as the
-  highest-averages shares `H(x, w)`, `w` being the declared `source_weights` of the roster sources
-  in node id order. `source_weights` is one integer per graph node in `[0, 2^62)`, copied once and
-  exposed as an immutable tuple; every entry is validated, unused and masked nodes included, but
-  only the roster's weights are read. A zero weight receives nothing; when every roster weight is
-  0 nothing enters, with no equal fallback ([termination](#termination)). The other source
-  allocations refuse the vector, and `ShortestPaths` and every tunnel configuration refuse
-  `WEIGHTED`.
-
-`DistributedTE` always allocates equally and `Pinned` takes its program's injection; neither
-accepts the keyword.
-
-Source 0 below reaches node 3 over one link of 2, and source 1 over two links of 10 (costs 1 and
-2). Equal shares stop at 4: source 0 can take only 2, so source 1 gets 2 as well, at a cost of
-2 x 1 + 2 x 3 = 8. The optimized controller sends 2 from source 0 and 10 from source 1, at a cost
-of 2 + 30 = 32. Weights 1, 1 and 2 over three private links of 4 give `H(8, [1, 1, 2]) =
-[2, 2, 4]`; a ninth unit would go to the third source, beyond its 4:
+- `EQUAL` divides a total `x` by round robin, `RR(x, k)`, over the `k` sources of the roster.
+- `OPTIMIZED` lets a controller choose how much enters at each source. It maximizes delivery and
+  then minimizes cost.
+- `WEIGHTED`, available only for `CentralizedTE` without a tunnel count, divides the total by
+  highest averages, `H(x, w)`. `source_weights` has one integer in `[0, 2^62)` for every node of the
+  graph, and only those of the roster are used. A source of weight 0 sends nothing. If all the
+  weights of the roster are 0, nothing is sent.
 
 ```python
 S = ngc.SourceAllocation
@@ -1089,634 +923,18 @@ OPTIMIZED 12 32 [(0, 2), (1, 10)]
 WEIGHTED 8 [(0, 2), (1, 2), (2, 4)]
 ```
 
-### Routing models
+Source 0 can send at most 2 units and source 1 at most 10. Equal shares stop at 2 each, for a cost
+of 2 x 1 + 2 x 3 = 8. The optimizing controller sends 2 and 10, for a cost of 2 + 30 = 32. In the
+last call, weights 1, 1 and 2 give `H(8, [1, 1, 2]) = [2, 2, 4]`, and a ninth unit would go to the
+third source, whose link is already full.
 
-**When a model computes.** A positive `place` prepares the program of an epoch that has none yet.
-`evaluate` and `replace` process a whole offer, including zero, from the released view; only
-`replace` installs what it computed. `place(0)` prepares nothing.
+#### Equal source allocation and a source that cannot pass anything
 
-- **`ShortestPaths` with `EQUAL` or `WEIGHTED`** forwards like IGP routers. Its program holds the
-  routes and splits used for the whole epoch, never refreshed within it:
-  - each roster source's route is its static shortest-path DAG toward the destination set (with
-    `multipath=False`, its canonical path), using the
-    [shortest-path cache](#9-the-shortest-path-cache) when supplied;
-  - the route choice is applied on the policy's service view when the program is prepared (the
-    `HIGHER_AVAILABLE_CAPACITY` and `HIGHER_HEADROOM` scores read it), and `WEIGHTED` freezes its
-    weights from its weight basis there ([section 5](#5-route-allocations-and-admission));
-  - the program is the union of these selected routes, built exactly as
-    [`ForwardingProgram.from_dag`](#supplied-dags-from_dag) builds one: at a router several
-    sources pass, their traffic for the demand is added (with the router's own injection when it
-    is a source) and split once over its members, by round robin (`EQUAL`) or by highest averages
-    over the weights (`WEIGHTED`). Every source that passes a router has the same continuation
-    there, so the union lends no source a link outside its own route;
-  - it is the policy's `program`: one split context pooled over the roster, one split route per
-    roster source (entry identifier = roster position, weight 1), equal sources; it lists no
-    tunnel.
-
-  With `FEWER_HOPS` or `HIGHER_CAPACITY`, equal splits and capacity or explicit
-  weights depend only on static inputs. `HIGHER_AVAILABLE_CAPACITY`,
-  `HIGHER_HEADROOM` and `RESIDUAL_SNAPSHOT` read the service view at preparation.
-- **`ShortestPaths` with `OPTIMIZED`** is a controller restricted to shortest paths: it solves like
-  `CentralizedTE` (below), but only over the union of the roster sources' routes prepared as
-  above, edges of capacity 0 included (so a zero-capacity shortest route is never bypassed).
-- **`DistributedTE` (T1)** sets up its tunnels for a design demand on every `replace` and
-  `evaluate` and forwards them as its program; it has no incremental `place`
-  ([T1](#t1-tunnels-set-up-by-their-heads)).
-- **`CentralizedTE(tunnel_count=...)` (T2)** lays out its tunnels for a design demand on every
-  `replace` and `evaluate` and forwards them as its program; it has no incremental `place`
-  ([T2](#t2-the-controllers-equal-tunnels)). The controller rules below are `CentralizedTE`'s
-  without a tunnel count.
-- **`CentralizedTE`** solves the minimum-cost flow from its roster to its whole destination set
-  over every eligible edge, on its service view: it may move its own traffic, never another
-  owner's. It maximizes delivery up to the target, then minimizes marked-edge usage and ordinary cost, in that order. The
-  target depends on the call:
-  - a positive `place` re-solves the amount the policy already delivers plus this call's offer
-    (`delivered()` plus the offer: what an earlier call could not place is not offered again). With
-    the rest of the network unchanged, `place(a)` followed by `place(b)` therefore ends in the same
-    allocation as `place(a + b)`;
-  - `evaluate` and `replace` solve their whole offer afresh, a zero offer included;
-  - `forward` solves nothing: it sends its offer over the installed paths by their weights.
-  - Among flows at the admitted total, `last_resort` minimizes the sum of flows on marked edges
-    before ordinary route cost.
-  - For the same target total and service view, the final solve from zero fixes the allocation;
-    the search for the largest total that fits does not affect it.
-  - With `EQUAL` source allocation the virtual source's arc to roster source `i` carries exactly
-    `RR(T, k, i)`: the delivered total `T` is the largest whose equal shares all fit (a total fits
-    only when the solve reaches it). With `WEIGHTED` the shares are `H(T, w)`, and every source
-    must send exactly its share. Each share grows with `T`, so the totals that fit are 0 to a
-    largest one.
-  - With `EQUAL` or `WEIGHTED` sources the result has no `min_cut` and no `marginal_cost_curve`:
-    a flow with prescribed shares is not the unrestricted maximum a cut certifies, and the
-    marginal costs of an equal flow need not increase.
-  - A positive call on a network beyond the flow core's size limits raises `ValueError`
-    ([section 8](#limits-that-refuse-a-call)).
-- **`CentralizedTE(support=dag)`** is the same controller restricted to the edges of `dag`,
-  trimmed to the walks from the sources to the allowed destinations inside it (an edge that leads
-  nowhere inside the support is never used; a mask removes its edges as usual). It reports
-  `total_cost` but neither `marginal_cost_curve` nor `min_cut`, and `evaluate_edge_failures`
-  solves each deletion afresh.
-- **The controllers' programs.** After every solve (a positive `place`, an `evaluate`, a `replace`)
-  a controller decomposes its solved flow into paths, each roster source's share in a canonical
-  order (for each source in node ID order, follow positive remaining flow at each hop by lowest next node
-  ID, then lowest input position. Stop at the first destination still withdrawing flow,
-  take the minimum of the bottleneck, remaining withdrawal and remaining supply, subtract it and repeat), one tunnel per path
-  with its solved amount as weight (identifiers in decomposition order), also with a single source.
-  With the `OPTIMIZED` source allocation the program keeps the solved supplies as **captured source
-  weights** (`source_weights`: every roster source, a zero supply included). With `WEIGHTED` it
-  instead keeps each roster source's declared weight, zeros included; with `EQUAL` it injects by
-  round robin. Forwarding the solved total on the same service view reproduces the allocation.
-- **Records of the controllers** (`CentralizedTE`, `ShortestPaths` with `OPTIMIZED`): one record
-  per roster source, holding that source's share of the solved flow (its edges and its delivery),
-  extracted in a canonical order. A `CentralizedTE` record's route is the set of edges that carry
-  the share, rebuilt on every positive `place` under the same FlowId (a `replace` or a `forward`
-  publishes new records with new ids); a source with no share has an empty route and
-  `min_route_cost` `None`. A `ShortestPaths` `OPTIMIZED` record's route is its
-  source's prepared route, and the share stays inside it.
-- **`Pinned`** forwards its program as given, computing nothing: injection, entries, weights and
-  split tables are the program's, replayed under the policy's Eligibility and with its black
-  holes ([forwarding programs](#forwarding-programs)). It keeps one record per program entry
-  (`entry_id` is the entry's identifier), created when the epoch's program is first forwarded (a
-  positive `place`, or any `replace`), including a zero-weight record or a `FAILED` tunnel (that
-  one with an empty route and `min_route_cost` `None`). A positive offer with an empty replay
-  roster ends `NO_ROUTE`.
-
-### T1: tunnels set up by their heads
-
-`DistributedTE(TunnelCount(N))` models distributed RSVP-TE: there is no
-controller, and each head (a roster source) sets up its own N tunnels. A design demand D is split
-equally over the heads and each head's share equally over its N tunnels; each tunnel asks for
-that bandwidth. One tunnel at a time, in rounds over the heads, the head keeps the links with
-enough unreserved bandwidth and takes the shortest path by default. With
-[`last_resort`](#last-resort-te-edges) it prefers fewer marked traversals within the ceiling.
-A tunnel that comes up holds its request on every link of its path. A down tunnel holds nothing.
-Real traffic then enters
-equally at the heads and splits equally over each head's tunnels that are up; a head with no
-tunnel up loses its share, and no one moves it elsewhere. Holds are the ledger's second
-projection ([section 6](#6-the-ledger)): they decide which tunnels come up, never what traffic
-gets through.
-
-- **Sizing.** `H` roster heads in ascending node id, `N = tunnel_count.per_head` (an "up to" count
-  is refused). Head `i`'s design share is `RR(D, H, i)` (`plan.design_by_head`), its tunnel `j`'s
-  request `RR(share, N, j)`: the tunnels of one head differ by at most one unit. Tunnels are
-  numbered in round order (round `j = 0..N-1`, the heads ascending within a round): entry
-  identifier `j * H + i`, local index `j`; this is also the setup order. An empty roster gives an
-  empty program.
-- **Small shares and zero requests.** When a head's share is below N units, some requests are 0.
-  All N tunnels are still set up: a tunnel with request 0 comes up holding nothing, like an
-  RSVP-TE tunnel with no bandwidth; its search has no bandwidth filter (unless
-  `min_unreserved_bandwidth` is positive), so it may cross an edge of capacity 0, where the
-  traffic later sent on it is lost on that edge. A design of 0 is the extreme case: every request
-  is 0 and an offer is forwarded over the tunnels.
-- **The setup view U** of an edge is the ledger's unreserved capacity with this policy's own holds
-  released (never above the capacity). Every attempt runs, also after failures, on U minus the
-  requests of the tunnels already up in this setup.
-- **One attempt (CSPF)** with request `b` keeps the allowed edges with `U >= max(b,
-  min_unreserved_bandwidth)` (a request of 0 with a minimum of 0 keeps every allowed edge, one of
-  capacity 0 included), then with `parallel_edges=False` one member per pair by the member rule
-  (the filter first, then the member rule, at every attempt). With `last_resort`, when the ordinary
-  choice crosses a marked edge, every member competes again: paths rank by fewest marked edges,
-  then ordinary cost within the ceiling, and the member rule only chooses between members of equal
-  mark and cost. The ordinary canonical single path of [section 4](#the-canonical-single-path)
-  ranks by lowest cost toward an allowed destination; under a `HIGHER_*` rule the larger
-  bottleneck score; fewer hops; the smaller EdgeId sequence. This is per setup attempt, so a path
-  can change what remains available to later attempts. The
-  [layout comparison](#last-resort-te-edges) can restore the ordinary setup.
-  `HIGHER_AVAILABLE_CAPACITY` reads U, `HIGHER_HEADROOM` reads U divided by
-  capacity (zero for zero capacity), and `HIGHER_CAPACITY` reads static capacity.
-- **The ceiling.** `AbsoluteCost(c)` admits a path of cost at most `c`. `CostStretch(Fraction(n, d))` admits
-  a cost `c` exactly when `c * d <= n * c0`, `c0` the smallest static shortest cost over all
-  roster heads under the policy's Eligibility, edges of capacity 0 included, before any bandwidth
-  filter: one baseline for the whole pool, not per head (a head whose own shortest cost is 3 can
-  fail `CostStretch(2)` because another head has a zero-capacity shortest route of cost 1), fixed
-  when the policy is built.
-- **Statuses.** `UP`: the tunnel holds `b` on every edge of its path (its record's
-  `edge_reservations`) and has weight 1. `INSUFFICIENT_BANDWIDTH`: no path passes the filter.
-  `COST_CEILING_EXCEEDED`: the cheapest filtered path exceeds the ceiling. A down tunnel keeps its
-  request, has no destination, path or cost (`None`), has weight 0 and holds nothing. There is no
-  partial hold, retry, growth or count reduction; `min_unreserved_bandwidth` filters searches and
-  is never held. A tunnel count is a number of setup attempts per head, not a number of tunnels
-  guaranteed up, and two tunnels may take the same links.
-- **Forwarding.** Each head `i` gets `RR(x, H, i)` units of the offer `x`. Split its
-  share by round robin over its up tunnels in local order. A head with no up tunnels
-  keeps its share. Core never redistributes that share among the other heads.
-  [Admission](#equal-source-allocation-and-a-source-that-cannot-pass-anything)
-  determines whether that share is refused or lost. If all tunnels are up and the
-  initial setup view is at most the service view on every edge, the design demand
-  fits without loss. Tunnels can carry more than their holds when capacity permits.
-  T1 reports no `total_cost`, `min_cut` or `marginal_cost_curve`.
-- **Operations.** T1 rejects `place`, including `place(0)`
-  (`DistributedTE does not support incremental placement`). Use `replace(offer, design_demand=D)`
-  to release the policy's traffic and holds, set up again and forward the new offer.
-  `evaluate` computes the same result without installing it. `remove()` releases traffic and holds.
-  - `design_demand=None` uses the offer. An infinite offer needs an explicit finite design
-    (`DistributedTE requires a finite design demand`). Increasing the design can bring
-    more tunnels up or leave fewer up.
-  - `replace(0, design_demand=D)` still sets up tunnels and books holds. With a fixed
-    design and setup view, changing only the offer leaves setup unchanged unless
-    `last_resort` marks are present. With marks, the offer can change which layout
-    wins the [comparison](#last-resort-te-edges).
-    Use `forward(offer)` to keep the installed tunnels, plan and holds.
-- **Records and rows.** One record per program entry in identifier order (`entry_id`), a down
-  tunnel's included (zero, an empty route, `min_route_cost` `None`). `by_tunnel` shows a down
-  tunnel's setup status and `UP`, or `BLACKHOLED` in stale forwarding; a `Pinned` replay of a T1
-  program shows `FAILED` for an up tunnel its mask touches, keeps a down tunnel down and holds
-  nothing.
-- **The plan.** `result.plan` is a `TunnelPlan` of the program after the call:
-  `tunnels_per_head` (N), `design_demand` (D), `design_by_head` (`(head, RR(D, H, i))` for every
-  roster head) and `total_reserved_bandwidth` (the up tunnels' requests, each counted once). The
-  plan describes the setup that installed the tunnels; `forward` keeps it unchanged.
-  T2 also returns a `TunnelPlan`, with the fields described below; all other routings, including
-  `Pinned` over a T1 program, return `None`.
-
-A T1 call: head 0's only edge has 2 units, head 1's has 10, two tunnels per head:
-
-```python
-g = graph(3, [(0, 2, 2, 1), (1, 2, 10, 1)])
-ledger = ngc.FlowLedger(g)
-lossy_t1 = ngc.FlowPolicyConfig(routing=ngc.DistributedTE(ngc.TunnelCount(2)),
-                                admission=ngc.Admission.LOSSY)
-pol = ngc.FlowPolicy(ledger, [0, 1], 2, lossy_t1)
-r = pol.replace(12, design_demand=12, outputs=ngc.OutputOptions(program=True))
-print([t.status.name for t in r.program.tunnels])
-print([(t.entry_id, t.head, t.requested_bandwidth, t.reserved_bandwidth, t.edges) for t in r.program.tunnels])
-print(r.call_delivered, r.call_source_drops, r.plan.total_reserved_bandwidth, r.plan.design_by_head)
-print(ledger.reserved().tolist(), ledger.unreserved().tolist(), ledger.residual().tolist())
-r = pol.forward(8)
-print(r.call_delivered, r.call_source_drops, r.reservations_changed, ledger.reserved().tolist())
-```
-
-```text
-['INSUFFICIENT_BANDWIDTH', 'UP', 'INSUFFICIENT_BANDWIDTH', 'UP']
-[(0, 0, 3, 0, None), (1, 1, 3, 3, (1,)), (2, 0, 3, 0, None), (3, 1, 3, 3, (1,))]
-6 6 6 ((0, 6), (1, 6))
-[0, 6] [2, 4] [2, 4]
-4 4 False [0, 6]
-```
-
-Each head's share is 6, so every tunnel asks for 3. Head 0's edge has 2 units unreserved: both of
-its tunnels are down. Head 1's two tunnels come up on edge 1 and hold 6 of its 10. The offer of 12
-enters as 6 and 6: head 0 loses its 6, head 1's tunnels carry 3 and 3. `forward(8)` keeps the
-tunnels and the holds; head 0 still loses its share, now 4.
-
-The cost ceiling's stretch baseline is one for the whole pool of heads. Below, head 0 reaches node
-2 only over a link of capacity 0 and cost 1, head 1 over a link of 8 and cost 3; each head's share
-of the design 4 is 2. Head 0's tunnel finds no link with 2 units unreserved. The baseline is the
-smallest static shortest cost over all heads, 1 (head 0's zero-capacity route), so
-`CostStretch(2)` admits a cost of at most 2 and refuses head 1's path of cost 3; an absolute
-ceiling of 3 admits it:
-
-```python
-g = graph(3, [(0, 2, 0, 1), (1, 2, 8, 3)])
-for ceiling in (ngc.CostStretch(2), ngc.AbsoluteCost(3)):
-    t1 = ngc.FlowPolicyConfig(routing=ngc.DistributedTE(ngc.TunnelCount(1), cost_ceiling=ceiling),
-                              admission=ngc.Admission.LOSSY)
-    r = ngc.FlowPolicy(ngc.FlowLedger(g), [0, 1], 2, t1).replace(4, design_demand=4, outputs=ngc.OutputOptions(program=True))
-    print(repr(ceiling), [t.status.name for t in r.program.tunnels], r.call_delivered)
-```
-
-```text
-CostStretch(Fraction(2, 1)) ['INSUFFICIENT_BANDWIDTH', 'COST_CEILING_EXCEEDED'] 0
-AbsoluteCost(3) ['INSUFFICIENT_BANDWIDTH', 'UP'] 2
-```
-
-### T2: the controller's equal tunnels
-
-A `CentralizedTE` controller with `tunnel_count=TunnelCount(N)` plans N single-path
-tunnels for each head with a usable path. It first finds the largest common bandwidth
-and caps it for a finite design. It then minimizes [marked edge use](#last-resort-te-edges),
-route cost and, with `prefer_headroom=True`, the headroom penalty. A fixed path order resolves ties.
-
-The plan reserves nothing. Forwarding splits the offer equally among all roster heads,
-then among each head's tunnels. A weak live head can limit the common planned size
-for everyone. Use separate policies for heads that need independent sizing.
-A dead head has no free path and loses its share under `LOSSY`. `TunnelCount(L, up_to=True)`
-lets the controller choose a common count up to L using the live heads' design shares.
-A `support` DAG restricts every step to its edges.
-
-**Physical bound for T1 and T2.** A tunnel is one path, so it delivers at most the smallest
-residual capacity among the edges of that path, whatever bandwidth was planned (T2) or held (T1)
-for it: every delivered unit crosses every edge of the path. The residual is the one the call
-starts from, with the policy's own traffic released. A head therefore delivers at most its tunnel
-count (the limit `L` of an "up to" count) times its widest path: the largest such minimum over the
-allowed paths from that head to any allowed destination, zero if there is none. On one shared service budget, total delivery is bounded by the sum of
-these bounds over heads. Count each shared tunnel once. Six one-head policies with one tunnel each
-and widest paths of 800 Gb/s, for example, deliver at most 4,800 Gb/s together. The sum need not
-be attainable: the paths can compete for the same edges. Excluding edges or nodes only removes
-paths, so a bound computed before the exclusion still holds after it.
-
-The sizing on one head with four tunnels and two branches, of capacity 4 and 10:
-
-```python
-g = graph(4, [(0, 1, 4, 1), (0, 2, 10, 1), (1, 3, 4, 1), (2, 3, 10, 1)])
-four = ngc.FlowPolicyConfig(routing=ngc.CentralizedTE(source_allocation=ngc.SourceAllocation.EQUAL,
-                                                      tunnel_count=ngc.TunnelCount(4)),
-                            admission=ngc.Admission.LOSSY)
-r = ngc.FlowPolicy(ngc.FlowLedger(g), 0, 3, four).replace(16, outputs=ngc.OutputOptions(program=True))
-p = r.plan
-print(p.max_fractional_bandwidth_per_tunnel, p.max_bandwidth_per_tunnel, p.total_planned_bandwidth,
-      p.max_lossless_offer)
-print([t.edges for t in r.program.tunnels], [row.assigned for row in r.by_tunnel], r.call_delivered,
-      r.call_edge_drops)
-```
-
-```text
-10/3 3 12 14
-[(0, 2), (1, 3), (1, 3), (1, 3)] [4, 4, 4, 4] 14 [(1, 2)]
-```
-
-With `j` of the 4 tunnels on the narrow branch, the common size is at most `4 / j` there and
-`10 / (4 - j)` on the wide branch: 5/2, 10/3, 2, 4/3 and 1 for `j` = 0 to 4. The best is 10/3,
-with one tunnel on the narrow branch and three on the wide one, and the largest whole-unit size
-is `U = 3`; the plan is 4 x 3 = 12. The lossless bound `F` is 14: `RR(14, 4) = (4, 4, 3, 3)` gives
-the narrow tunnel 4 and the three wide ones 10 together, while `RR(15, 4)` would put 11 on the
-wide branch. The offer 16 gives every tunnel 4, more than its plan of 3: the narrow branch carries
-its 4, and the wide branch carries 10 of its 12 and drops 2.
-
-- **Heads.** The roster (`H` heads in ascending node id) is topological, as for T1. A head is
-  **live** if it reaches an allowed destination over allowed links with free capacity `V >= 1`,
-  `V` the residual with this policy's own traffic released (`plan.heads_with_capacity`); the
-  others are **dead**: they keep their roster position and their share, get no tunnel and lose
-  the share. `a` live heads, `k` tunnels each (`N`, or the chosen count), `K = a * k` tunnels.
-- **On a support.** `CentralizedTE(source_allocation=..., support=dag, tunnel_count=...)` is T2
-  with the allowed links restricted to the edges of `dag`, intersected with the policy's
-  Eligibility. Every step (roster, live heads, sizing, count choice, both objectives, the
-  decomposition, the program's replay basis) uses this one allowed set, and the amounts, plans,
-  routes and flags equal those of the same configuration without a support and with the DAG's
-  edge set composed into the Eligibility. Parallel members and EdgeIds are kept; the DAG is not
-  read as separate routes.
-- **Sizing.** Tunnels of a common size `s > 0` exist exactly when `K` path units flow from a
-  virtual root (an arc of capacity `k` to every live head) to the destinations with link
-  capacities `min(K, floor(V / s))` (paths stop at the first destination).
-  `max_bandwidth_per_tunnel` U is the largest integer size that passes (0 when none does);
-  `max_fractional_bandwidth_per_tunnel` is the exact fluid optimum `s*` (a `Fraction` `V[e] / j`
-  with `j <= K`; `U = floor(s*)`).
-- **Working size.** For a finite design D, `planned_bandwidth_per_tunnel` u is `min(U, max(1, max
-  over live heads of ceil(RR(D, H, i) / k)))`, the shares taken over the whole roster, dead heads
-  included; an unlimited design uses `u = U`. Every tunnel is planned at u;
-  `total_planned_bandwidth` is `K * u`. Once U >= 1, every live head keeps all k tunnels even when
-  its share is below k units, including a design of 0 (the tunnels are planned at 1 and carry what
-  forwarding gives them).
-- **Routes.** At u, the count vectors `x` (the tunnels on each link) that route `k` tunnels per
-  live head with `x[e] <= min(K, floor(V[e] / u))` first minimize `sum(x[e])` over marked edges
-  when `last_resort` is supplied. Then they are compared by:
-  1. the smallest route-cost sum `J = sum of cost[e] * x[e]` (`total_tunnel_cost`; idle tunnels
-     count);
-  2. with `prefer_headroom=True`, the smallest `headroom_penalty` `Phi`: each nonexempt link with
-     static capacity `B > 0` charges its `j`-th tunnel `floor(2^32 * (B - V + j * u) / B)`, the fraction
-     of the link then occupied, rounded down to 2^-32. Edges marked through the graph constructor's
-     `headroom_exempt_input_positions` have zero headroom price;
-  3. the canonical augmentation: `K` single units from zero, each on the residual path from the
-     root to the sink of the smallest `(marked slots, J, Phi)` price, then the fewest arcs, then the smallest
-     sequence of arc keys (`(0, EdgeId, direction)` for links, `(1, head, direction)` for root
-     arcs, `(2, destination, direction)` for sink arcs; forward 0, reverse 1); a reverse arc
-     undoes an earlier unit. Without `prefer_headroom`, `Phi` is 0.
-
-  `J` and `Phi` are exact Python integers and can exceed 64 bits.
-- **The program.** Process live heads in ascending node ID. To extract each unit walk from `x`,
-  follow positive remaining flow to the lowest next node ID at each hop, breaking ties by
-  input position. This determines which links belong to the same tunnel, including in a shared
-  LSP set. Only then sort each head's `k` walks by EdgeId sequence for numbering (duplicates
-  are separate tunnels). The tunnels are in round order: local index `j`,
-  then roster position `i`, with the entry identifier `j * H + i` (`H` counts dead heads too, so
-  a dead head leaves holes). Every tunnel is `UP` with weight 1, `planned_bandwidth = u` and
-  `requested_bandwidth = reserved_bandwidth = 0`; a plan books no hold.
-- **Up to L.** For each `k` in `1..L` the **unmarked** program at `U(k)` scores `G(min(D, F'(k)))`: `G(z)` is
-  the part of a round-robin total `z` that the live heads receive, `F'(k)` the largest total whose
-  live shares fit on that program (dead shares ignored); an unlimited design scores `G(F'(k))`.
-  Of the counts with the best score, prefer the fewest marked units (marked edge-slots times
-  that count's working size `u`), then the smallest `k`. Without marks this selects the smallest count with the best score.
-  The chosen count is laid out at its own `u` (`plan.tunnels_per_head`). If the policy
-  without marks admits or delivers more under the rule above, its ordinary count and layout
-  replace the marked result. Delivery is not monotone in `k`; the selector uses score bounds to
-  skip counts that cannot win. With `M = H * k` roster positions the score lies between
-  `G(min(D, M * U(k)))` and `G(min(D, M * (U(k) + 1) - 1))`, and `U(k)` never grows with `k`
-  (once it is 0, every later count scores 0). "Up to L" finds the smallest common count that
-  carries the live heads' design shares (or the best score), or with marks the best-scoring
-  count with the fewest marked planned units. It does not promise lossless delivery of the
-  whole demand and does not optimise an arbitrary offer.
-- **Count outcomes.** An empty roster gives an empty program (`NO_ROUTE` for a positive offer).
-  No live head, or live heads with `U = 0` (`insufficient_resolution` True,
-  `max_bandwidth_per_tunnel` 0, `max_fractional_bandwidth_per_tunnel` positive), give a program
-  **without tunnels that keeps the roster**: `policy.program` is set, `forward` works and every
-  head's share is lost at its head (Lossy `COMPLETE`, Lossless `EXHAUSTED` for a positive offer).
-  Otherwise every live head has `k` tunnels. No partial program is made for one head; check the
-  plan before assuming `len(tunnels) == N * H`.
-- **Forwarding** is the program's: a total `x` enters as `RR(x, H, i)` over the whole roster,
-  then round robin over the head's `k` tunnels in local order; a dead head's share is lost.
-  `max_lossless_offer` F is the program's lossless maximum on the view it was planned on (a dead
-  head's share blocks every total that gives it a unit: F is then 0 or a few remainder units).
-  With `u = U` and every head live, `0 <= F - K * U < K`.
-- **Configuration.** `source_allocation` is stated: `EQUAL` with any number of heads; `OPTIMIZED`
-  only with one input source, the same calculation (`CentralizedTE with tunnel_count and several
-  sources requires source_allocation=EQUAL`, counted before any Eligibility). `prefer_headroom`
-  (`False` by default) switches the headroom objective on; T2 has no route choice of its own:
-  it always keeps every parallel link, uses single-path tunnels and the canonical final tie.
-  Admission `LOSSLESS` or `LOSSY`. No path-cost ceiling. The tunnel count and the tunnel limit as
-  for T1 (`L` counts for "up to").
-- **Operations.** No `place` (`CentralizedTE with tunnel_count does not support incremental
-  placement`, `place(0)` too). `replace(offer, design_demand=D)` releases the policy's own traffic,
-  lays the tunnels out again for D and forwards; `design_demand=None` means `D = offer`, and
-  `float('inf')` (or an infinite Lossless offer) is an unlimited design. `evaluate` computes the
-  same and publishes nothing; `forward(offer)` forwards the installed program and keeps its plan
-  unchanged: its bounds and headroom values still describe the planning view, not the new offer,
-  load or black holes. A planned size change over the same routes sets no flag. T2 reports no
-  `total_cost`, `min_cut` or `marginal_cost_curve`.
-- **Records and rows.** One record per tunnel in identifier order (a dead head has no entry and no
-  record).
-- **The plan.** `tunnels_per_head`, `design_demand`, `design_by_head` (empty for an unlimited
-  design) and `total_reserved_bandwidth` (0), then T2's own fields: `heads_with_capacity`,
-  `insufficient_resolution`, `max_fractional_bandwidth_per_tunnel`, `max_bandwidth_per_tunnel`,
-  `planned_bandwidth_per_tunnel`, `total_planned_bandwidth`, `total_tunnel_cost`,
-  `headroom_penalty` (`None` without `prefer_headroom`) and `max_lossless_offer`. With no live head
-  the capacity and planned bandwidth are 0 (`tunnels_per_head` is N, or 1 for "up to"). A plan is metadata of the
-  computation that installed the tunnels, neither the installed program nor its delivery.
-
-Two heads behind private links of 3 and 8 to node 2, two tunnels each, design 6:
-
-```python
-g = graph(3, [(0, 2, 3, 1), (1, 2, 8, 1)])
-two = ngc.FlowPolicyConfig(routing=ngc.CentralizedTE(source_allocation=ngc.SourceAllocation.EQUAL,
-                                                     tunnel_count=ngc.TunnelCount(2)))
-r = ngc.FlowPolicy(ngc.FlowLedger(g), [0, 1], 2, two).replace(6, outputs=ngc.OutputOptions(program=True))
-p = r.plan
-print(p.max_fractional_bandwidth_per_tunnel, p.max_bandwidth_per_tunnel, p.planned_bandwidth_per_tunnel,
-      p.max_lossless_offer)
-print([(t.entry_id, t.head, t.local_index) for t in r.program.tunnels], r.call_delivered)
-```
-
-```text
-3/2 1 1 6
-[(0, 0, 0), (1, 1, 0), (2, 0, 1), (3, 1, 1)] 6
-```
-
-Head 0's two tunnels share its link of 3, so the common size is at most 3/2 (head 1 alone would
-allow 4): `s* = 3/2` and `U = 1`. The design 6 gives each head 3, so `u = min(1, ceil(3/2)) = 1`.
-The tunnels are numbered in rounds: identifiers 0 and 1 are the two heads' first tunnels, 2 and 3
-their second ones. `F = 6`: a total of 6 gives head 0 the 3 its link carries; 7 would give it 4.
-
-With two parallel links at each hop, the pairing determines which failures hit the same tunnel.
-Here the input lists `a1` before the cheaper `a2` and `b1` before `b2`. The two tunnels pair
-`a1` with `b1` and `a2` with `b2`. The tunnel starting on `a2` gets the first identifier because
-`a2` has the lower EdgeId. Replay drops traffic on failed links without repair or switchover.
-
-```python
-g = graph(3, [(0, 1, 5, 2), (0, 1, 5, 1), (1, 2, 5, 1), (1, 2, 5, 1)])
-names = ["a1", "a2", "b1", "b2"]
-links = [names[i] for i in g.input_positions()]
-claim = ngc.Claim(0, 2, 10, two.routing, lsp_sets={0: [0]})
-placed = ngc.place_priority(g, {0: claim}, lsp_sets={0: ngc.LspSet(0, 2, two.routing)},
-                            outputs=ngc.OutputOptions(program=True))
-print([[links[e] for e in t.edges] for t in placed.rows[0].program.tunnels])
-for failed in [("a1", "b1"), ("a1", "b2")]:
-    down = g.eligibility(excluded_edges=[links.index(name) for name in failed])
-    print(ngc.replay_forwarding(g, placed, down=down)[0].delivered)
-```
-
-```text
-[['a2', 'b2'], ['a1', 'b1']]
-5
-0
-```
-
-A T2 call at a finer resolution: two branches from node 0 to node 3 of 2 and 10 (at q = 2^-12: 8192
-and 40960 units), 16 tunnels, `prefer_headroom=True`, then the same program replayed with the second link of the
-8192-unit branch down:
-
-```python
-q = 2.0 ** -12
-g = ngc.Graph(4, edge_sources=[0, 0, 1, 2], edge_destinations=[1, 2, 3, 3], edge_capacity_units=ngc.to_units([2, 10, 2, 10], q),
-              edge_costs=[1, 1, 1, 1], resolution=q)
-te16 = ngc.FlowPolicyConfig(routing=ngc.CentralizedTE(source_allocation=ngc.SourceAllocation.EQUAL,
-                                                     tunnel_count=ngc.TunnelCount(16), prefer_headroom=True),
-                            admission=ngc.Admission.LOSSY)
-pol = ngc.FlowPolicy(ngc.FlowLedger(g), 0, 3, te16)
-r = pol.replace(49152, outputs=ngc.OutputOptions(program=True))
-p = r.plan
-print(p.max_bandwidth_per_tunnel, p.planned_bandwidth_per_tunnel, p.max_fractional_bandwidth_per_tunnel, p.max_lossless_offer, r.call_delivered)
-print(p.total_planned_bandwidth, p.total_tunnel_cost, p.headroom_penalty, p.heads_with_capacity, p.insufficient_resolution)
-print([t.edges for t in r.program.tunnels][:3], [t.planned_bandwidth for t in r.program.tunnels][:3])
-fail = g.eligibility(excluded_edges=[2])
-replay = ngc.FlowPolicy(ngc.FlowLedger(g), 0, 3,
-                        ngc.FlowPolicyConfig(routing=ngc.Pinned(pol.program), admission=ngc.Admission.LOSSY),
-                        eligibility=fail)
-s = replay.replace(49152)
-print([t.status.name for t in s.by_tunnel][:3], s.call_delivered)
-```
-
-```text
-2925 2925 20480/7 46812 47104
-46800 32 73610035200 (0,) False
-[(0, 2), (0, 2), (1, 3)] [2925, 2925, 2925]
-['FAILED', 'FAILED', 'UP'] 40960
-```
-
-With 2 tunnels on the 8192-unit branch and 14 on the 40960-unit one, the wide branch limits the
-common size to 40960/14 = 20480/7; the narrow branch would allow 4096. The whole-unit size is 2925,
-and the plan is 16 x 2925 = 46800. The lossless bound is 46812 = 16 x 2925 + 12: twelve tunnels
-take one unit more, and the wide branch still carries exactly 40960. The offer 49152 gives every
-tunnel 3072, more than its plan: the narrow branch carries its 6144, and the wide branch is
-offered 43008, carries 40960 and drops 2048, so 6144 + 40960 = 47104 arrive. In the replay the two
-tunnels on the failed branch are `FAILED` and the head splits its whole share over the other 14.
-
-A dead head, a head too weak for one unit per tunnel, and "up to":
-
-```python
-lossy_t2 = lambda tunnel_count: ngc.FlowPolicyConfig(
-    routing=ngc.CentralizedTE(source_allocation=ngc.SourceAllocation.EQUAL, tunnel_count=tunnel_count),
-    admission=ngc.Admission.LOSSY)
-dead = graph(3, [(0, 2, 0, 1), (1, 2, 10, 1)])
-r = ngc.FlowPolicy(ngc.FlowLedger(dead), [0, 1], 2, lossy_t2(ngc.TunnelCount(2))).replace(10, outputs=ngc.OutputOptions(program=True))
-print(r.plan.heads_with_capacity, [t.entry_id for t in r.program.tunnels], r.plan.planned_bandwidth_per_tunnel, r.call_delivered, r.call_source_drops)
-tiny = graph(3, [(0, 2, 1, 1), (1, 2, 100, 1)])
-r = ngc.FlowPolicy(ngc.FlowLedger(tiny), [0, 1], 2, lossy_t2(ngc.TunnelCount(16))).replace(200, outputs=ngc.OutputOptions(program=True))
-print(r.plan.insufficient_resolution, r.plan.max_fractional_bandwidth_per_tunnel, r.program.tunnels, r.call_source_drops)
-r = ngc.FlowPolicy(ngc.FlowLedger(tiny), [0, 1], 2, lossy_t2(ngc.TunnelCount(3, up_to=True))).replace(200, outputs=ngc.OutputOptions(program=True))
-print(r.plan.tunnels_per_head, [t.edges for t in r.program.tunnels], r.call_delivered)
-```
-
-```text
-(1,) [1, 3] 3 5 5
-True 1/16 () 200
-1 [(0,), (1,)] 101
-```
-
-Head 0's only link has no free capacity: it is dead, keeps its share of 5 and loses it, and its
-positions 0 and 2 are holes. Behind links of 1 and 100, 16 tunnels per head fit no whole unit
-(`s*` = 1/16): the program has no tunnels and the whole offer is lost at the heads. Up to 3, one
-tunnel per head fits a unit; it carries 1 of head 0's 100 and all of head 1's.
-
-"Up to" compares the counts by what their programs carry of the design. Head 0 below reaches node
-2 over one link of 6, head 1 over two parallel links of 3, and the design is 12. With one tunnel
-per head, head 1's tunnel takes one link of 3, so the equal shares fit up to 7 (4 and 3), below the
-design. With two, head 0's tunnels share its 6 and head 1's take one link each, so 12 fits, and
-"up to 2" chooses 2:
-
-```python
-g = graph(3, [(0, 2, 6, 1), (1, 2, 3, 1), (1, 2, 3, 1)])
-for limit in (1, 2):
-    up_to = ngc.FlowPolicyConfig(routing=ngc.CentralizedTE(source_allocation=ngc.SourceAllocation.EQUAL,
-                                                           tunnel_count=ngc.TunnelCount(limit, up_to=True)))
-    r = ngc.FlowPolicy(ngc.FlowLedger(g), [0, 1], 2, up_to).replace(12)
-    print(limit, r.plan.tunnels_per_head, r.call_delivered)
-```
-
-```text
-1 1 7
-2 2 12
-```
-
-The headroom objective on two equal-cost parallel links of 10, two tunnels for a design of 2:
-
-```python
-par = graph(2, [(0, 1, 10, 1), (0, 1, 10, 1)])
-for on in (False, True):
-    cfg = ngc.FlowPolicyConfig(routing=ngc.CentralizedTE(source_allocation=ngc.SourceAllocation.EQUAL,
-                                                         tunnel_count=ngc.TunnelCount(2), prefer_headroom=on),
-                               admission=ngc.Admission.LOSSY)
-    r = ngc.FlowPolicy(ngc.FlowLedger(par), 0, 1, cfg).replace(12, design_demand=2, outputs=ngc.OutputOptions(program=True))
-    print(on, [t.edges for t in r.program.tunnels], r.plan.headroom_penalty, r.plan.max_lossless_offer, r.call_delivered)
-```
-
-```text
-False [(0,), (0,)] None 10 10
-True [(0,), (1,)] 858993458 20 12
-```
-
-Both plans size the tunnels at 1 unit (U = 10). Without the objective the cost tie goes to the
-smallest keys: both tunnels on link 0, which then bounds forwarding at 10. With it, a second slot
-on link 0 would pay `floor(2^32 * 2 / 10)` against `floor(2^32 / 10)` on link 1, so the tunnels
-spread. The lossless bound rises to 20 and all 12 offered units arrive.
-
-T2 on a support: three parallel links from node 0 to node 1 of (capacity, cost) (6, 1), (6, 1) and
-(100, 2); the support holds the first two. The cheap pair carries one tunnel each and the third
-link is never used; with the second link masked, both tunnels share the first:
-
-```python
-sup = graph(2, [(0, 1, 6, 1), (0, 1, 6, 1), (0, 1, 100, 2)])
-support = ngc.PredecessorDAG.from_csr(sup, [0, 0, 2], [0, 0], [0, 1])
-on_support = ngc.CentralizedTE(source_allocation=ngc.SourceAllocation.EQUAL, support=support,
-                               tunnel_count=ngc.TunnelCount(2))
-for mask in (None, sup.eligibility(excluded_edges=[1])):
-    pol = ngc.FlowPolicy(ngc.FlowLedger(sup), 0, 1, ngc.FlowPolicyConfig(routing=on_support), mask)
-    r = pol.replace(float("inf"), outputs=ngc.OutputOptions(program=True))
-    print(r.plan.max_bandwidth_per_tunnel, [t.edges for t in r.program.tunnels], r.plan.max_lossless_offer)
-```
-
-```text
-6 [(0,), (1,)] 12
-3 [(0,), (0,)] 6
-```
-
-The plan describes the view it was computed on. Below, T2 plans its two tunnels on one link of 10
-for an unlimited design while it carries nothing yet; another demand then takes 8 of the link.
-`forward(10)` delivers what the link still has, 2, and returns the installed plan unchanged:
-
-```python
-g = graph(2, [(0, 1, 10, 1)])
-ledger = ngc.FlowLedger(g)
-t2 = ngc.FlowPolicy(ledger, 0, 1, ngc.FlowPolicyConfig(routing=ngc.CentralizedTE(
-    source_allocation=ngc.SourceAllocation.EQUAL, tunnel_count=ngc.TunnelCount(2))))
-print(t2.replace(0, design_demand=float("inf")).plan.max_lossless_offer)
-ngc.FlowPolicy(ledger, 0, 1, config(ngc.ShortestPaths())).place(8)
-r = t2.forward(10)
-print(r.call_delivered, r.plan.max_lossless_offer)
-```
-
-```text
-10
-2 10
-```
-
-### Several sources and destinations
-
-- **A route ends at the first destination it reaches.** A walk that meets a destination stops
-  there and never passes through it toward another destination. Passing through another source of
-  the same demand is allowed and adds no traffic.
-- **Destinations** (`ShortestPaths`): a route goes to the nearest destinations, and one record may
-  deliver to several of them at that cost (a T1 tunnel is one path, to the allowed destination its
-  CSPF reaches first). A record's `delivered` is its total; the delivery to one destination is the
-  sum of the record's `edge_flows` entering it.
-- **`ShortestPaths` split routing pools its sources.** Each record (one per roster source) holds the
-  part of the program's traffic that is that source's. At every router the members' amounts are
-  attributed to sources in [next-hop order](#which-link-gets-the-extra-unit) by highest averages over what each
-  source still holds there; on an edge that drops traffic (Lossy), what the edge carries is
-  divided by highest averages over what each source brought to it
-  ([splitting whole units](#splitting-whole-units)). So the records sum exactly to the totals, and
-  a source's record uses only edges of its own route.
-- **The controllers** (`CentralizedTE`, `ShortestPaths` with `OPTIMIZED`) optimise the whole
-  roster and destination set together; `CentralizedTE` may use a costlier destination to carry
-  more.
-- **T1 and T2 heads** share the design and the offer by round robin over the roster in ascending
-  node id; a head's share goes only to its own tunnels, and what one head cannot carry is lost at
-  that head, never moved to another.
-- **`Pinned`** follows its program: its injection over the replay roster, then each head's entries.
-
-Two sources with one unit each meet at node 2, whose two members lead to the destination. Pooled,
-node 2 splits the two units once, one per member, and gives one member to each source; split
-separately, each source would send its unit to the first member:
-
-```python
-# Edges 0: 0 -> 2, 1: 1 -> 2, then the two members 2: 2 -> 3 and 3: 2 -> 3.
-g = graph(4, [(0, 2, 5, 1), (1, 2, 5, 1), (2, 3, 1, 1), (2, 3, 1, 1)])
-pol = ngc.FlowPolicy(ngc.FlowLedger(g), [0, 1], 3, config(ngc.ShortestPaths()))
-r = pol.place(2, outputs=ngc.OutputOptions(by_source=True))
-print(r.call_delivered, r.termination.name, [(row.source, row.delivered) for row in r.by_source])
-print([(rec.sources, rec.edge_flows) for rec in pol.records()])
-```
-
-```text
-2 COMPLETE [(0, 1), (1, 1)]
-[([0], [(0, 1), (2, 1)]), ([1], [(1, 1), (3, 1)])]
-```
-
-### Equal source allocation and a source that cannot pass anything
-
-With `EQUAL` source allocation a blocked source keeps its turn. If that source has
-zero-based position `i` in the roster, a lossless offer can deliver **at most** `i`
-units. The next unit would go to the blocked source. Other bottlenecks can stop it
-sooner. Under `LOSSY`, its share drops at the blocking edge or at the source if it has
-no usable member. Excluding a source or its last route removes it from the roster.
-The optimized controller can instead assign all traffic to an unblocked source.
+With `EQUAL` allocation a source that cannot send its share still takes its turn, and no other
+source takes over the share. If a blocked source is at position `i` of the roster, counted from 0, a
+lossless demand delivers at most `i` units, because the next one would belong to that source. Under
+`LOSSY` the share is lost. Excluding the source, or its last route, removes it from the roster and
+frees the others.
 
 ```python
 # Source 0 reaches node 2 only over the 0-unit edge 0; source 1 over the 10-unit edge 1.
@@ -1747,104 +965,406 @@ source 0 excluded 10
 source 1 blocked 1
 ```
 
+Source 0 is behind a link of capacity 0. As the first in the roster it blocks everything; as the
+second it would let one unit through. With `LOSSY` admission its 5 units are dropped and the other 5
+arrive. The optimizing controller sends everything from source 1.
+
+The same happens with `WEIGHTED` splitting, where the link of capacity 0 has weight 0 and the source
+has no usable next hop:
+
+```python
+g = graph(3, [(0, 2, 0, 1), (1, 2, 10, 1)])
+ledger = ngc.FlowLedger(g)
+r = ngc.FlowPolicy(ledger, [0, 1], 2, config(ngc.ShortestPaths(allocation=W))).place(float("inf"))
+print(r.call_delivered, r.termination.name, ledger.residual().tolist())
+```
+
+```text
+0 EXHAUSTED [0, 10]
+```
+
+#### Pooled sources
+
+The sources of a `ShortestPaths` demand are pooled at the routers they share: a router adds up the
+traffic that arrives from all of them and splits it once. The result reports which part belongs to
+which source by dividing the amount on each edge, by highest averages, over what each source still
+has at that router. The reports of the sources add up exactly to the totals, and no source is shown
+on an edge outside its own route.
+
+```python
+# Edges 0: 0 -> 2, 1: 1 -> 2, then the two members 2: 2 -> 3 and 3: 2 -> 3.
+g = graph(4, [(0, 2, 5, 1), (1, 2, 5, 1), (2, 3, 1, 1), (2, 3, 1, 1)])
+pol = ngc.FlowPolicy(ngc.FlowLedger(g), [0, 1], 3, config(ngc.ShortestPaths()))
+r = pol.place(2, outputs=ngc.OutputOptions(by_source=True))
+print(r.call_delivered, r.termination.name, [(row.source, row.delivered) for row in r.by_source])
+print([(rec.sources, rec.edge_flows) for rec in pol.records()])
+```
+
+```text
+2 COMPLETE [(0, 1), (1, 1)]
+[([0], [(0, 1), (2, 1)]), ([1], [(1, 1), (3, 1)])]
+```
+
+Two sources send one unit each to node 2, which has two links to the destination. Node 2 splits the
+two units once and puts one on each link. If each source were split separately, both units would go
+to the first link.
+
+### ShortestPaths
+
+`ShortestPaths` with `EQUAL` or `WEIGHTED` splitting sends the traffic of each source over its
+shortest paths to the nearest destinations. The routes, tie-breaks and weights are determined at the
+first positive offer and stay the same for the whole [epoch](#epochs). Costs and exclusions are
+static, so a policy depends on the current load only if it uses `HIGHER_AVAILABLE_CAPACITY`,
+`HIGHER_HEADROOM` or `RESIDUAL_SNAPSHOT`.
+
+With several sources and `multipath=False`, only `FEWER_HOPS` is accepted, because another tie rule
+could choose different next hops for two sources at the same router.
+
+With `OPTIMIZED` splitting the model is a controller like `CentralizedTE`, restricted to the union
+of the shortest routes of its sources.
+
+### CentralizedTE
+
+`CentralizedTE` without a tunnel count solves a minimum-cost flow from its sources to its
+destinations on its service view. It maximizes delivery up to the offer, then minimizes the use of
+[last-resort edges](#last-resort-te-edges), then minimizes total cost. It can rearrange its own
+earlier traffic, but it never moves the traffic of other policies.
+
+A second `place` solves again for the amount already delivered plus the new offer. If the rest of
+the network has not changed, `place(a)` followed by `place(b)` ends in the same allocation as
+`place(a + b)`.
+
+`support` restricts the controller to the edges of a `PredecessorDAG`, less those that lead from no
+source or to no allowed destination.
+
+After each solve the controller cuts its flow into paths, one tunnel per path, weighted by the
+amount it carries. It takes the sources in node ID order. For each one it follows the remaining
+flow, at every hop to the lowest next node ID and then to the lowest input position, until it
+reaches a destination that still has flow to receive. The path takes as much as its edges, the
+source and that destination allow, and the procedure repeats until no flow is left. The program
+keeps the solved supply of each source, or the declared weights if the sources are `WEIGHTED`, so
+forwarding the same total on the same service view reproduces the solution.
+
+### Last-resort TE edges
+
+Both traffic engineering (TE) models, `CentralizedTE` and `DistributedTE`, accept
+`last_resort=g.eligibility(excluded_edges=...)`. It marks edges that should be used only when
+needed, while the policy's own `eligibility` forbids edges altogether. The mask can mark only edges:
+to discourage transit through a node, mark the edges that leave it. Mark both directions of a link
+if both should be a last resort.
+
+```python
+g = graph(2, [(0, 1, 10, 1), (0, 1, 4, 2)])
+cheap = g.eligibility(excluded_edges=[0])
+for excluded, marked in [(None, None), (cheap, None), (None, cheap)]:
+    model = ngc.CentralizedTE(source_allocation=ngc.SourceAllocation.OPTIMIZED,
+                              last_resort=marked)
+    opts = ngc.EvaluationOptions(config(model), eligibility=excluded, offer=8,
+                                 outputs=ngc.OutputOptions(edge_flows=True))
+    r = ngc.evaluate_demand(g, 0, 1, opts)
+    print(r.edge_flows.tolist(), r.total_cost, r.marginal_cost_curve)
+```
+
+```text
+[8, 0] 8 [(1, 8)]
+[0, 4] 8 [(2, 4)]
+[4, 4] 12 [(2, 4), (1, 4)]
+```
+
+The cheap link alone can carry the offer of 8. Excluding it reduces delivery to 4. Marking it fills
+the other link first and still delivers 8. The marginal cost then falls from 2 to 1, because the
+first four units avoid the cheap link.
+
+Every marked edge on a route counts once per unit of traffic for a controller without tunnels, and
+once per tunnel for T1 and T2. The count is minimized before the ordinary cost, so a path with one
+marked edge is preferred to a cheaper path with two. It never appears in reported costs or in cost
+ceilings. Minimizing the total count does not maximize the number of routes that are free of marks:
+one route with two marks and another with none count the same as two routes with one mark each, and
+ordinary cost then decides.
+
+Marks must not make a tunnel policy deliver less. Whenever T1 or T2 computes tunnels with marks, it
+also computes the ordinary result without them, on the same state and for the same offer. If the
+ordinary result admits more under `LOSSLESS`, or delivers more under `LOSSY`, the policy uses it as
+a whole, including its tunnel count. No mixture of the two is tried.
+
+For example, T2 with `TunnelCount(2, up_to=True)` and a design and offer of 8 on the two links above
+plans two tunnels instead of one, because that puts 4 planned units on the marked link instead of 8.
+If the unmarked link has capacity 2 and cost 1, the marked one capacity 10 and cost 2, the design is
+3 and the offer 10, the marked layout would deliver only 4 under `LOSSLESS` or 7 under `LOSSY`. One
+tunnel on the marked link delivers all 10, so the ordinary result is used.
+
+## The result
+
+`evaluate_demand` and the policy calls `place`, `evaluate`, `replace` and `forward` return a
+`PlacementResult`. `evaluate_pairs` and [`apply_actions`](#several-demands-at-once) return a list of
+them, and [`place_priority`](#placing-one-controlled-priority) returns one per claim. Some fields
+describe the call itself, and others the state of the demand after it, summed over the current
+[epoch](#epochs). An evaluation starts a new epoch, so there the two agree.
+
+| Field | Meaning |
+| --- | --- |
+| `call_delivered` | units delivered by this call |
+| `call_undelivered` | the offer minus `call_delivered`, or infinity for an infinite offer |
+| `call_edge_drops`, `call_source_drops` | units that this call lost on edges, as `[(EdgeId, units)]`, and outside edges |
+| `delivery_delta` | the change in the demand's delivery, negative if it went down |
+| `termination` | [how the call ended](#termination) |
+| `routes_changed`, `weights_changed`, `reservations_changed` | [what changed in the installed program](#flags) |
+| `requested` | the sum of the offers; infinity after an infinite one |
+| `admitted`, `unadmitted` | how much of the request entered the network, and how much was refused; `unadmitted` is `None` after an infinite offer under `LOSSLESS` |
+| `offered` | the traffic sent under `LOSSY`; `None` under `LOSSLESS` |
+| `delivered` | units delivered to the destinations |
+| `source_drops`, `edge_drops` | units lost outside edges, and per edge |
+| `by_tunnel` | one `TunnelFlow` per tunnel of the program |
+| `call_path_refused` | in a [priority](#placing-one-controlled-priority), the units that explicit weights refuse even with unlimited capacity |
+| `plan` | the `TunnelPlan` of [T1](#t1-tunnels-set-up-by-their-heads) or [T2](#t2-the-controllers-equal-tunnels), otherwise `None` |
+| `total_cost` | for controllers without tunnels, the sum of cost times flow over the edges, otherwise `None` |
+| `marginal_cost_curve` | for an unrestricted optimizing controller, [the cost of each further unit](#cost-curve-and-minimum-cut) |
+
+Under `LOSSLESS` nothing is lost, so `admitted` equals `delivered`, and
+`requested = delivered + unadmitted` for finite offers. Under `LOSSY` everything offered is
+admitted, and `offered = delivered + source_drops + sum(edge_drops)`. `offered` equals `requested`
+except in the first-hop experiment, where the request is infinite and the traffic sent is not.
+`source_drops` counts all losses that happen on no edge, including those at a router further along
+the route whose next hops all have weight 0.
+
+`call_undelivered` is an amount and not a backlog: a later call does not retry it, and a `LOSSY`
+call can be `COMPLETE` with some of its traffic undelivered.
+
+A `TunnelFlow` has the tunnel's `entry_id`, `head` and `status`, the share of the traffic `assigned`
+to it, what it `delivered` and its `total_edge_drops`. The status is `UP`, the setup failure of a T1
+tunnel (`INSUFFICIENT_BANDWIDTH` or `COST_CEILING_EXCEEDED`), or `FAILED` or `BLACKHOLED` in a
+[failure study](#failure-studies).
+
+### Optional outputs
+
+Pass `OutputOptions` to request the fields that cost extra time or memory. They are `None` unless
+requested.
+
+| Option | Field |
+| --- | --- |
+| `edge_flows` | the policy's own traffic per edge |
+| `edge_reservations` | the policy's own holds per edge; zeros for models that reserve nothing |
+| `by_source` | one `SourceFlow` per input source in ascending node ID, including sources outside the roster |
+| `program` | the installed [`ForwardingProgram`](#forwarding-programs), or the one that `evaluate` computed |
+| `residual` | the free capacity of the whole ledger after the call |
+| `saturated_boundary_edges` | the ledger's [saturation report](#the-ledger) for the policy's sources and mask |
+| `min_cut` | a [minimum cut](#cost-curve-and-minimum-cut), if one is available |
+
+To get the total traffic per edge, summed over all policies, use `ledger.carried()`. Adding up
+`edge_flows` over the edges counts a unit once per hop and does not give the delivery.
+
+A `SourceFlow` has `source`, `offered`, `admitted`, `delivered`, `source_drops` and
+`total_edge_drops`. `by_source` and `by_tunnel` are two views of the same traffic, so do not add
+them together. What a head loses because it has no usable tunnel appears in `by_source` only. The
+rows of `by_source` add up to the totals with two exceptions, both under `LOSSY`: when the roster is
+empty, and when all the remaining source weights of a replayed controller program are 0. In both
+cases the whole offer is in the `source_drops` of the result, and the rows are zero.
+
+### Termination
+
+`termination` is the first of these that applies:
+
+| Termination | When |
+| --- | --- |
+| `COMPLETE` | the offer is 0 |
+| `NO_ROUTE` | the roster is empty |
+| `NO_ACTIVE_WEIGHT` | the program has a usable route, but every weight that could send traffic is 0 |
+| `COMPLETE` | under `LOSSY`, the whole finite offer was sent, whether or not it arrived; under `LOSSLESS`, the whole offer was admitted |
+| `EXHAUSTED` | the network admitted less than the offer, or the offer was infinite |
+
+`NO_ACTIVE_WEIGHT` covers `WEIGHTED` splits whose usable edges all have weight 0, programs in which
+every route of positive weight has failed, and a `CentralizedTE` whose roster has only source
+weights of 0. It does not cover a program without any usable tunnel, such as T1 with every tunnel
+down. There each head loses its share, and the call ends `COMPLETE` under `LOSSY` or `EXHAUSTED`
+under `LOSSLESS`.
+
+```python
+def show(r):
+    print(r.call_delivered, r.termination.name, [(row.source, row.delivered) for row in r.by_source])
+
+# Every tunnel down: five edges, the design 14 asks 7 per tunnel and no path has 7.
+g = graph(4, [(0, 1, 6, 1), (0, 2, 6, 3), (1, 2, 4, 1), (1, 3, 6, 3), (2, 3, 6, 1)])
+for admission in (ngc.Admission.LOSSY, ngc.Admission.LOSSLESS):
+    all_down = ngc.FlowPolicyConfig(routing=ngc.DistributedTE(ngc.TunnelCount(2)), admission=admission)
+    r = ngc.FlowPolicy(ngc.FlowLedger(g), 0, 3, all_down).replace(14, design_demand=14, outputs=ngc.OutputOptions(by_source=True))
+    print(admission.name, [t.status.name for t in r.by_tunnel], r.call_source_drops, end=" ")
+    show(r)
+
+# One edge for source 1 to node 4.
+g = graph(5, [(0, 2, 1, 1), (0, 3, 1, 1), (2, 4, 1, 1), (3, 4, 1, 1), (1, 4, 1, 1)])
+
+# Weights from the residual where another demand holds the only edge: no positive weight.
+ledger = ngc.FlowLedger(g)
+ngc.FlowPolicy(ledger, 1, 4, config(ngc.ShortestPaths())).place(1)
+weighted = ngc.FlowPolicyConfig(routing=ngc.ShortestPaths(allocation=ngc.RouteAllocation.WEIGHTED,
+                                                          weight_basis=ngc.WeightBasis.RESIDUAL_SNAPSHOT))
+show(ngc.FlowPolicy(ledger, 1, 4, weighted).place(1, outputs=ngc.OutputOptions(by_source=True)))
+```
+
+```text
+LOSSY ['INSUFFICIENT_BANDWIDTH', 'INSUFFICIENT_BANDWIDTH'] 14 0 COMPLETE [(0, 0)]
+LOSSLESS ['INSUFFICIENT_BANDWIDTH', 'INSUFFICIENT_BANDWIDTH'] 0 0 EXHAUSTED [(0, 0)]
+0 NO_ACTIVE_WEIGHT [(1, 0)]
+```
+
+In the first two calls both T1 tunnels are down: each asks for 7 units, and no path has 7 free.
+`LOSSY` sends the offer and loses it at the head, and `LOSSLESS` admits nothing. In the last call
+another demand fills the only edge, so the weight taken from its free capacity is 0.
+
+One case ends differently when it is replayed. A `CentralizedTE` with only zero source weights ends
+`NO_ACTIVE_WEIGHT`, but a `Pinned` replay of its program, which contains no tunnel, ends `COMPLETE`
+under `LOSSY` and `EXHAUSTED` under `LOSSLESS`.
+
+### Flags
+
+The three flags compare the program after the call with the one before it, where no program counts
+as an empty one. `evaluate` reports what `replace` would change, and `place(0)` changes nothing.
+
+| Flag | What it covers |
+| --- | --- |
+| `routes_changed` | the heads, tunnels and split routes, their order and their duplicates |
+| `weights_changed` | the weights of sources, tunnels and next hops; a missing entry has weight 0 |
+| `reservations_changed` | the bandwidth that T1 tunnels request or hold; a missing tunnel holds 0 |
+
+They describe the program and not the amounts, so delivery and losses can change while all the flags
+are false. A first program sets `routes_changed` even if it delivers nothing:
+
+```python
+# A first offer on a route whose only unit another demand holds.
+g = graph(5, [(0, 2, 1, 1), (0, 3, 1, 1), (2, 4, 1, 1), (3, 4, 1, 1), (1, 4, 1, 1)])
+ledger = ngc.FlowLedger(g)
+ngc.FlowPolicy(ledger, 1, 4, config(ngc.ShortestPaths())).place(1)
+pol = ngc.FlowPolicy(ledger, 1, 4, config(ngc.ShortestPaths()))
+r = pol.place(1)
+print(r.call_delivered, r.termination.name, r.routes_changed, r.weights_changed,
+      [x.delivered for x in pol.records()])
+```
+
+```text
+0 EXHAUSTED True True [0]
+```
+
+Similarly, a controller that moves traffic to other routes sets `routes_changed` even if it delivers
+no more, and one that only changes the amount on a path sets `weights_changed`. When T2 changes the
+planned size of its tunnels and nothing else, no flag is set. Of the policy calls, only `replace`
+and `evaluate` of T1 can set `reservations_changed`.
+
+### Cost curve and minimum cut
+
+An unrestricted `CentralizedTE` with `OPTIMIZED` sources, that is, one without tunnels or a support,
+also reports how expensive its traffic is and what limits it.
+
+`marginal_cost_curve` lists `(cost, units)` pairs: how much each further unit adds to the total
+cost, including the cost of rerouting earlier units. The sum of cost times units is `total_cost`.
+With last-resort edges the pairs follow the order in which the units were added, without the marks,
+so the cost can fall and even be negative.
+
+`min_cut`, on request, lists the allowed edges of a minimum cut, the one closest to the sources, in
+ascending EdgeId. Edges that were already full are included, although they add nothing to the value
+of the cut. A cut exists only if the solve reached the maximum flow. If the offer stopped it
+earlier, `min_cut` is `None`.
+
+```python
+g = graph(4, [(0, 1, 10, 1), (1, 3, 10, 1), (0, 2, 5, 2), (2, 3, 5, 2)])
+ledger = ngc.FlowLedger(g)
+pol = ngc.FlowPolicy(ledger, 0, 3, ngc.FlowPolicyConfig(routing=ngc.CentralizedTE(source_allocation=ngc.SourceAllocation.OPTIMIZED)))
+want = ngc.OutputOptions(saturated_boundary_edges=True, min_cut=True)
+r = pol.place(12, want)
+print(r.call_delivered, r.marginal_cost_curve, r.min_cut, r.saturated_boundary_edges, r.termination.name)
+r = pol.place(float("inf"), want)
+print(r.call_delivered, r.marginal_cost_curve, r.min_cut, r.saturated_boundary_edges, r.termination.name)
+print(r.requested, r.admitted, r.unadmitted, r.total_cost)
+r = pol.forward(5, outputs=want)
+print(r.call_delivered, r.total_cost, r.marginal_cost_curve, r.min_cut)
+```
+
+```text
+12 [(2, 10), (4, 2)] None [0] COMPLETE
+3 [(2, 10), (4, 5)] [0, 1] [0, 1] EXHAUSTED
+inf 15 None 40
+5 12 None None
+```
+
+The first 12 units fill the path of cost 2 and put 2 units on the path of cost 4, below the maximum,
+so there is no cut. The second call adds 3 units and reaches the maximum of 15 for a total cost of
+10 x 2 + 5 x 4 = 40. `forward(5)` sends 5 units over the installed paths by their weights,
+`H(5, [10, 5]) = (4, 1)`, for a cost of 4 x 2 + 1 x 4 = 12. It solves nothing and reports neither a
+curve nor a cut.
+
+`place` reports the curve of everything the policy carries, and `evaluate` and `replace` that of
+their own offer. `place(0)` repeats the curve that the last call left, which is `None` after a
+`forward`, and reports no cut. If the roster is empty, all calls except `place(0)` report an empty
+curve and an empty cut.
+
+`saturated_boundary_edges` is available for every model and looks similar, but it is not a cut. It
+is the [saturation report](#the-ledger) of the ledger, which ignores the destinations and can list
+edges while the maximum has not been reached, as in the first call above.
+
+## Programs and failures
+
+### Failure studies
+
+To study a failure, first decide how much of the network has reacted to it. Then either compute new
+routes on the failed network or replay a program that was computed before the failure.
+
+| Question | How to model it |
+| --- | --- |
+| What is lost before any router reacts? | `Pinned(program, black_holes=down)`, or `forward(offer, black_holes=down)` on a policy: [stale forwarding](#stale-forwarding-black-holes) |
+| What if only some devices react, while every source keeps sending the same amount? | [`replay_forwarding`](#per-device-reaction-with-fixed-injection) with `local_repair` and `switchover` |
+| What if every failed route is withdrawn, but no new one is computed? | `Pinned(program)` with the failure as the policy's `eligibility`: [replay](#replay-under-a-failure) |
+| What if routing has converged? | evaluate the demand with the failure as `eligibility`, or use [`evaluate_edge_failures`](#interpreting-edge-failures) for each edge in turn |
+
+Here `down = graph.eligibility(excluded_nodes=..., excluded_edges=...)` describes the failure.
+Request the program with `OutputOptions(program=True)`, or read `policy.program`, before you model
+the failure. On a shared ledger, remove the original policy before you place its replacement,
+because a new policy is a separate demand.
+
 ### Forwarding programs
 
-A `ForwardingProgram` stores routes and integer weights. Read the installed
-program from `policy.program` or request `OutputOptions(program=True)` to retain
-the computed program in a result. Use `Pinned(program)` to replay it on a ledger
-of the same graph or to [study a failure](#failure-studies).
+A `ForwardingProgram` is an immutable value that holds the routes and integer weights a policy
+forwards by. It belongs to one graph and can be reused with `Pinned(program)` on any ledger of that
+graph.
 
-To supply your own routes, use `from_routes` for separate entries or
-[`from_dag`](#supplied-dags-from_dag) for one shared split at each router.
+A total entering a program is first divided among its heads, equally or by captured source weights.
+Each head then divides its share among its entries by highest averages over their weights. Entries
+with identical routes stay separate and each take a share. A share that has no entry of positive
+weight is lost at the head. Programs of `ShortestPaths`, T1, T2 and those built from routes divide
+equally among the heads. Programs of controllers keep the source supplies that they solved for,
+unless their sources are `EQUAL` or have declared weights.
 
-- **The value.** A `ForwardingProgram` is immutable and shared by reference: `sources` and
-  `destinations` (the normalised input sets), `tunnels` (the tunnel entries in ascending
-  `entry_id`; split routes are not listed) and `source_weights` (`None` for equal sources). A
-  `Tunnel` has `entry_id`, `head`, `local_index` (its position among its head's entries of both
-  kinds), `destination`, `edges` (in path order), `path_cost` (these three `None` for a tunnel
-  T1's setup left down), `status` (`UP`, or a down tunnel's `INSUFFICIENT_BANDWIDTH` or
-  `COST_CEILING_EXCEEDED`), `requested_bandwidth` and `reserved_bandwidth` (T1's request and what
-  it holds on every edge of its path: the request when up, else 0; 0 for the other producers),
-  `planned_bandwidth` (T2's planned bandwidth u, never held; 0 for the other producers) and
-  `weight`. It has no public constructor.
-- **What a program shows.** A program can be replayed without exporting its tables. The public
-  value does not expose per-router effective weights, the split tables or a reachable-source list
-  (its `sources` are the normalised input sources); a split program may have no tunnels while it
-  carries traffic. Records and `OutputOptions` give the carried and dropped amounts per edge.
-- **Injection.** A total `x` enters at the roster (the heads with an entry; for T1 and T2 the
-  policy's roster, a head without an up tunnel or without any tunnel included) either by round
-  robin (**equal sources**) or by highest averages over the captured source weights; each head
-  then splits its share by highest averages over its entries' weights (equal weights give round
-  robin). A head whose entries all have weight 0 loses its share at the source. Identical routes
-  are never merged: each entry takes its own share. `ShortestPaths` split routing, `from_dag`, T1,
-  T2, equal controllers and supplied routes use equal sources; optimized controllers use their
-  solved supplies. Weighted controllers keep the declared source weights.
-- **Entry identifiers.** Every entry has an integer `entry_id` that identifies it within one
-  program (not across recomputations): T1 and T2 tunnels are numbered `j * H + i` (round `j`,
-  roster position `i`, `H` heads; T2's dead heads leave holes); controller paths are numbered in
-  decomposition order; a `ShortestPaths` split program and a `from_dag` program number their routes
-  by roster position; supplied routes keep their position in the `routes` list (a split route uses
-  its position too, so tunnel identifiers can skip it). Records (`FlowRecord.entry_id`) and
-  `by_tunnel` rows (`TunnelFlow.entry_id`) use the same identifier.
-- **Split contexts.** A split route given to `from_routes` is its own context: its routers split
-  only that route's share, even where another split route reaches the same router with the same
-  members. A `ShortestPaths` `EQUAL` or `WEIGHTED` program and a `from_dag` program pool all
-  their sources in one context. A controller's program (`ShortestPaths` `OPTIMIZED` included) is
-  weighted path tunnels: its sources were solved jointly, and forwarding them splits no pooled
-  router.
-- **`ForwardingProgram.from_routes(graph, sources, destinations, routes, *, allocation=None,
-  weight_basis=None, edge_weights=None, residual=None)`** with `RouteDefinition(head, route, *,
-  weight=1)` (`route` a `Path` with one edge per hop, a tunnel, or a `PredecessorDAG`, a split
-  route). Order and duplicates are kept; the roster is the sources with a route. `allocation` is
-  the interior split of the `PredecessorDAG` routes, `EQUAL` (`None`) or `WEIGHTED`, whose weights
-  `weight_basis`, `edge_weights` and `residual` choose as in
-  [section 5](#5-route-allocations-and-admission) (`residual` is the free capacity
-  `RESIDUAL_SNAPSHOT` reads; it has no default). A split route keeps the edges of its DAG on the
-  walks from its head to a destination. A route of weight 0 is validated in full and carries
-  nothing. The first failure, in this order, raises `ValueError`:
-  1. the endpoint sets;
-  2. `routes must not be empty`;
-  3. when no route is a `PredecessorDAG`, any option given: `<allocation, weight_basis,
-     edge_weights or residual> applies only to PredecessorDAG routes`;
-  4. `OPTIMIZED`: `from_routes allocation must be EQUAL or WEIGHTED`;
-  5. the weights' combination: `weight_basis requires allocation=WEIGHTED`,
-     `weight_basis=EXPLICIT requires edge_weights`, `edge_weights require weight_basis=EXPLICIT`,
-     `weight_basis=RESIDUAL_SNAPSHOT requires residual`, `residual requires
-     weight_basis=RESIDUAL_SNAPSHOT`;
-  6. `edge_weights`' length and entries, then `residual`'s (the ledger's baseline messages);
-  7. each route in list order: `routes[<i>]: route belongs to another graph`, `routes[<i>]: head
-     <h> is not a source`; for a `Path`, `routes[<i>]: a tunnel has one edge per hop`,
-     `routes[<i>]: the path starts at <v>, not at head <h>`, `routes[<i>]: the path ends at <v>,
-     not at a destination`, `routes[<i>]: the path meets destination <v> before its end`; for a
-     `PredecessorDAG`, `routes[<i>]: no walk from head <h> to a destination`; then
-     `routes[<i>]: weight must be an integer in [0, 2^62)`.
-- **The lossless bound** of a program is the one of
-  [section 5](#5-route-allocations-and-admission): each entry's share forwarded without drops,
-  the loads added per edge, the largest total that leaves no share without a route and puts no
-  edge above its free capacity.
+`sources`, `destinations` and `source_weights` describe the input side, and `tunnels` lists the
+tunnels. Split routes are not listed, so a program without tunnels can still carry traffic. Each
+`Tunnel` has these fields:
+
+| Field | Meaning |
+| --- | --- |
+| `entry_id` | its number in the program, also used by `FlowRecord` and `TunnelFlow` |
+| `head`, `local_index` | its source, and its position among the entries of that source |
+| `destination`, `edges`, `path_cost` | its path; `None` for a T1 tunnel that could not be set up |
+| `status` | `UP`, `INSUFFICIENT_BANDWIDTH` or `COST_CEILING_EXCEEDED` |
+| `weight` | its weight in the split |
+| `requested_bandwidth`, `reserved_bandwidth` | what a T1 tunnel asked for and what it holds; 0 in other programs |
+| `planned_bandwidth` | the size of a T2 tunnel; 0 in other programs |
+
+Entry numbers identify an entry within one program only. A program has no format for storing it or
+sending it to another process.
+
+To forward over your own routes, use `ForwardingProgram.from_routes(graph, sources, destinations,
+routes, *, allocation=None, weight_basis=None, edge_weights=None,
+residual=None)`. Each `RouteDefinition(head, route, *, weight=1)` gives a head a route and a weight.
+A `Path` with one edge per hop becomes a tunnel, and a `PredecessorDAG` becomes a split route. Order
+and duplicates are kept, and the position in the list is the `entry_id`. Sources without a route are
+left out of the roster. For split routes, `allocation` can be `EQUAL` (the default) or `WEIGHTED`,
+with the [weights](#splitting-and-admission) of `ShortestPaths`. `RESIDUAL_SNAPSHOT` needs the free
+capacity in `residual`.
 
 #### Supplied DAGs: from_dag
 
 `ForwardingProgram.from_dag(graph, sources, destinations, dag, *, allocation=None,
-weight_basis=None, edge_weights=None, residual=None)` builds one shared hop-by-hop program on a
-`PredecessorDAG` of the graph, trimmed to the walks from each source to its first destinations.
-It is the mechanism `ShortestPaths` `EQUAL`/`WEIGHTED` uses for its own routes (one builder):
-sources are allocated equally and pooled at every shared router with exactly the same splitting
-and attribution, in one split context. `allocation` is `EQUAL` (`None`) or `WEIGHTED`; the weights
-and the snapshot follow [section 5](#5-route-allocations-and-admission), and `RESIDUAL_SNAPSHOT`
-needs an explicit `residual`. The roster is the sources that reach a destination in the DAG,
-ignoring capacity and weights; an empty roster is allowed (an empty program). There is one split
-route per roster source, identified by roster position, and no tunnel; a `Pinned` policy keeps one
-record per route, attributed to its source. A replay rebuilds the roster on the DAG and keeps the
-pooled context; stale forwarding keeps the tables and the roster. The first failure, in this
-order, raises `ValueError`: the endpoint sets; `dag belongs to another graph`; the allocation
-(`from_dag allocation must be EQUAL or WEIGHTED`) and the weights' combination as for
-`from_routes`; `edge_weights`' and `residual`'s lengths and entries. A `dag` of another type is a
-`TypeError` (`dag must be a PredecessorDAG (got <type>)`).
-
-Two sources whose routes meet at node 2, which has two links of 1 to the destination. `from_dag`
-pools the two arrivals and splits them once, one per link; two separate split routes of
-`from_routes` each send their unit to the first link:
+weight_basis=None, edge_weights=None, residual=None)` builds one program in which all the sources
+share the routes of one DAG. It pools the sources at common routers in the same way as
+[`ShortestPaths`](#pooled-sources), while every split route given to `from_routes` splits its own
+traffic separately. Sources that reach no destination in the DAG are left out of the roster.
 
 ```python
 g = graph(4, [(0, 2, 10, 1), (1, 2, 10, 1), (2, 3, 1, 1), (2, 3, 1, 1)])
@@ -1864,56 +1384,44 @@ from_routes () 1
 ShortestPaths 2
 ```
 
+Two sources meet at node 2, which has two links of 1 to the destination. `from_dag` splits the two
+arriving units once, one per link. With separate routes, each unit goes to the first link, and only
+one of them fits.
+
 #### Replay under a failure
 
-A `Pinned` policy's Eligibility is the failure being studied (local repair):
+When a `Pinned` policy has an `eligibility`, everything the program loses is withdrawn, and nothing
+new is computed:
 
-- A tunnel that touches an excluded node or edge is `FAILED` and gets nothing; replay never
-  computes a replacement path. A tunnel T1's setup left down stays down with its status: replay
-  never brings one up.
-- A split route loses its excluded members and the branches left without a destination; members
-  of capacity 0 stay (`EQUAL` still sends them their share).
-- The roster is rebuilt from the program's **basis**, together with the replaying policy's
-  exclusions, ignoring capacities and weights:
+- A tunnel that touches an excluded node or edge is `FAILED` and gets no traffic. A T1 tunnel that
+  was never set up stays down.
+- A split route loses its excluded edges and the branches that no longer lead to a destination.
+- A head that can no longer reach a destination leaves the roster, and with equal sources the others
+  take over its share. A head that could still reach one, but has no surviving entry, keeps its
+  share and loses it.
 
-  | Producer of the program | Basis |
-  | --- | --- |
-  | unrestricted `CentralizedTE`; T1; T2 without a support | the topology, under the producing policy's exclusions |
-  | `ShortestPaths`; `from_dag`; `CentralizedTE` with a support (with or without a tunnel count); `from_routes` | the original routes or support |
+Whether a head can still reach a destination is judged on the routes that the original policy could
+have used. For T1, T2 and `CentralizedTE` without a support this is the whole topology under that
+policy's own exclusions. For `ShortestPaths`, supplied routes and controllers with a support it is
+their routes or support.
 
-- A head that no longer reaches a destination leaves the pool: with equal sources its share moves
-  to the others. A head that still reaches one but has no surviving entry keeps its share and
-  loses it.
-- Captured source weights keep the remaining heads' saved weights. When all of them are 0, a
-  positive offer is lost at the sources, and the call ends `NO_ACTIVE_WEIGHT` when the program has
-  an entry with a path. A program without one (the program of a controller that sent nothing, such
-  as an all-zero `WEIGHTED` one) ends `COMPLETE` under `LOSSY`, the offer counted in the demand's
-  `source_drops` while every per-source row stays zero; under `LOSSLESS` it admits nothing and ends
-  `EXHAUSTED`.
-- A residual of 0 leaves the tunnel `UP`. Under `LOSSY` the edge drops arrivals. Weights stay as the program froze them.
+Weights stay as they were. Lost capacity does not withdraw a route: a tunnel over a full edge stays
+`UP`, and under `LOSSY` the edge drops its traffic.
+
+If the heads that remain all have a captured source weight of 0, a positive offer is lost at the
+sources and the call ends [`NO_ACTIVE_WEIGHT`](#termination).
 
 #### Stale forwarding: black holes
 
-`Pinned(program, black_holes=e)` and `forward(offer, black_holes=e)` forward the program unchanged
-while the nodes and edges that `e` excludes swallow what reaches them (`None`, or an all-allowed
-value, means none):
+`Pinned(program, black_holes=down)` and `forward(offer, black_holes=down)` leave the program
+entirely unchanged and drop the traffic that reaches a failed node or edge. Every router still
+splits over all its next hops. Traffic to a failed node is dropped on the edge that enters it, and a
+failed source loses its own share. A tunnel that runs into a black hole is reported as `BLACKHOLED`.
+The lost traffic takes no capacity from other traffic. Under `LOSSLESS`, only totals that put
+nothing on a black hole are admitted.
 
-- **The program is unchanged.** Nothing is pruned, re-split or reweighted: every router keeps its
-  members and weights and applies the program's whole-unit rule to the traffic that actually
-  arrives.
-- **Where traffic disappears.** A black-holed edge carries nothing: all that arrives is dropped
-  there. A black-holed node acts the same on every edge entering it. A black-holed source loses its
-  own share as a source drop.
-- **`LOSSY`** drops what reaches a black hole where it arrives. That traffic takes no part in
-  sharing an edge ([the loss rule](#losses-on-shared-edges)) and makes no edge wait, and the
-  traffic behind it can carry nothing.
-- **`LOSSLESS`** admits only totals that put nothing on a black hole (a black-holed edge serves 0).
-- **Statuses.** A tunnel that is up but whose path reaches a black hole is `BLACKHOLED` in
-  `by_tunnel`, its traffic dropped at the first black hole on its path. A down tunnel keeps its
-  setup status.
-- **With a mask.** The policy's Eligibility applies first: an element both excluded and
-  black-holed is excluded.
-- A program forwarded by `Pinned` books no hold, whatever its producer.
+If an element is both excluded by the policy's `eligibility` and a black hole, the exclusion
+applies.
 
 ```python
 # Two parallel edges of 4 and 8: the duplicate tunnel takes its own share.
@@ -1950,12 +1458,14 @@ stale 5 [(1, 5)] [('UP', 5), ('BLACKHOLED', 5)]
 stale lossless 1
 ```
 
-The repaired head sends all 10 over its surviving tunnel. Stale, node 0 still splits 5 and 5 and
-the second tunnel's 5 are dropped on edge 1, the edge entering node 2; Lossless admits 1 unit (2
-units would put one on the black hole).
+The first two lines show that duplicate tunnels are kept: with three tunnels over two links the
+program carries 12 units, and with two it carries 8. In the second network, node 2 fails. After the
+replay under a failure, the head sends all 10 units over the surviving tunnel. With stale forwarding
+it still splits 5 and 5, and the second half is dropped on edge 1, which leads to node 2. A lossless
+replay admits 1 unit, since a second one would go to the black hole.
 
-A program of a controller replays its solve; under a mask its failed tunnel's share moves to the
-head's surviving tunnel:
+The program of a controller can be replayed in the same way. The share of a failed tunnel moves to
+the head's other tunnels:
 
 ```python
 g = graph(4, [(0, 1, 2, 1), (0, 2, 10, 1), (1, 3, 2, 1), (2, 3, 10, 1)])
@@ -1972,52 +1482,30 @@ print(r.call_delivered, r.call_edge_drops, [(t.status.name, t.assigned, t.delive
 10 [(1, 2)] [('FAILED', 0, 0), ('UP', 12, 10)]
 ```
 
-The first tunnel is `FAILED`; the head's 12 go to its other tunnel by its weight 10 alone, which
-carries 10 and drops 2 on edge 1.
+The head sends its 12 units over the second tunnel, which has room for 10 and drops 2.
 
 #### Per-device reaction with fixed injection
 
 `replay_forwarding(graph, replays, *, down=None, local_repair=(), switchover=(), capacities=None)`
-delivers installed programs without recomputing routes or admitting traffic again. It never books
-holds or changes the graph or programs. Each `ForwardingReplay(program, injections, *, synthetic_ingress=())`
-gives the exact `(physical_source, amount)` pairs the row sends. Amounts and their sum per row must
-be in `[0, 2^62)`. List each physical source at most once. Omitted sources send zero. The program and the `down` Eligibility must belong
-to the graph. `capacities=None` uses the graph's capacities. An explicit sequence must give one
-amount per edge in EdgeId order, from zero to the installed capacity of that edge. An empty
-sequence is valid on a graph with no edges. Use zero capacity for loss that the devices do not
-see. It drops traffic at the edge without changing any split or tunnel status.
+sends fixed amounts of traffic over installed programs. It computes no routes, admits nothing again
+and changes no ledger. Each `ForwardingReplay(program, injections, *, synthetic_ingress=())` gives
+the `(source, amount)` pairs of one demand. Name each source at most once; sources you leave out
+send nothing. The amounts of one demand must add up to less than `2^62`. You state separately which
+devices react to the failure `down`:
 
-- A sender in `local_repair` removes down members from each of its installed next-hop groups
-  that has another member left. Surviving members keep their weights and tie order. A group with
-  no member left keeps its old split and loses what it sends on the down edges. A router does
-  not install an alternate or change another router's group.
-- A head in `switchover` withdraws each installed tunnel that crosses a down node or edge.
-  Withdrawn tunnels are `FAILED`. The head splits over its remaining entries. If it has
-  none of positive weight, its injection is lost at that source. An affected tunnel that stays
-  in the split is `BLACKHOLED`; its traffic reaches the first break. A physically down source
-  itself cannot inject and loses its own share there. A tunnel that never set up keeps its
-  setup status.
-- A tunnel pool supplies the leading synthetic ingress EdgeIds, all from its sole synthetic head
-  to distinct physical sources. Every installed tunnel path must start on one of them. The
-  physical source at the end of that ingress controls `switchover` and keeps its own injection,
-  even when all its tunnels are withdrawn. A retained tunnel still follows its full path on
-  the graph. Tunnel rows keep the original entry IDs and program heads.
+- A router in `local_repair` removes failed next hops from each of its groups in which another next
+  hop is left. The remaining ones keep their weights and order. If none is left, the router keeps
+  the old split and loses the traffic. A router does not install alternatives and does not change
+  the groups of other routers.
+- A head in `switchover` withdraws the tunnels that cross a failed node or edge, which are then
+  `FAILED`, and splits over the rest. If nothing is left, its traffic is lost at the source. At a
+  head that does not switch over, the affected tunnels are `BLACKHOLED` and lose their traffic at
+  the first failed element.
+- A source that is itself down loses its own share.
 
-The result is a tuple of `ForwardingDelivery` rows in input order, or in claim rank
-order for a [captured priority](#shared-lsp-sets). A full link divides capacity by
-highest averages among rows, breaking ties in row order, then within each row.
-To serve a later priority, subtract the earlier call's carried loads from its
-starting capacities.
-
-`edge_flows` and `edge_drops` list positive amounts in EdgeId order. `by_source`
-includes every physical source in node ID order. Its offered units are delivered,
-lost at the source or dropped on edges. `by_tunnel` reports the same traffic by
-installed tunnel entry.
-
-Here the second of two equal-cost links fails. With stale forwarding the two units
-sent to it disappear. Enabling repair on sender 0 moves the drop to the first link,
-which now receives four units and can carry only two. Enabling it only on receiver 1
-leaves the split unchanged.
+`capacities` gives the available units per edge, up to the capacity of the graph, which is also the
+default. A capacity of 0 models a loss that the devices do not notice: traffic is dropped there, and
+no split or tunnel changes.
 
 ```python
 g = graph(2, [(0, 1, 2, 1), (0, 1, 10, 1)])
@@ -2037,35 +1525,281 @@ for senders in ([], [0], [1]):
 [1] 2 ((1, 2),)
 ```
 
-#### Failure studies
+The second of two equal-cost links fails. While nothing reacts, the 2 units sent to it are lost.
+When node 0 repairs its group, all 4 units go to the first link, which can carry only 2, so the loss
+moves there. Repair at the receiving node 1 has no effect.
 
-Save the baseline program before modelling a failure. Choose what changes in the failed network.
+The result has one `ForwardingDelivery` per replay, in input order, with `delivered`, `edge_flows`,
+`edge_drops`, `source_drops`, `by_source` and `by_tunnel`. A full link is shared among the replays
+by highest averages, with ties in input order. To serve a lower priority afterwards, subtract the
+loads of the first call from the capacities of the next.
 
-| Question | How to model it |
+If one artificial head pools several physical sources, `synthetic_ingress` lists the edges that lead
+from it to them. The program then belongs to the artificial head, but every tunnel has to start on
+one of these edges, and the physical source at its end decides about `switchover` and keeps its own
+traffic.
+
+## Shared capacity
+
+### The ledger
+
+A `FlowLedger(graph, service_baseline=None, *, reservation_baseline=None)` keeps two separate
+accounts per edge. Carried traffic reduces the **residual** capacity, which forwarding uses. The
+holds of T1 tunnels reduce the **unreserved** bandwidth, which only tunnel setup uses. The two are
+never added: a tunnel can carry more than it holds, and other traffic can use bandwidth that is
+held. Nothing polices or preempts traffic.
+
+Both accounts start at the capacities of the graph. To model load from outside the library, supply
+lower baselines, as units per edge in EdgeId order.
+
+```python
+g = graph(2, [(0, 1, 10, 1)])
+ledger = ngc.FlowLedger(g)
+t1 = ngc.FlowPolicy(ledger, 0, 1, ngc.FlowPolicyConfig(routing=ngc.DistributedTE(ngc.TunnelCount(1))))
+t1.replace(4, design_demand=6)
+print(ledger.carried().tolist(), ledger.residual().tolist(),
+      ledger.reserved().tolist(), ledger.unreserved().tolist())
+print(ngc.FlowPolicy(ledger, 0, 1, config(ngc.ShortestPaths())).place(10).call_delivered)
+```
+
+```text
+[4] [6] [6] [4]
+6
+```
+
+The tunnel holds 6 units and carries 4 on a link of 10. This leaves a residual of 6 and unreserved
+bandwidth of 4. The second demand is limited only by the residual and places 6.
+
+- `carried()`, `residual()`, `reserved()` and `unreserved()` return copies as `int64[E]` arrays.
+- `records()` lists the traffic on the ledger as `FlowRecord` snapshots, and `record(flow_id)`
+  returns one of them or raises `ValueError` if it no longer exists. A FlowId is a pair of the
+  ledger's number and a number within the ledger that is never used again.
+- `saturated_boundary_edges(sources, eligibility=None)` reports where traffic from the sources meets
+  full edges. It follows edges with free capacity from the sources and lists the full ones that lead
+  out of the area it can reach, leaving out edges of capacity 0. Because it ignores destinations, it
+  can be empty although the policy can place no more, and it can list edges while more traffic would
+  still fit.
+- `graph()` returns the graph.
+
+For T1, T2 and `Pinned` there is one record per program entry, named by `entry_id`, and for the
+other models one per roster source. Entries that carry nothing, such as a tunnel that is down, have
+a record too. A record gives its `flow_id`, `policy_id`, `sources`, `destinations`, `admission`,
+`route` as a `PredecessorDAG`, `min_route_cost` as the cost of the cheapest path in that route,
+`offered` (under `LOSSY`), `delivered`, `edge_flows`, `edge_drops` and `edge_reservations`. The
+route of a tunnel that is down is empty and has no cost. For `CentralizedTE` without tunnels, the
+route consists of the edges that carry the source's share, so it is empty for a source that sends
+nothing. For `ShortestPaths` splitting, T1 and T2, all the traffic of a record travels at
+`min_route_cost`, so adding up `delivered` by that cost shows how much traffic travels at each cost.
+
+Traffic is placed and removed by policies. If a policy object is deleted without calling `remove()`,
+its traffic stays on the ledger as an **orphan** record that nobody can change.
+`ledger.reset(service_baseline=None, *, reservation_baseline=None)` clears such records and sets new
+baselines, and `copy.copy(ledger)` makes an independent ledger with the same records and holds. Both
+are refused while a policy is bound to the ledger.
+
+### Policies
+
+`FlowPolicy(ledger, sources, destinations, config, eligibility=None, cache=None)` represents one
+demand on a ledger. Sources and destinations are node IDs or sequences of them.
+
+| Task | Call |
 | --- | --- |
-| What if no router reacts? | Use `Pinned(program, black_holes=down)` or `forward(offer, black_holes=down)` with the installed split. |
-| What if selected devices react while each source keeps sending its original amount? | Use [`replay_forwarding`](#per-device-reaction-with-fixed-injection) with `local_repair` and `switchover`. |
-| What if all failed routes are pruned? | Give a `Pinned` policy the failure mask as `eligibility`. The [replay roster](#replay-under-a-failure) can change. |
-| What if routing has converged? | Compute a new policy on the masked graph. For individual edge failures, [`evaluate_edge_failures`](#10-evaluators) follows the selected model, including repaired replay for `Pinned`. |
+| Add traffic to what the demand already sends | [`place(offer)`](#the-placement-call), except for T1 and T2 |
+| See what a new offer would deliver, without changing anything | [`evaluate(offer)`](#operations-evaluate-replace-and-forward) |
+| Compute routes again and replace the demand's traffic | [`replace(offer)`](#operations-evaluate-replace-and-forward) |
+| Send a new offer over the installed routes | [`forward(offer)`](#operations-evaluate-replace-and-forward) |
+| Release the demand's traffic and holds | [`remove()`](#epochs) |
+| Read the current state | `delivered()`, `records()`, `record(flow_id)`, `program`, `config` |
 
-On a shared ledger remove the original policy's traffic and holds before installing a
-replacement policy. A new policy is a separate demand.
+Every call either takes effect completely or raises an exception and [changes
+nothing](#failures-threads-and-lifetimes).
+
+### The placement call
+
+`place(offer, outputs=None)` adds an offer, which is a number of units or `float('inf')`. An offer
+of 0 changes nothing and reports the current state. The first positive offer of an epoch prepares
+the program and creates the demand's records, even if nothing can be delivered yet. A `place` never
+reduces what the demand delivers.
+
+How repeated calls add up depends on the admission:
+
+- **`LOSSLESS`** aims for the amount already delivered plus the new offer, and admits the largest
+  total up to that which fits. Units refused earlier are not offered again. If nothing else on the
+  ledger has changed, `place(a)` followed by `place(b)` gives the same allocation as `place(a + b)`.
+- **`LOSSY`** sends only the new units, over the capacity that is left. The sources [continue their
+  round robin](#continuing-round-robin-across-calls), and every router splits the new traffic on its
+  own. Traffic lost earlier is not sent again, so two calls are not equivalent to one.
+
+```python
+g = graph(3, [(0, 2, 1, 1), (1, 2, 3, 1)])
+for admission in (ngc.Admission.LOSSLESS, ngc.Admission.LOSSY):
+    pol = ngc.FlowPolicy(ngc.FlowLedger(g), [0, 1], 2, config(ngc.ShortestPaths(), admission=admission))
+    calls = [pol.place(v) for v in (3, 1)]
+    print(admission.name, [(r.call_delivered, r.call_edge_drops) for r in calls], calls[-1].delivered)
+```
+
+```text
+LOSSLESS [(2, []), (0, [])] 2
+LOSSY [(2, [(0, 1)]), (1, [])] 3
+```
+
+Two sources have links of 1 and 3. Under `LOSSLESS`, 3 units would be split 2 and 1, which the first
+link cannot carry, so only 2 are admitted. The next call aims for 2 + 1 = 3 units, meets the same
+limit and delivers nothing. Under `LOSSY`, the first call sends 2 and 1 and drops one unit on the
+first link. The second call sends one more unit, which belongs to source 1 and arrives.
+
+After an infinite offer, a finite one is refused until the next epoch, because their sum has no
+meaning.
+
+### Epochs
+
+An epoch begins when a policy is created and again at every `replace`, `forward` or `remove`. Within
+an epoch the offers of `place` add up, and routes and fixed weights stay as they were prepared.
+`remove()` also takes the demand's traffic and holds off the ledger and clears its program, so the
+next offer computes new routes. New records get new numbers.
+
+```python
+g = graph(4, [(0, 1, 10, 1), (1, 3, 10, 1), (0, 2, 2, 1), (2, 3, 2, 1)])
+ledger = ngc.FlowLedger(g)
+pol = ngc.FlowPolicy(ledger, [0, 1], 3, config(ngc.ShortestPaths()))
+for v in (1, 1, 0):
+    r = pol.place(v)
+    print(v, r.call_delivered, r.routes_changed, [(x.flow_id[1], x.delivered) for x in pol.records()])
+pol.remove()
+r = pol.place(1)
+print(1, r.call_delivered, r.routes_changed, [(x.flow_id[1], x.delivered) for x in pol.records()])
+```
+
+```text
+1 1 True [(0, 1), (1, 0)]
+1 1 False [(0, 1), (1, 1)]
+0 0 False [(0, 1), (1, 1)]
+1 1 True [(2, 1), (3, 0)]
+```
+
+The first unit goes to source 0 and the second to source 1. Both records exist after the first call.
+After `remove()` the round robin starts again at source 0, and the records have new numbers.
+
+#### Continuing round robin across calls
+
+Within an epoch, `LOSSY` offers continue the round robin over the sources where the previous one
+stopped. For three sources, 5 units give `[2, 2, 1]`, and the sixth unit goes to the third source.
+In general, `v` new units after `x` earlier ones add `RR(x + v, k) - RR(x, k)`, so the sources have
+always received exactly the split of the cumulative offer. Captured source weights work in the same
+way with `H` in place of `RR`.
+
+### Operations: evaluate, replace and forward
+
+These three calls take the whole offer of the demand instead of an increment. Each starts from the
+ledger as it would be without the policy's own traffic and, for T1 setup, without its holds.
+
+| Call | What it does |
+| --- | --- |
+| `evaluate(offer, *, design_demand=None, outputs=None)` | computes routes and forwards the offer, and publishes nothing |
+| `replace(offer, *, design_demand=None, outputs=None)` | does the same, then installs the new program and replaces the demand's records and holds |
+| `forward(offer, *, black_holes=None, outputs=None)` | sends the offer over the installed program without computing routes or setting up tunnels, then replaces the records; `black_holes` makes the forwarding [stale](#stale-forwarding-black-holes) for this call |
+
+Delivery can go down, and `delivery_delta` reports the change. `replace` and `forward` begin a new
+epoch, which a later `place` continues. `forward` needs an installed program. `Pinned`, whose
+program never changes, uses `replace` instead.
+
+`design_demand` applies to T1 and T2 only and defaults to the offer. T1 needs a finite design, while
+T2 accepts `float('inf')` and then makes its tunnels as large as possible.
+
+```python
+g = graph(2, [(0, 1, 10, 1), (0, 1, 10, 1)])
+ledger = ngc.FlowLedger(g)
+pol = ngc.FlowPolicy(ledger, 0, 1, config(ngc.ShortestPaths()))
+r = pol.replace(6)
+print(r.call_delivered, [x.flow_id[1] for x in pol.records()])
+r = pol.evaluate(12)
+print(r.call_delivered, r.delivery_delta, ledger.carried().tolist())
+r = pol.replace(4)
+print(r.call_delivered, r.delivery_delta, [x.flow_id[1] for x in pol.records()])
+r = pol.forward(7)
+print(r.call_delivered, r.routes_changed, r.weights_changed, ledger.carried().tolist())
+```
+
+```text
+6 [0]
+12 6 [3, 3]
+4 -2 [1]
+7 False False [4, 3]
+```
+
+### Several demands at once
+
+    apply_actions(ledger, actions, *, mode=BatchMode.ORDERED, outputs=None) -> list[PlacementResult]
+    Place(policy, offer)
+    Replace(policy, offer, *, design_demand=None)
+    Forward(policy, offer, *, black_holes=None)
+
+`apply_actions` runs calls of several policies of one ledger as one operation. Either all of them
+take effect, or an exception leaves the ledger and every policy unchanged. Refused offers, losses
+and tunnels that stay down are ordinary results and do not stop the list. Each policy can appear
+once, and the results are in input order.
+
+With **`BatchMode.ORDERED`** the actions run one after another, each on the state that the earlier
+ones left. Policies later in the list keep their old traffic until their turn comes. The first
+actions are therefore served first. A hold does not protect a later action, because it reserves
+bandwidth for setup and not for traffic.
+
+With **`BatchMode.SIMULTANEOUS`** all the traffic is forwarded at the same time. The old traffic of
+all participants is released first, and demands that meet on a full edge [share
+it](#losses-on-shared-edges). This mode forwards on fixed routes, so it accepts:
+
+- `Replace` for `ShortestPaths` with `EQUAL` or `WEIGHTED` splitting and for `Pinned`;
+- `Forward` for `ShortestPaths`, T1 and T2 policies that have an installed program.
+
+Every policy must be `LOSSY` and every offer finite. A controller without tunnels is always
+`LOSSLESS`, so give its program to a `LOSSY` `Pinned` policy to include it.
+
+```python
+# Two ECMP demands of 10 on one edge of 10, at the same time and one after the other.
+g = graph(2, [(0, 1, 10, 1)])
+ecmp = ngc.FlowPolicyConfig(routing=ngc.ShortestPaths(), admission=ngc.Admission.LOSSY)
+for mode in (ngc.BatchMode.SIMULTANEOUS, ngc.BatchMode.ORDERED):
+    led = ngc.FlowLedger(g)
+    a = ngc.FlowPolicy(led, 0, 1, ecmp)
+    b = ngc.FlowPolicy(led, 0, 1, ecmp)
+    res = ngc.apply_actions(led, [ngc.Replace(a, 10), ngc.Replace(b, 10)], mode=mode)
+    print(mode.name, [r.call_delivered for r in res], [r.call_edge_drops for r in res])
+
+# Edges 0: 0 -> 2 of 5, 1: 1 -> 2 of 10, 2: 2 -> 3 of 10; a from 0 and b from 1, 5 each.
+g = graph(4, [(0, 2, 5, 1), (1, 2, 10, 1), (2, 3, 10, 1)])
+led = ngc.FlowLedger(g)
+a, b = (ngc.FlowPolicy(led, s, 3, ecmp) for s in (0, 1))
+out = ngc.OutputOptions(residual=True, saturated_boundary_edges=True)
+for r in ngc.apply_actions(led, [ngc.Replace(a, 5), ngc.Replace(b, 5)],
+                           mode=ngc.BatchMode.SIMULTANEOUS, outputs=out):
+    print(r.call_delivered, r.residual.tolist(), r.saturated_boundary_edges)
+```
+
+```text
+SIMULTANEOUS [5, 5] [[(0, 5)], [(0, 5)]]
+ORDERED [10, 0] [[], [(0, 10)]]
+5 [0, 5, 0] [0]
+5 [0, 5, 0] [2]
+```
+
+Forwarded at the same time, the two demands share the edge equally. One after the other, the first
+takes all of it. In the second list, both results show the residual after the whole list, but each
+has its own saturated boundary. Demand a reaches nothing beyond its full first link, while demand b
+reaches node 2, whose exit is full.
+
+With `ORDERED`, `residual` and `saturated_boundary_edges` describe the state after each action. The
+order of a `SIMULTANEOUS` list does not affect the outcome. Each participant's black holes affect
+only its own traffic. When a participant is removed later, the others keep their traffic as it is
+until they are forwarded again.
 
 ### Losses on shared edges
 
-Where `LOSSY` traffic meets on an edge that cannot carry it all, the edge
-carries as much as it can and shares that amount out by highest averages: first between the
-demands, by what each brings, then within a demand between its sources, then within a source
-between its entries. Each part goes on with its share; the rest is dropped on that edge. Sharing
-demand by demand first means that a demand gains nothing by spreading its traffic over more
-tunnels.
-
-Two demands of 8 and 4 meet on a link of 9: the link carries `T = min(9, 12) = 9`, and
-`H(9, [8, 4]) = (6, 3)`, so they lose 2 and 1. Offers of 5, 1 and 1 on a link of 3 give
-`H(3, [5, 1, 1]) = (3, 0, 0)`: the first offer's quotients 5, 5/2 and 5/3 all exceed the others'
-1. On a link of 1, demand A with two tunnels of 1 unit and demand B with one tunnel of 2 tie at
-the demand level, 2 against 2. Ties go to the demand created first, A, whatever the order of the
-list, and within A to its first tunnel:
+When `LOSSY` traffic exceeds the free capacity of an edge, the edge carries as much as it can. That
+amount is divided by [highest averages](#splitting-whole-units) over what arrives, in three steps:
+first among the demands, then among the sources of each demand, then among the tunnels of each
+source. Dividing by demand first means that a demand gains nothing by spreading its traffic over
+more tunnels. Ties go to the demand whose policy was created first, whatever its position in a list,
+and within a demand to the lower source and then to the earlier tunnel.
 
 ```python
 def at_once(capacity, offers):
@@ -2094,55 +1828,19 @@ print(ra.call_delivered, [t.delivered for t in ra.by_tunnel], rb.call_delivered)
 1 [1, 0] 0
 ```
 
-- **The local rule.** At an edge `e` that receives more than its free capacity `V[e]`, with
-  arrivals `a[d, s, t]` by demand `d`, source `s` and entry `t`, the edge carries
-  `T = min(V[e], sum of a)`. Each demand gets its share of `H(T, arrivals by demand)`, the demands
-  taken in the order their policies were created in the ledger, never by list position (one
-  program is one demand; in a `SIMULTANEOUS` list each policy is a demand). Within a demand its
-  sources share by `H` over their arrivals, and within a source its entries the same way. Each
-  part carries only its share onward; the rest is dropped on this edge. A pooled `ShortestPaths`
-  demand has no entry level: it splits its total once at each router, and each member's amount
-  is shared among the sources by highest averages over what each still brings.
-- **The whole forwarding state** is evaluated at once:
-  1. Every demand is forwarded with its fixed injections and splits, sharing no edge and dropping
-     its traffic only at its own black holes, and the loads are added. Traffic that carries
-     nothing in this forward is **dead**: an entry, a split member or a pooled source whose
-     whole-unit share is 0, or traffic that can only come through its own demand's black hole.
-     Dead traffic takes no part in what follows: it loads no edge, makes no edge wait and joins no
-     series of edges below. So adding a demand that can carry nothing never changes another
-     demand's result, error or round count.
-  2. **Edges in series.** Two consecutive edges of equal free capacity that all the live traffic
-     crosses together (nothing enters, ends, merges, branches or is re-attributed between them)
-     act as one: in a chain of such edges only the first keeps its service, and the others pass
-     traffic through and report no drops (the records keep every physical edge). So splitting an
-     edge into two in series with the same capacity changes nothing (a black hole on it becomes
-     one on its first part, or on both).
-  3. An edge whose load fits its free capacity can never drop: it passes traffic through and
-     waits for nothing. Every other shared edge waits for all the traffic that can reach it, and a
-     router waits for what it receives.
-  4. The edges are evaluated once each, in dependency order, by the local rule; the order of
-     independent edges does not change the result.
-  5. Edges that wait on each other in a cycle are solved as a group (below).
+Demands of 8 and 4 on a link of 9 get `H(9, [8, 4]) = (6, 3)`. Demands of 5, 1 and 1 on a link of 3
+get `(3, 0, 0)`, because even the third unit of the first demand has the quotient 5/3, above the 1
+of the others. In the last case, two demands of 2 compete for one unit. The tie goes to demand a,
+which was created first, and within it to its first tunnel.
 
-  Traffic that reaches its own demand's black hole is dropped there and takes no part in the
-  sharing. This steady-state model tracks whole units. It omits queues and retransmissions.
-- **Cycles.** When edges wait on each other in a cycle (one tunnel meets edge X before Y, another
-  Y before X, and both can drop; the tunnels may belong to different demands), only that group is
-  recalculated, round by round. Round 1 starts from nothing carried. Every round re-injects the
-  full offers, recomputes all the group's edges at once from what the previous round carried, and
-  never offers dropped traffic again. Each round's carried amounts are compared with the earlier
-  rounds', and the first case that applies ends the group:
+An edge can only lose traffic that reaches it, so the edges are evaluated in the order in which
+traffic flows through them. Two refinements make the result independent of irrelevant detail:
 
-  | After a round | Outcome |
-  | --- | --- |
-  | it carries exactly what the round before carried | the group is solved |
-  | it carries what the round two before carried (the rounds alternate between two states) | `ForwardingConvergenceError("lossy forwarding iteration entered a period-2 cycle")` |
-  | the group has used 64 rounds per waiting edge in it | `ForwardingConvergenceError("lossy forwarding iteration did not reach a fixed point within the round limit")` |
-
-  `ForwardingConvergenceError` is a subclass of `RuntimeError`.
-  A solved answer is checked independently against the rule before anything is published; a
-  failed check, an implementation fault, raises `RuntimeError("lossy forwarding fixed-point
-  verification failed")`. Each error publishes nothing and does not claim that no answer exists.
+- A demand, tunnel or branch that carries nothing, because its share rounds to 0 or lies behind a
+  black hole, takes no part in the calculation and cannot change the result of others.
+- If the same traffic crosses several edges of equal free capacity in a row, with nothing joining,
+  leaving or splitting in between, the loss is reported on the first of them. Dividing a link into
+  two in series therefore changes nothing.
 
 ```python
 # Only tunnel 0 crosses edge 2, which can carry two units.
@@ -2174,499 +1872,436 @@ except ngc.ForwardingConvergenceError as error:
 lossy forwarding iteration entered a period-2 cycle
 ```
 
-In the first program the second edge of 2 on tunnel 0 drops 4 of its 6. In the cycle, tunnel 0
-sends 1 unit over X (edge 0, capacity 1) and then Y (edge 3, capacity 2), and tunnel 1 sends 2
-units over Y and then X. What tunnel 0 keeps on X decides what reaches Y, and what tunnel 1 keeps
-on Y decides what reaches X. Shares are by highest averages over the arrivals, ties to tunnel 0:
+In the first program, one tunnel meets a second link of 2 and drops 4 of its 6 units there. In the
+second, tunnels of weights 2 and 1 bring 8 and 4 units to a link of 9 and keep 6 and 3.
 
-| Round | At X: arrivals of tunnels 0, 1 | X carries | At Y: arrivals of tunnels 0, 1 | Y carries |
+**Cycles.** The third program shows a case without a natural order. Tunnel 0 crosses edge X and then
+Y, tunnel 1 crosses Y and then X, and both edges can drop traffic, so each waits for the other. The
+library then calculates the affected edges in rounds. The first round starts from nothing carried,
+and each round sends the full offers again and computes all these edges from what the previous round
+carried. The calculation ends when a round repeats the one before it. Here that never happens:
+
+| Round | Arriving at X from tunnels 0, 1 | X carries | Arriving at Y from tunnels 0, 1 | Y carries |
 | --- | --- | --- | --- | --- |
 | 1 | 1, 0 | 1, 0 | 0, 2 | 0, 2 |
 | 2 | 1, 2 | 0, 1 | 1, 2 | 1, 1 |
 | 3 | 1, 1 | 1, 0 | 0, 2 | 0, 2 |
 
-Round 3 repeats round 1, so the call raises the period-2 error and publishes nothing.
+Round 3 repeats round 1, so the rounds alternate between two states, and the call raises
+`ForwardingConvergenceError`. The same error reports that the rounds reached their limit, which is
+64 per edge in the cycle. The error means that the iteration found no answer, not that none exists.
 
-### The placement call
+The model divides steady traffic in whole units. It has no queues, buffers or retransmissions.
 
-`place(offer, outputs=None)` takes an offer in units (an `int`) or `float('inf')`.
+## Tunnels
 
-1. **Validation** happens before anything changes. Within an epoch, a finite offer after an
-   infinite one is rejected (`finite placement after infinite placement requires a new epoch`, the
-   cumulative request would be undefined), `place(0)` included.
-2. **An offer of 0** is `COMPLETE` and does nothing: it creates no flow and prepares nothing.
-   Before any program exists (a new policy, or after `remove()`) its numeric state is zero and
-   every change flag is false; with a program installed it reports the demand's current state
-   with every change flag false. Optional fields follow `outputs` in both cases. It is not a
-   removal: `remove()` is.
-3. **`ShortestPaths` split routing and `Pinned`.** `ShortestPaths` prepares the program at the
-   epoch's first positive call (one record per roster source, also at zero delivery); `Pinned`
-   creates its records, one per entry, there. The two admissions count the new offer differently:
-   - **Lossless** re-solves the whole target: it admits the largest total `a` between what it
-     already delivers and that plus the offer that fits on its service view
-     ([the lossless bound](#5-route-allocations-and-admission)), forwarded from zero. A unit
-     refused by an earlier call is not offered again: the next call targets what is delivered
-     plus its own offer.
-   - **Lossy** sends only the new units. With [equal source shares](#continuing-round-robin-across-calls),
-     an offer of `v` units adds `RR(offered + v) - RR(offered)` at the sources. The routers
-     split each call's traffic separately. Each edge carries the smaller of what reaches it and
-     its residual and drops the rest. Old drops are never offered again. With captured source
-     weights the increase is
-     `H(offered + v, w) - H(offered, w)`, so after any number of calls the sources have received
-     exactly `H(total offered, w)`.
+T1 and T2 both give each head a number of tunnels, each of which follows one path. They differ in
+who places the tunnels and whether bandwidth is held:
 
-   An infinite Lossy offer is rejected for `Pinned` (`LOSSY forwarding requires a finite offer`);
-   for `ShortestPaths` it is the first-hop experiment of
-   [section 5](#5-route-allocations-and-admission).
-4. **The controllers** re-solve as described above.
-5. **T1 and T2** have no `place`: every call raises `DistributedTE does not support incremental
-   placement` or `CentralizedTE with tunnel_count does not support incremental placement`, before
-   anything else (an offer of 0 too); their calls are `replace`, `evaluate` and `forward`.
-6. **Commit.** All changes to the ledger and the policy are committed together at the end, or
-   none are ([section 8](#8-failures-threads-and-lifetimes)).
-
-What the call guarantees:
-
-- `call_delivered` is the increase in delivery made by this call, and `0 <= call_delivered <=
-  offer`. For Lossy it is this call's delivery. `call_undelivered = offer - call_delivered`
-  (`float('inf')` for an infinite offer; for Lossy it includes what was lost); it is never a
-  backlog to retry.
-- A `place` call never reduces `delivered()`, the sum of `delivered` over the policy's records.
-- The first positive offer creates the policy's records even when none of them can deliver
-  anything yet. Such a zero-delivery record keeps its FlowId for the rest of the epoch and can fill
-  on a later call.
-- **Additivity.** With the rest of the network unchanged between the calls, `place(a); place(b)`
-  equals `place(a + b)` exactly for Lossless `ShortestPaths` split routing, the controllers (value,
-  allocation and cost curve) and Lossless `Pinned`. Lossy calls are not additive: each forwards its
-  own injection on the free capacity the earlier calls left, and nothing is offered again.
-
-Two sources behind private links of 1 and 3, and calls of 3 and then 1. Lossless: the first call
-tries 3, split (2, 1), but source 0's link carries only 1, so it admits 2, split (1, 1). The
-second call targets what is delivered plus its offer, 2 + 1 = 3 again, which still does not fit,
-and delivers 0. Lossy: the first call sends (2, 1) and drops 1 on source 0's link; the second sends
-only the new units, `RR(4, 2) - RR(3, 2) = (2, 2) - (2, 1) = (0, 1)`, and delivers that 1:
-
-```python
-g = graph(3, [(0, 2, 1, 1), (1, 2, 3, 1)])
-for admission in (ngc.Admission.LOSSLESS, ngc.Admission.LOSSY):
-    pol = ngc.FlowPolicy(ngc.FlowLedger(g), [0, 1], 2, config(ngc.ShortestPaths(), admission=admission))
-    calls = [pol.place(v) for v in (3, 1)]
-    print(admission.name, [(r.call_delivered, r.call_edge_drops) for r in calls], calls[-1].delivered)
-```
-
-```text
-LOSSLESS [(2, []), (0, [])] 2
-LOSSY [(2, [(0, 1)]), (1, [])] 3
-```
-
-### Epochs
-
-`remove()` takes every flow of the policy out of the ledger (allocations reverted, records gone,
-ids retired), clears the installed program and starts a new epoch: the cumulative request, the
-round-robin position of the source split and the finite-or-infinite state are reset. The next
-positive offer prepares again and creates new records with new ids; ids are never reused. After
-`remove()` the policy's `program` reads `None` until the next preparation. A repeated `remove()`
-does nothing. A policy destroyed without `remove()` leaves its traffic and holds in the ledger as
-orphans until `FlowLedger.reset()`; nothing is redistributed.
-`replace` and `forward` also start a new epoch (below).
-
-```python
-g = graph(4, [(0, 1, 10, 1), (1, 3, 10, 1), (0, 2, 2, 1), (2, 3, 2, 1)])
-ledger = ngc.FlowLedger(g)
-pol = ngc.FlowPolicy(ledger, [0, 1], 3, config(ngc.ShortestPaths()))
-for v in (1, 1, 0):
-    r = pol.place(v)
-    print(v, r.call_delivered, r.routes_changed, [(x.flow_id[1], x.delivered) for x in pol.records()])
-pol.remove()
-r = pol.place(1)
-print(1, r.call_delivered, r.routes_changed, [(x.flow_id[1], x.delivered) for x in pol.records()])
-```
-
-```text
-1 1 True [(0, 1), (1, 0)]
-1 1 False [(0, 1), (1, 1)]
-0 0 False [(0, 1), (1, 1)]
-1 1 True [(2, 1), (3, 0)]
-```
-
-The first unit goes to source 0 and the second to source 1 (round robin of the cumulative
-offer); the first call creates both records, source 1's at zero delivery. After `remove()` the
-split starts again at source 0, under new ids.
-
-#### Continuing round robin across calls
-
-Within an epoch, finite lossy offers continue the [round robin](#splitting-whole-units)
-over the same `k` equal sources in ascending node ID order. For sources 0, 1 and 2, five
-units give `[2, 2, 1]`. The sixth goes to source 2, so the increment is `[0, 0, 1]` and
-the cumulative split is `[2, 2, 2]`. Adding zero leaves every share unchanged.
-
-Only the old remainder `r = offered % k` matters for a nonempty roster. Each complete
-round in the old offer contributes one unit per source to both cumulative splits and
-cancels in their difference. The next `v` units therefore start at position `r` and add
-`RR(r + v) - RR(r)`. The increments sum to `v` and each lies between 0 and `v`.
-Even when the cumulative offer passes `2^64`, the remainder is below `k < 2^31`.
-With `v < 2^62`, the sum `r + v` stays below `2^63`.
-
-The [C++ tests](../tests/cpp/route_kernels_tests.cpp) compare the split with unit-by-unit
-turns and the increments with the difference of the full 128-bit counts. The
-[Python tests](../tests/py/test_source_allocation.py) check source order and cumulative
-offers past `2^64` through both `ShortestPaths` and `Pinned`.
-
-### Operations: evaluate, replace and forward
-
-Besides `place`, a policy has three full-offer calls. Each starts from the policy's **released
-view**: its service view, the ledger's residual with the policy's own traffic given back (T1's
-setup uses its setup view, with its own holds given back).
-
-| Call | What it does | Routings |
+| | T1: `DistributedTE` | T2: `CentralizedTE` with `tunnel_count` |
 | --- | --- | --- |
-| `evaluate(offer, *, design_demand=None, outputs=None)` | computes and forwards `offer` from the released view as a fresh epoch would (T1: sets up on its setup view), and reports it (the computed program only with `OutputOptions(program=True)`); publishes nothing: no record, no hold, and the policy's program and epoch stay as they were | all |
-| `replace(offer, *, design_demand=None, outputs=None)` | the same computation, then published at once: the old records and holds are retired, new ones created, the new program installed, a new epoch begun with `requested = offer`; delivery may go down | all |
-| `forward(offer, *, black_holes=None, outputs=None)` | forwards a full new offer over the installed program with no route computation and no setup (weights stay frozen, a controller does not re-solve, T1 keeps its tunnels and holds, T2 its tunnels and plan), on the released view, then publishes like `replace`; `black_holes` forwards it stale for this call | every computing model with an installed program; `Pinned` uses `replace` |
+| Placement | each head finds paths for its own tunnels, one at a time | one controller lays out all the tunnels together |
+| Size of a tunnel | the head's design share divided by its tunnel count | one common size for all heads, as large as fits, up to what the design needs |
+| Bandwidth | held on every link of the path | planned, never held |
+| If the network is too small | single tunnels stay down | all tunnels become smaller |
 
-- `call_delivered` of a full-offer call is its whole new delivery and `delivery_delta` the new delivery
-  minus the old (it may be negative). A later `place` continues the epoch a `replace` or a
-  `forward` began (its records keep their ids).
-- With other owners fixed, repeating `replace` with the same inputs reproduces the allocation
-  under fresh record IDs. The second call compares with the first installation, so
-  `delivery_delta` and the change flags can differ.
-- **`design_demand`** belongs to T1 and T2 alone: an integer in `[0, 2^62)` or `float('inf')`;
-  `None` means equal to the offer. T1 needs it finite, also for an infinite offer; T2 takes an
-  unlimited one (its largest common size). It never accumulates. The texts of these checks and of
-  `forward`'s are in [configuration and call errors](#configuration-and-call-errors).
-- A program reused elsewhere, or read again under a different mask, goes through a new `Pinned`
-  policy; a program forwarded by `Pinned` never books holds, whatever its producer (read a
-  result's `edge_reservations` or the ledger for actual holds).
+In both models the offer is split equally among the heads of the roster, and each head's share
+equally among its tunnels that are up. What one head cannot carry is never moved to another head:
+`LOSSY` loses it, and `LOSSLESS` [stops
+there](#equal-source-allocation-and-a-source-that-cannot-pass-anything). A tunnel can carry more
+than its hold or planned size if there is capacity.
+
+Both models set up their tunnels in `replace` and `evaluate`, for the `design_demand` or, without
+one, for the offer. They have no incremental `place`. An offer of 0 still sets up the tunnels of a
+given design. `forward` sends another offer over the existing tunnels and keeps their plan and
+holds. There is one record per tunnel, and `result.plan` is a `TunnelPlan` that describes the setup.
+A tunnel count is at most 10000, and tunnels of one head may share links or whole paths.
+
+**An upper bound.** A tunnel delivers at most the smallest residual capacity on its path, whatever
+its planned size. A head therefore delivers at most its tunnel count times the capacity of its
+widest path. Six demands with one head and one tunnel each, whose widest paths have 800 Gb/s,
+deliver at most 4,800 Gb/s together. They can deliver less, because their paths may compete for the
+same links. Excluding links only removes paths, so the bound also holds after a failure.
+
+### T1: tunnels set up by their heads
+
+`DistributedTE(TunnelCount(N))` models RSVP-TE without a controller. The design demand is divided
+equally among the heads and each share equally among the N tunnels of the head, in whole units. The
+result is the bandwidth that each tunnel requests. The heads then take turns: in each round, every
+head in ascending node ID tries to set up its next tunnel.
+
+One attempt is a constrained shortest path first (CSPF) search. It considers the links whose
+unreserved bandwidth is at least the request, or at least `min_unreserved_bandwidth` if that is
+larger, and takes the [canonical shortest path](#the-canonical-single-path) to a destination.
+`tie_break` and `parallel_edges` apply as usual, with the unreserved bandwidth at that moment as the
+available capacity. If a path is found, the tunnel is `UP` and holds its request on every link of
+the path. Otherwise it stays down and holds nothing:
+
+- `INSUFFICIENT_BANDWIDTH` means that no path has enough unreserved bandwidth;
+- `COST_CEILING_EXCEEDED` means that the cheapest such path costs more than `cost_ceiling`.
+
+There is no retry with a smaller request and no partial hold. `min_unreserved_bandwidth` only
+filters links and is never held.
 
 ```python
-g = graph(2, [(0, 1, 10, 1), (0, 1, 10, 1)])
+g = graph(3, [(0, 2, 2, 1), (1, 2, 10, 1)])
 ledger = ngc.FlowLedger(g)
-pol = ngc.FlowPolicy(ledger, 0, 1, config(ngc.ShortestPaths()))
-r = pol.replace(6)
-print(r.call_delivered, [x.flow_id[1] for x in pol.records()])
-r = pol.evaluate(12)
-print(r.call_delivered, r.delivery_delta, ledger.carried().tolist())
-r = pol.replace(4)
-print(r.call_delivered, r.delivery_delta, [x.flow_id[1] for x in pol.records()])
-r = pol.forward(7)
-print(r.call_delivered, r.routes_changed, r.weights_changed, ledger.carried().tolist())
+lossy_t1 = ngc.FlowPolicyConfig(routing=ngc.DistributedTE(ngc.TunnelCount(2)),
+                                admission=ngc.Admission.LOSSY)
+pol = ngc.FlowPolicy(ledger, [0, 1], 2, lossy_t1)
+r = pol.replace(12, design_demand=12, outputs=ngc.OutputOptions(program=True))
+print([t.status.name for t in r.program.tunnels])
+print([(t.entry_id, t.head, t.requested_bandwidth, t.reserved_bandwidth, t.edges) for t in r.program.tunnels])
+print(r.call_delivered, r.call_source_drops, r.plan.total_reserved_bandwidth, r.plan.design_by_head)
+print(ledger.reserved().tolist(), ledger.unreserved().tolist(), ledger.residual().tolist())
+r = pol.forward(8)
+print(r.call_delivered, r.call_source_drops, r.reservations_changed, ledger.reserved().tolist())
 ```
 
 ```text
-6 [0]
-12 6 [3, 3]
-4 -2 [1]
-7 False False [4, 3]
+['INSUFFICIENT_BANDWIDTH', 'UP', 'INSUFFICIENT_BANDWIDTH', 'UP']
+[(0, 0, 3, 0, None), (1, 1, 3, 3, (1,)), (2, 0, 3, 0, None), (3, 1, 3, 3, (1,))]
+6 6 6 ((0, 6), (1, 6))
+[0, 6] [2, 4] [2, 4]
+4 4 False [0, 6]
 ```
 
-### Termination
+Each head's share of the design is 6, so each tunnel requests 3. The link of head 0 has only 2
+units, and both its tunnels stay down. Both tunnels of head 1 come up and hold 6 of its 10 units.
+Head 0 loses its half of the traffic, and head 1 delivers the other half. `forward(8)` keeps the
+tunnels and the holds and sends the smaller offer.
 
-The call's `termination` (of `place` and of the full-offer calls alike) is the first row that
-applies (an invalid call raises instead):
+**The cost ceiling** can be absolute or a stretch. The baseline of a stretch is the shortest cost of
+any head in the roster, including paths of capacity 0, and is fixed when the policy is built.
 
-| Termination | When |
+```python
+g = graph(3, [(0, 2, 0, 1), (1, 2, 8, 3)])
+for ceiling in (ngc.CostStretch(2), ngc.AbsoluteCost(3)):
+    t1 = ngc.FlowPolicyConfig(routing=ngc.DistributedTE(ngc.TunnelCount(1), cost_ceiling=ceiling),
+                              admission=ngc.Admission.LOSSY)
+    r = ngc.FlowPolicy(ngc.FlowLedger(g), [0, 1], 2, t1).replace(4, design_demand=4, outputs=ngc.OutputOptions(program=True))
+    print(repr(ceiling), [t.status.name for t in r.program.tunnels], r.call_delivered)
+```
+
+```text
+CostStretch(Fraction(2, 1)) ['INSUFFICIENT_BANDWIDTH', 'COST_CEILING_EXCEEDED'] 0
+AbsoluteCost(3) ['INSUFFICIENT_BANDWIDTH', 'UP'] 2
+```
+
+Head 0 has a route of cost 1 but capacity 0, and its tunnel cannot come up. This route still sets
+the baseline, so `CostStretch(2)` allows a cost of 2 and refuses the path of head 1, which costs 3.
+An absolute ceiling of 3 admits it.
+
+Some details of setup matter in special cases:
+
+- If a share is smaller than N units, some tunnels request 0. They come up without holding anything,
+  and because 0 filters no links unless `min_unreserved_bandwidth` is positive, their paths can
+  cross a link of capacity 0. With a design of 0 this holds for all tunnels.
+- A larger design can bring fewer tunnels up, because every request grows. The offer does not affect
+  the setup unless [last-resort edges](#last-resort-te-edges) are marked, where it can decide
+  between the marked and the ordinary result.
+- If all tunnels are up, the design demand itself is forwarded without loss, provided that no link
+  has less residual capacity than unreserved bandwidth.
+- With last-resort edges, each attempt prefers the path with the fewest marked edges within the cost
+  ceiling, then the lowest cost. For this comparison all parallel edges are considered, even with
+  `parallel_edges=False`.
+
+Tunnels are numbered in the order of setup, so tunnel `j` of the head at position `i` among `H`
+heads has `entry_id` `j * H + i`. The plan contains `tunnels_per_head`, `design_demand`,
+`design_by_head` with each head's share, and `total_reserved_bandwidth`, where each tunnel counts
+once.
+
+A `Pinned` policy that replays a T1 program holds nothing.
+
+### T2: the controller's equal tunnels
+
+`CentralizedTE(source_allocation=ngc.SourceAllocation.EQUAL, tunnel_count=TunnelCount(N))` lays out
+N tunnels for each head, all of one common size. The controller works in this order:
+
+1. It finds the largest whole-unit size at which all the tunnels fit side by side on the capacity
+   that is free for the policy.
+2. For a finite design demand it reduces the size to what the largest head share needs, but not
+   below one unit.
+3. At that size it chooses the paths with the fewest [marked edges](#last-resort-te-edges), then the
+   lowest total cost, then, with `prefer_headroom=True`, the most even use of the links. A fixed
+   order of the paths decides any tie.
+
+```python
+g = graph(4, [(0, 1, 4, 1), (0, 2, 10, 1), (1, 3, 4, 1), (2, 3, 10, 1)])
+four = ngc.FlowPolicyConfig(routing=ngc.CentralizedTE(source_allocation=ngc.SourceAllocation.EQUAL,
+                                                      tunnel_count=ngc.TunnelCount(4)),
+                            admission=ngc.Admission.LOSSY)
+r = ngc.FlowPolicy(ngc.FlowLedger(g), 0, 3, four).replace(16, outputs=ngc.OutputOptions(program=True))
+p = r.plan
+print(p.max_fractional_bandwidth_per_tunnel, p.max_bandwidth_per_tunnel, p.total_planned_bandwidth,
+      p.max_lossless_offer)
+print([t.edges for t in r.program.tunnels], [row.assigned for row in r.by_tunnel], r.call_delivered,
+      r.call_edge_drops)
+```
+
+```text
+10/3 3 12 14
+[(0, 2), (1, 3), (1, 3), (1, 3)] [4, 4, 4, 4] 14 [(1, 2)]
+```
+
+One head has four tunnels and two branches of capacity 4 and 10. With one tunnel on the narrow
+branch and three on the wide one, the common size can be 10/3, and no other division allows more. In
+whole units it is 3, so the plan is 4 x 3 = 12. The program can still carry 14 without loss, because
+`RR(14, 4) = (4, 4, 3, 3)` gives the narrow branch 4 and the wide one 10. The offer of 16 gives each
+tunnel 4 units, and the wide branch drops 2 of its 12.
+
+**Heads without capacity.** A head that has no path of free capacity is **dead**. It keeps its place
+in the roster and its share of the traffic, gets no tunnels and loses the share. The other heads are
+**live**. Because the size is common, one weak head limits the tunnels of all; use separate policies
+for heads that should be sized separately. If not even one unit per tunnel fits, no head gets
+tunnels, and `insufficient_resolution` is true in the plan. A smaller `q` or fewer tunnels can help.
+
+```python
+lossy_t2 = lambda tunnel_count: ngc.FlowPolicyConfig(
+    routing=ngc.CentralizedTE(source_allocation=ngc.SourceAllocation.EQUAL, tunnel_count=tunnel_count),
+    admission=ngc.Admission.LOSSY)
+dead = graph(3, [(0, 2, 0, 1), (1, 2, 10, 1)])
+r = ngc.FlowPolicy(ngc.FlowLedger(dead), [0, 1], 2, lossy_t2(ngc.TunnelCount(2))).replace(10, outputs=ngc.OutputOptions(program=True))
+print(r.plan.heads_with_capacity, [t.entry_id for t in r.program.tunnels], r.plan.planned_bandwidth_per_tunnel, r.call_delivered, r.call_source_drops)
+tiny = graph(3, [(0, 2, 1, 1), (1, 2, 100, 1)])
+r = ngc.FlowPolicy(ngc.FlowLedger(tiny), [0, 1], 2, lossy_t2(ngc.TunnelCount(16))).replace(200, outputs=ngc.OutputOptions(program=True))
+print(r.plan.insufficient_resolution, r.plan.max_fractional_bandwidth_per_tunnel, r.program.tunnels, r.call_source_drops)
+r = ngc.FlowPolicy(ngc.FlowLedger(tiny), [0, 1], 2, lossy_t2(ngc.TunnelCount(3, up_to=True))).replace(200, outputs=ngc.OutputOptions(program=True))
+print(r.plan.tunnels_per_head, [t.edges for t in r.program.tunnels], r.call_delivered)
+```
+
+```text
+(1,) [1, 3] 3 5 5
+True 1/16 () 200
+1 [(0,), (1,)] 101
+```
+
+In the first call, head 0 is dead and loses its share of 5. Tunnel numbers follow the same rule as
+for T1, so its numbers 0 and 2 are missing. In the second, head 0 has a link of 1, which 16 tunnels
+cannot share in whole units, and the whole offer is lost. In the third, the controller may use fewer
+tunnels and finds that one per head fits. Head 0 delivers 1 of its 100 units, and head 1 all 100.
+
+**Up to L tunnels.** With `TunnelCount(L, up_to=True)` the controller chooses one count from 1 to L
+for all heads. It takes the count whose tunnels carry the most of the design demand of the live
+heads without loss, and among equal ones the smallest. If edges are marked as last resort, the count
+with the fewest planned units on them comes before the smallest. The choice depends on the design
+and not on the offer, and it does not promise that the whole design fits.
+
+```python
+g = graph(3, [(0, 2, 6, 1), (1, 2, 3, 1), (1, 2, 3, 1)])
+for limit in (1, 2):
+    up_to = ngc.FlowPolicyConfig(routing=ngc.CentralizedTE(source_allocation=ngc.SourceAllocation.EQUAL,
+                                                           tunnel_count=ngc.TunnelCount(limit, up_to=True)))
+    r = ngc.FlowPolicy(ngc.FlowLedger(g), [0, 1], 2, up_to).replace(12)
+    print(limit, r.plan.tunnels_per_head, r.call_delivered)
+```
+
+```text
+1 1 7
+2 2 12
+```
+
+Head 0 has one link of 6 and head 1 two links of 3, for a design of 12. With one tunnel per head,
+head 1 can use only one of its links, and the equal shares fit up to a total of 7. With two tunnels
+everything fits.
+
+**Headroom.** `prefer_headroom=True` spreads tunnels over links of equal cost. Each tunnel placed on
+a link adds the fraction of the link's capacity that is then in use, so links that are already busy
+become more expensive. The sum over all tunnels and links, scaled by `2^32` and rounded down for
+each tunnel, is the `headroom_penalty` of the plan.
+
+```python
+par = graph(2, [(0, 1, 10, 1), (0, 1, 10, 1)])
+for on in (False, True):
+    cfg = ngc.FlowPolicyConfig(routing=ngc.CentralizedTE(source_allocation=ngc.SourceAllocation.EQUAL,
+                                                         tunnel_count=ngc.TunnelCount(2), prefer_headroom=on),
+                               admission=ngc.Admission.LOSSY)
+    r = ngc.FlowPolicy(ngc.FlowLedger(par), 0, 1, cfg).replace(12, design_demand=2, outputs=ngc.OutputOptions(program=True))
+    print(on, [t.edges for t in r.program.tunnels], r.plan.headroom_penalty, r.plan.max_lossless_offer, r.call_delivered)
+```
+
+```text
+False [(0,), (0,)] None 10 10
+True [(0,), (1,)] 858993458 20 12
+```
+
+Two tunnels of 1 unit are planned on two links of 10. Without the objective, both go to the first
+link, which then limits the traffic to 10. With it, a second tunnel on the first link would add 2/10
+and one on the second link only 1/10, so they spread, and all 12 units arrive.
+
+**The plan** has the fields of a T1 plan, with nothing reserved, and these:
+
+| Field | Meaning |
 | --- | --- |
-| `COMPLETE` | the offer is 0 |
-| `NO_ROUTE` | the offer is positive and the roster is empty (`Pinned`: the replay roster) |
-| `NO_ACTIVE_WEIGHT` | the program has an entry with a path (an up tunnel, a controller path or a split route), but nothing can be sent anywhere: every `WEIGHTED` member has weight 0, or no head with a positive injection weight has a surviving entry of positive weight (routes of weight 0, every up tunnel failed). A program whose tunnels are all down (T1) or that has no tunnels (T2 with every head dead, or U = 0) is not this case: it goes on to the rows below, every share lost at its head |
-| `NO_ACTIVE_WEIGHT` | a live `WEIGHTED` controller whose roster weights are all 0: nothing enters, nothing is delivered and a finite offer is wholly unadmitted; its program has captured weights that are all 0 and no tunnel |
-| `COMPLETE` | Lossy with a finite offer: the whole offer was forwarded, and delivery and losses account for all of it (it does not mean nothing was lost) |
-| `COMPLETE` | Lossless: the whole offer was admitted |
-| `EXHAUSTED` | otherwise: Lossless below the offer, any infinite offer (the first-hop experiment included), a controller whose maximum is 0 over existing routes |
+| `heads_with_capacity` | the live heads |
+| `max_fractional_bandwidth_per_tunnel` | the largest common size as an exact `Fraction` |
+| `max_bandwidth_per_tunnel` | the same in whole units; 0 if there are no tunnels |
+| `insufficient_resolution` | whether there are live heads, but not one unit per tunnel |
+| `planned_bandwidth_per_tunnel`, `total_planned_bandwidth` | the size used, and its sum over the tunnels |
+| `total_tunnel_cost` | the sum of the path costs of all tunnels, whether or not they carry traffic |
+| `headroom_penalty` | the penalty above, or `None` without `prefer_headroom` |
+| `max_lossless_offer` | the largest offer that the program carries without loss |
 
-`call_undelivered` is an amount, never a status: a Lossy call can be `COMPLETE` with a positive
-`call_undelivered`. A `Pinned` replay of the all-zero `WEIGHTED` controller's program follows the
-rows of a fixed program instead ([replay](#replay-under-a-failure)): Lossy `COMPLETE` with the
-whole offer lost at the sources, Lossless `EXHAUSTED`. For a fresh lossless solve
-and a lossless replay with the same positive offer, mask and capacity view, only
-this all-zero case gives different termination statuses.
+With `up_to`, `tunnels_per_head` is the chosen count, or 1 if no head is live. `design_by_head` is
+empty for an unlimited design. If a head is dead, its share limits `max_lossless_offer` to the few
+units that the round robin gives to the heads before it.
 
 ```python
-def show(r):
-    print(r.call_delivered, r.termination.name, [(row.source, row.delivered) for row in r.by_source])
-
-# Every tunnel down: five edges, the design 14 asks 7 per tunnel and no path has 7.
-g = graph(4, [(0, 1, 6, 1), (0, 2, 6, 3), (1, 2, 4, 1), (1, 3, 6, 3), (2, 3, 6, 1)])
-for admission in (ngc.Admission.LOSSY, ngc.Admission.LOSSLESS):
-    all_down = ngc.FlowPolicyConfig(routing=ngc.DistributedTE(ngc.TunnelCount(2)), admission=admission)
-    r = ngc.FlowPolicy(ngc.FlowLedger(g), 0, 3, all_down).replace(14, design_demand=14, outputs=ngc.OutputOptions(by_source=True))
-    print(admission.name, [t.status.name for t in r.by_tunnel], r.call_source_drops, end=" ")
-    show(r)
-
-# One edge for source 1 to node 4.
-g = graph(5, [(0, 2, 1, 1), (0, 3, 1, 1), (2, 4, 1, 1), (3, 4, 1, 1), (1, 4, 1, 1)])
-
-# Weights from the residual where another demand holds the only edge: no positive weight.
-ledger = ngc.FlowLedger(g)
-ngc.FlowPolicy(ledger, 1, 4, config(ngc.ShortestPaths())).place(1)
-weighted = ngc.FlowPolicyConfig(routing=ngc.ShortestPaths(allocation=ngc.RouteAllocation.WEIGHTED,
-                                                          weight_basis=ngc.WeightBasis.RESIDUAL_SNAPSHOT))
-show(ngc.FlowPolicy(ledger, 1, 4, weighted).place(1, outputs=ngc.OutputOptions(by_source=True)))
+g = graph(3, [(0, 2, 3, 1), (1, 2, 8, 1)])
+two = ngc.FlowPolicyConfig(routing=ngc.CentralizedTE(source_allocation=ngc.SourceAllocation.EQUAL,
+                                                     tunnel_count=ngc.TunnelCount(2)))
+r = ngc.FlowPolicy(ngc.FlowLedger(g), [0, 1], 2, two).replace(6, outputs=ngc.OutputOptions(program=True))
+p = r.plan
+print(p.max_fractional_bandwidth_per_tunnel, p.max_bandwidth_per_tunnel, p.planned_bandwidth_per_tunnel,
+      p.max_lossless_offer)
+print([(t.entry_id, t.head, t.local_index) for t in r.program.tunnels], r.call_delivered)
 ```
 
 ```text
-LOSSY ['INSUFFICIENT_BANDWIDTH', 'INSUFFICIENT_BANDWIDTH'] 14 0 COMPLETE [(0, 0)]
-LOSSLESS ['INSUFFICIENT_BANDWIDTH', 'INSUFFICIENT_BANDWIDTH'] 0 0 EXHAUSTED [(0, 0)]
-0 NO_ACTIVE_WEIGHT [(1, 0)]
+3/2 1 1 6
+[(0, 0, 0), (1, 1, 0), (2, 0, 1), (3, 1, 1)] 6
 ```
 
-Both of T1's tunnels are down, so the program has no entry with a path: Lossy forwards the whole
-offer and loses it at the head (`COMPLETE`), Lossless admits nothing (`EXHAUSTED`). The Weighted
-route has an entry with a path whose only member has weight 0: `NO_ACTIVE_WEIGHT`.
+Two heads have links of 3 and 8 and two tunnels each. The link of head 0 allows tunnels of 3/2,
+which is 1 in whole units. A total of 6 gives each head 3 units, which is all that head 0 can carry,
+so the lossless bound is 6.
 
-### Flags
-
-Each flag compares the proposed installation with the previous one. `evaluate` reports
-the changes `replace` would make. `place(0)` leaves all flags false.
-
-| Flag | What changes |
-| --- | --- |
-| `routes_changed` | The ordered heads, entry kinds or routes, including duplicate entries and split members. |
-| `weights_changed` | The injection weights or any entry or split weight. A missing entry counts as weight zero. |
-| `reservations_changed` | A T1 tunnel's requested or reserved bandwidth by entry ID. A missing tunnel counts as zero. |
-
-A missing program counts as an empty one. A first nonempty program changes
-routes even at zero delivery. A controller that reroutes a source's traffic
-sets `routes_changed` even when `call_delivered` is zero. Changing only the
-amount on the same path can change just its weight.
-
-Among `FlowPolicy` calls only T1 `replace` and `evaluate` can set `reservations_changed`.
-A first T1 program with every tunnel down can leave weights unchanged. Changing
-the T2 planned size on the same routes can leave all flags false. Delivery and
-drops can also change with all three flags false.
+The plan describes the network at the time of the layout. `forward` returns it unchanged, even if
+other demands have used the capacity since:
 
 ```python
-# A first offer on a route whose only unit another demand holds.
-g = graph(5, [(0, 2, 1, 1), (0, 3, 1, 1), (2, 4, 1, 1), (3, 4, 1, 1), (1, 4, 1, 1)])
-ledger = ngc.FlowLedger(g)
-ngc.FlowPolicy(ledger, 1, 4, config(ngc.ShortestPaths())).place(1)
-pol = ngc.FlowPolicy(ledger, 1, 4, config(ngc.ShortestPaths()))
-r = pol.place(1)
-print(r.call_delivered, r.termination.name, r.routes_changed, r.weights_changed,
-      [x.delivered for x in pol.records()])
-```
-
-```text
-0 EXHAUSTED True True [0]
-```
-
-### The result
-
-`place`, `evaluate`, `replace`, `forward` and `evaluate_demand` return a `PlacementResult`.
-`apply_actions` and `evaluate_pairs` return lists of these results. `evaluate_edge_failures`
-returns a `SensitivityResult` whose `baseline` is a `PlacementResult`.
-[Priority placement](#placing-one-controlled-priority) returns one row per claim.
-
-- **This call**: `call_delivered`, `call_undelivered`, `termination`, `routes_changed`,
-  `weights_changed` and `reservations_changed` as above; `delivery_delta`, the change of the
-  delivery (for `place` it equals `call_delivered`); `call_edge_drops`, this call's drops per edge
-  as `[(EdgeId, units)]`; `call_source_drops`, the units this call lost at sources.
-- **The demand's state**: `program` (when requested: the installed `ForwardingProgram`, `evaluate`'s computed one;
-  `None` without `OutputOptions(program=True)` or before the epoch's first preparation), `plan` (T1 and T2: the
-  `TunnelPlan` of that program, [T1](#t1-tunnels-set-up-by-their-heads),
-  [T2](#t2-the-controllers-equal-tunnels); `None` for every other routing, `Pinned` included),
-  `requested` (the sum of the offers, `float('inf')` after an infinite one), `offered`,
-  `admitted`, `delivered`, `unadmitted`, `source_drops`, `edge_drops` (per edge, as
-  `[(EdgeId, units)]`), `by_source`, `by_tunnel` and `total_cost`. Finite amounts are exact Python integers. Cumulative counters may exceed 64 bits.
-- **Output selection.** The two flags are independent: with neither, `program` and `by_source`
-  are both `None`; requesting either retains only that field; requesting both retains both.
-  All aggregate values, call fields, change flags, `plan` and `by_tunnel` keep their usual
-  semantics. This applies to `place`, `evaluate`, `replace`, `forward`, every `apply_actions`
-  result and every evaluator result (sensitivity: its baseline through `EvaluationOptions.outputs`).
-  The live `policy.program`, `records()` and `record()` are independent of the output options.
-  A requested result is a snapshot: later calls or removal do not change its values.
-- **Accounting.** Lossless: `offered` is `None`, `source_drops` 0, no edge drops, `admitted =
-  delivered`, and `requested = unadmitted + delivered` for a finite offer (`unadmitted` is `None`
-  after an infinite one). Lossy: `offered` is the traffic actually sent, `admitted = offered`,
-  `unadmitted = 0`, and `offered = source_drops + sum(edge_drops) + delivered`. The cumulative
-  field `source_drops` includes all losses outside edges, including at a downstream router whose
-  explicit weights are all zero. `offered = requested` except in the first-hop experiment, where
-  `requested` is infinite and `offered` is the finite injection. `edge_flows` are carried loads
-  per edge: summing them counts every hop, not the delivery.
-- **`by_source`** is `None` unless `OutputOptions(by_source=True)` is requested; then it is a tuple of `SourceFlow` rows, one per input source in ascending node id, a
-  source outside the roster included (a zero row): `source`, `offered` (`None` when Lossless),
-  `admitted`, `delivered`, `source_drops` and `total_edge_drops` (its share of `edge_drops`). The
-  rows sum to the totals, with two exceptions, both Lossy with a positive offer: an empty roster,
-  and a forwarding whose remaining captured source weights are all 0 (the program of a controller
-  that sent nothing, such as an all-zero `WEIGHTED` one, or a mask that left only zero-weight
-  heads). In both the whole offer is the demand's `source_drops`, lost before entering, while every
-  row stays zero; read the demand's totals from the result's own fields, not from the rows.
-- **`by_tunnel`** is a tuple of `TunnelFlow` rows, one per program tunnel in ascending `entry_id`
-  (empty without tunnels): `entry_id`, `head`, `status` (`UP`; `INSUFFICIENT_BANDWIDTH` or
-  `COST_CEILING_EXCEEDED` for a tunnel T1's setup left down; `FAILED` or `BLACKHOLED` in this
-  forwarding), `assigned` (its injected share), `delivered` and `total_edge_drops`. It is another
-  view of the same traffic as `by_source`, never added to it; a head's source drops are not
-  attributed to one of its down tunnels.
-- **`total_cost`**: the controllers only, the exact `sum(cost[e] * flow[e])` of the policy's
-  allocation; `None` otherwise (T1, T2 and `Pinned` included).
-- **`marginal_cost_curve` and `min_cut`** exist only for unrestricted `CentralizedTE` with
-  `OPTIMIZED` source allocation. For every other model, for `EQUAL` or `WEIGHTED` sources or with
-  a supplied support both are `None`: the marginal costs of a flow with prescribed shares need not
-  increase, and such a flow is not the unrestricted maximum a cut certifies. For that controller
-  the call decides what is reported:
-
-  | Call | `marginal_cost_curve` | `min_cut` (when requested) |
-  | --- | --- | --- |
-  | a positive `place`, an `evaluate` or a `replace`, a zero offer included | the curve of the call's solve: of the policy's cumulative flow for `place`, of the whole offer for `evaluate` and `replace` | the cut, when the solve reached the maximum on its view; `None` when the offer stopped it below |
-  | `place(0)` | the stored curve unchanged: `None` before the epoch's first solve or forward; after a `forward`, `None` for a nonempty roster and `[]` for an empty one; otherwise the last solve's | `None` |
-  | `forward` with a nonempty roster | `None`: nothing is solved | `None` |
-  | any of these but `place(0)`, with an empty roster | `[]` (the flow is 0 and maximal) | `[]` |
-
-  With last-resort edges, the curve remains in augmentation order and reports only the ordinary
-  marginal cost. It need not increase and can include a negative marginal when admitting another
-  unit reroutes earlier flow. Multiplying each marginal by its units and summing gives ordinary
-  `total_cost`. `min_cut` still certifies the admitted maximum on the physical service view.
-
-- **Histograms for the other models.** The sum of `(min_route_cost, delivered)` over the records is
-  a histogram of delivery by each record's cheapest walk cost: the cost every unit travels at for
-  `ShortestPaths` split routing, T1 and T2, whose routes have one cost, but not for a split route
-  whose walks differ in cost.
-- **Optional outputs**, `None` unless requested through `OutputOptions(*, edge_flows=False,
-  residual=False, saturated_boundary_edges=False, edge_reservations=False, min_cut=False,
-  program=False, by_source=False)`:
-  `edge_flows` is the policy's own allocation per edge after the call (the ledger's total is
-  `carried()`); `residual` and `saturated_boundary_edges` are the ledger's after the call;
-  `edge_reservations` is the policy's own holds per edge after the call (zeros for a routing
-  without holds; the ledger's total is `reserved()`); `min_cut` follows the table above.
-- **`saturated_boundary_edges` and `min_cut` are different things.** `saturated_boundary_edges` is
-  the saturation report of [section 6](#6-the-ledger), available in every model. `min_cut`
-  (requested by `OutputOptions(min_cut=True)`, reported as the table above says) is the edges of a
-  minimum cut of the policy's service view, the one on the sources' side: the allowed edges that
-  leave the nodes the sources can still reach once the flow is maximal (counting the option to undo
-  flow on an edge), in ascending EdgeId. An edge with nothing free in the view (capacity 0, or fully used
-  by other policies) is included: it adds 0 to the cut's value and is listed because every allowed
-  edge leaving that set is listed. An edge the policy's Eligibility excludes is never listed.
-
-```python
-g = graph(4, [(0, 1, 10, 1), (1, 3, 10, 1), (0, 2, 5, 2), (2, 3, 5, 2)])
-ledger = ngc.FlowLedger(g)
-pol = ngc.FlowPolicy(ledger, 0, 3, ngc.FlowPolicyConfig(routing=ngc.CentralizedTE(source_allocation=ngc.SourceAllocation.OPTIMIZED)))
-want = ngc.OutputOptions(saturated_boundary_edges=True, min_cut=True)
-r = pol.place(12, want)
-print(r.call_delivered, r.marginal_cost_curve, r.min_cut, r.saturated_boundary_edges, r.termination.name)
-r = pol.place(float("inf"), want)
-print(r.call_delivered, r.marginal_cost_curve, r.min_cut, r.saturated_boundary_edges, r.termination.name)
-print(r.requested, r.admitted, r.unadmitted, r.total_cost)
-r = pol.forward(5, outputs=want)
-print(r.call_delivered, r.total_cost, r.marginal_cost_curve, r.min_cut)
-```
-
-```text
-12 [(2, 10), (4, 2)] None [0] COMPLETE
-3 [(2, 10), (4, 5)] [0, 1] [0, 1] EXHAUSTED
-inf 15 None 40
-5 12 None None
-```
-
-After 12 units the cheap path (cost 2) is full and the solve stopped below the maximum, so there is
-no cut; `saturated_boundary_edges` already reports the full edge 0. The second call adds 3 units at
-cost 4 and reaches the maximum of 15, at a total cost of 10 x 2 + 5 x 4 = 40. `forward(5)` sends 5
-over the installed paths by their weights 10 and 5, `H(5, [10, 5]) = (4, 1)`, at a cost of 4 x 2 + 1
-x 4 = 12; it solves nothing, so it reports no curve and no cut.
-
-### Several demands at once
-
-    apply_actions(ledger, actions, *, mode=BatchMode.ORDERED, outputs=None) -> list[PlacementResult]
-    Place(policy, offer)
-    Replace(policy, offer, *, design_demand=None)
-    Forward(policy, offer, *, black_holes=None)
-
-`apply_actions` runs the actions of several policies of one ledger as one operation and returns
-`PlacementResult` values in input order, each with the fields of that policy's scalar call
-(`place`, `replace` or `forward`). The whole list is validated first. Publication happens once
-or not at all. An exception leaves the ledger and every policy as they were. A policy appears
-at most once, and every policy belongs to `ledger`. An action is an immutable value that keeps
-its policy and black holes alive. It keeps numeric arguments as given. An offer or design demand
-of the wrong type raises `TypeError` when the action is built, and the call checks the domain.
-
-- **`BatchMode.ORDERED`** runs each action in list order exactly as its scalar call would, on the
-  state the earlier actions left (their traffic and their holds); the policies not reached yet keep
-  their old state. All actions run and normal outcomes
-  (exhaustion, source drops, a down tunnel) are kept. Earlier
-  actions are served first: on one edge of 10, an ECMP replace of 10 and then a T1 tunnel's replace
-  of 10 deliver 10 and 0, though the tunnel holds its 10, because a hold reserves setup bandwidth,
-  not service. New records take FlowIds in list order.
-- **`BatchMode.SIMULTANEOUS`** forwards every action at the same time on fixed routes, the losses
-  shared across the demands by [the loss rule](#losses-on-shared-edges). It takes `Replace` of
-  `ShortestPaths` `EQUAL` or `WEIGHTED` (its routes prepared on the list's view) and of `Pinned`,
-  and `Forward` of a computing model with an installed program; every participant is LOSSY with a finite
-  offer. Controllers compute nothing here and T1 sets nothing up: prepare them first (scalar calls
-  or an ORDERED list), then forward them; a T1 owner keeps its holds. The view is the residual
-  plus every participant's old traffic, released together: owners outside the list and orphans
-  stay as fixed load, and holds are never added. Repeating a list with the same outside load reproduces the
-  allocation. Permuting it preserves the split by policy and changes the result order. Each participant's black holes are its own:
-  what reaches one is dropped there and takes no part in sharing that edge, while the others share
-  it as usual. Removing a participant later frees only its own traffic; the others do not
-  rebalance until they are forwarded again.
-- **Outputs.** `outputs` applies to every evaluated entry. `residual` and `saturated_boundary_edges` read the
-  working state after that action (ORDERED) or after the whole list (SIMULTANEOUS: one residual for every
-  entry, each entry's boundary from its own sources and Eligibility).
-- **Validation, in this order:** the arguments' types (`TypeError`: `ledger must be a FlowLedger`,
-  `actions must be a sequence of Place, Replace or Forward (got <type>)`, `actions[<i>] must be a
-  Place, Replace or Forward (got <type>)`, `mode must be a BatchMode (got <type>)`, `outputs must be
-  an OutputOptions (got <type>)`), then the mode's value
-  (`mode: <v> is not a value of BatchMode`).
-  An empty list checks ledger usability under the gate before returning `[]`. Each action's argument
-  checks run in list order: `list policy belongs to another ledger`, `duplicate policy in list`, the
-  SIMULTANEOUS rules (`SIMULTANEOUS does not accept Place`, `SIMULTANEOUS Replace requires
-  ShortestPaths EQUAL or WEIGHTED, or Pinned`, `SIMULTANEOUS requires admission=LOSSY`,
-  `SIMULTANEOUS requires finite offers`), then the scalar call's argument checks. After all actions
-  pass, check ledger usability and every action's mutable state under the gate, in list order. Only
-  then compute anything. An error of the computation (a loss cycle that does not settle, a solver or
-  forwarding size limit, an allocation failure) publishes nothing.
-
-On one link of capacity 10, two LOSSLESS `Replace` actions asking for 6 each return deliveries of
-6 and 4. The second result is `EXHAUSTED`, both actions publish, and the link carries 10.
-
-```python
-# Two ECMP demands of 10 on one edge of 10, at the same time and one after the other.
 g = graph(2, [(0, 1, 10, 1)])
-ecmp = ngc.FlowPolicyConfig(routing=ngc.ShortestPaths(), admission=ngc.Admission.LOSSY)
-for mode in (ngc.BatchMode.SIMULTANEOUS, ngc.BatchMode.ORDERED):
-    led = ngc.FlowLedger(g)
-    a = ngc.FlowPolicy(led, 0, 1, ecmp)
-    b = ngc.FlowPolicy(led, 0, 1, ecmp)
-    res = ngc.apply_actions(led, [ngc.Replace(a, 10), ngc.Replace(b, 10)], mode=mode)
-    print(mode.name, [r.call_delivered for r in res], [r.call_edge_drops for r in res])
-
-# Edges 0: 0 -> 2 of 5, 1: 1 -> 2 of 10, 2: 2 -> 3 of 10; a from 0 and b from 1, 5 each.
-g = graph(4, [(0, 2, 5, 1), (1, 2, 10, 1), (2, 3, 10, 1)])
-led = ngc.FlowLedger(g)
-a, b = (ngc.FlowPolicy(led, s, 3, ecmp) for s in (0, 1))
-out = ngc.OutputOptions(residual=True, saturated_boundary_edges=True)
-for r in ngc.apply_actions(led, [ngc.Replace(a, 5), ngc.Replace(b, 5)],
-                           mode=ngc.BatchMode.SIMULTANEOUS, outputs=out):
-    print(r.call_delivered, r.residual.tolist(), r.saturated_boundary_edges)
+ledger = ngc.FlowLedger(g)
+t2 = ngc.FlowPolicy(ledger, 0, 1, ngc.FlowPolicyConfig(routing=ngc.CentralizedTE(
+    source_allocation=ngc.SourceAllocation.EQUAL, tunnel_count=ngc.TunnelCount(2))))
+print(t2.replace(0, design_demand=float("inf")).plan.max_lossless_offer)
+ngc.FlowPolicy(ledger, 0, 1, config(ngc.ShortestPaths())).place(8)
+r = t2.forward(10)
+print(r.call_delivered, r.plan.max_lossless_offer)
 ```
 
 ```text
-SIMULTANEOUS [5, 5] [[(0, 5)], [(0, 5)]]
-ORDERED [10, 0] [[], [(0, 10)]]
-5 [0, 5, 0] [0]
-5 [0, 5, 0] [2]
+10
+2 10
 ```
 
-At the same time the edge shares its 10 between the two demands; one after the other the first
-takes it all. In the second list both entries report the residual after the whole list, and each
-its own boundary: a's source reaches nothing beyond its full edge 0, b's reaches node 2, whose exit
-is full.
+The next example uses a finer resolution, 16 tunnels, and a replay after a failure:
+
+```python
+q = 2.0 ** -12
+g = ngc.Graph(4, edge_sources=[0, 0, 1, 2], edge_destinations=[1, 2, 3, 3], edge_capacity_units=ngc.to_units([2, 10, 2, 10], q),
+              edge_costs=[1, 1, 1, 1], resolution=q)
+te16 = ngc.FlowPolicyConfig(routing=ngc.CentralizedTE(source_allocation=ngc.SourceAllocation.EQUAL,
+                                                     tunnel_count=ngc.TunnelCount(16), prefer_headroom=True),
+                            admission=ngc.Admission.LOSSY)
+pol = ngc.FlowPolicy(ngc.FlowLedger(g), 0, 3, te16)
+r = pol.replace(49152, outputs=ngc.OutputOptions(program=True))
+p = r.plan
+print(p.max_bandwidth_per_tunnel, p.planned_bandwidth_per_tunnel, p.max_fractional_bandwidth_per_tunnel, p.max_lossless_offer, r.call_delivered)
+print(p.total_planned_bandwidth, p.total_tunnel_cost, p.headroom_penalty, p.heads_with_capacity, p.insufficient_resolution)
+print([t.edges for t in r.program.tunnels][:3], [t.planned_bandwidth for t in r.program.tunnels][:3])
+fail = g.eligibility(excluded_edges=[2])
+replay = ngc.FlowPolicy(ngc.FlowLedger(g), 0, 3,
+                        ngc.FlowPolicyConfig(routing=ngc.Pinned(pol.program), admission=ngc.Admission.LOSSY),
+                        eligibility=fail)
+s = replay.replace(49152)
+print([t.status.name for t in s.by_tunnel][:3], s.call_delivered)
+```
+
+```text
+2925 2925 20480/7 46812 47104
+46800 32 73610035200 (0,) False
+[(0, 2), (0, 2), (1, 3)] [2925, 2925, 2925]
+['FAILED', 'FAILED', 'UP'] 40960
+```
+
+The branches have capacities of 8192 and 40960 units. Two tunnels go on the narrow branch and 14 on
+the wide one, which limits the common size to 40960/14 = 20480/7, or 2925 whole units. The offer of
+49152 gives each tunnel 3072. The narrow branch carries its 6144, and the wide one is offered 43008
+and carries 40960, for a total of 47104. In the replay, the two tunnels of the failed branch are
+`FAILED`, and the head sends everything over the other 14.
+
+**A support** restricts every step to the edges of a `PredecessorDAG`, as if all the other edges
+were excluded:
+
+```python
+sup = graph(2, [(0, 1, 6, 1), (0, 1, 6, 1), (0, 1, 100, 2)])
+support = ngc.PredecessorDAG.from_csr(sup, [0, 0, 2], [0, 0], [0, 1])
+on_support = ngc.CentralizedTE(source_allocation=ngc.SourceAllocation.EQUAL, support=support,
+                               tunnel_count=ngc.TunnelCount(2))
+for mask in (None, sup.eligibility(excluded_edges=[1])):
+    pol = ngc.FlowPolicy(ngc.FlowLedger(sup), 0, 1, ngc.FlowPolicyConfig(routing=on_support), mask)
+    r = pol.replace(float("inf"), outputs=ngc.OutputOptions(program=True))
+    print(r.plan.max_bandwidth_per_tunnel, [t.edges for t in r.program.tunnels], r.plan.max_lossless_offer)
+```
+
+```text
+6 [(0,), (1,)] 12
+3 [(0,), (0,)] 6
+```
+
+The support contains the two cheap links. Each gets one tunnel, and when the second link is
+excluded, both tunnels use the first. The third link is never used, although it has the most
+capacity.
+
+**Which links form a tunnel.** The layout decides how many tunnels each link carries. The links are
+then joined into paths in a fixed way: for each head in ascending node ID, a path follows the
+remaining tunnels at every hop to the lowest next node ID and then to the link that comes first in
+the input. Finally, the paths of each head are numbered in the order of their EdgeId sequences. The
+pairing determines which tunnels fail together:
+
+```python
+g = graph(3, [(0, 1, 5, 2), (0, 1, 5, 1), (1, 2, 5, 1), (1, 2, 5, 1)])
+names = ["a1", "a2", "b1", "b2"]
+links = [names[i] for i in g.input_positions()]
+claim = ngc.Claim(0, 2, 10, two.routing, lsp_sets={0: [0]})
+placed = ngc.place_priority(g, {0: claim}, lsp_sets={0: ngc.LspSet(0, 2, two.routing)},
+                            outputs=ngc.OutputOptions(program=True))
+print([[links[e] for e in t.edges] for t in placed.rows[0].program.tunnels])
+for failed in [("a1", "b1"), ("a1", "b2")]:
+    down = g.eligibility(excluded_edges=[links.index(name) for name in failed])
+    print(ngc.replay_forwarding(g, placed, down=down)[0].delivered)
+```
+
+```text
+[['a2', 'b2'], ['a1', 'b1']]
+5
+0
+```
+
+The two tunnels pair `a1` with `b1` and `a2` with `b2`, following the order of the input. If `a1`
+and `b1` fail, only one tunnel is lost and half of the traffic arrives. If `a1` and `b2` fail, both
+tunnels are broken.
+
+**Exact rules for equal layouts.** If two layouts have the same number of marked edges, cost and
+penalty, the controller uses the one found by adding the tunnels one at a time. Each addition takes
+the cheapest change to the layout, where rerouting an earlier tunnel is allowed. Changes of equal
+price are ordered by the number of edges and root or destination arcs they touch, then by the
+smallest sequence of keys: `(0, EdgeId, direction)` for an edge, `(1, head, direction)` for the
+start at a head and `(2, destination, direction)` for the end at a destination, where the direction
+is 0 for adding and 1 for removing. On a link of capacity `B` with free capacity `V`, the `j`-th
+tunnel of size `u` adds the penalty `floor(2^32 * (B - V + j * u) / B)`. A link marked as
+[headroom-exempt](#the-graph) adds none.
+
+## Priorities
 
 ### Placing one controlled priority
 
-Use `place_priority` when several claims of the same priority compete for bandwidth.
-Decide which claims belong together before calling it. Unfinished claims take
-turns of one unit each. This rule does not compute a joint max-min allocation
-over routes. The call takes a graph and two budgets and needs no ledger.
+`place_priority` places several demands of the same priority fairly, unit by unit. It works on a
+graph and two capacity budgets and does not use a ledger.
 
     Claim(sources, destinations, offer, routing, *, eligibility=None, lsp_sets=None,
           synthetic_ingress=())
     place_priority(graph, claims, *, lsp_sets=None, service=None, reservable=None, outputs=None)
 
-`claims` maps distinct ranks in `[0, 2^63)` to `Claim` values. Pass a routing
-model directly. Each offer must be a whole number in `[0, 2^62)`. The smallest
-Webster key `(2*x + 1) / (2*a)` gets the next turn, where `x` is the grant so far
-and `a` the offer. Lower rank wins ties. On a link of capacity 9, two claims asking
-for 10 alternate until the lower rank gets the ninth unit.
+`claims` maps a rank, which is a nonnegative integer, to each `Claim`. A claim has a finite offer
+and a routing model, which is passed directly without a `FlowPolicyConfig`, since a priority is
+always lossless. T1 and T2 routing has to be put into [LSP sets](#shared-lsp-sets).
+
+The claims take turns of one unit. The next turn goes to the claim with the smallest
+`(2x + 1) / (2a)`, where `x` is what it has received and `a` is its offer (Webster's method), and
+ties go to the lower rank. Claims thus fill in proportion to their offers until something limits
+them.
 
 ```python
 g = graph(2, [(0, 1, 9, 1)])
@@ -2685,67 +2320,48 @@ print(lower.rows[0].admitted)
 0
 ```
 
-`PriorityPlacement.rows` is read-only and follows claim rank. Each budget starts at
-the graph capacities unless supplied in EdgeId order, within the physical capacity
-of each edge. Pass **both** remaining budgets to the next priority. Here all service
-is used and all reservation bandwidth remains, so the next claim receives nothing.
+Two claims of 10 compete for a link of 9 and alternate until the claim of lower rank gets the ninth
+unit.
 
-For fixed weighted routes with explicit zero-weight rows, `call_path_refused`
-counts units beyond the largest prefix whose split delivers all units with
-unlimited service. Other unadmitted units can be due to service competition
-or link capacity. The count uses the same fixed routes and integer splits as
-the placement.
+`PriorityPlacement.rows` maps each rank to a `PlacementResult`. `service` and `reservable` are the
+capacity and the reservable bandwidth that remain. Pass both to the call for the next priority; if
+you omit them, a call starts from the capacities of the graph. In the example no service is left, so
+the claim of the lower priority gets nothing.
 
-**Rounds.** A failed turn stops that claim for the round. A controller can reroute
-its own traffic while protecting the peak load it has used on each directed edge.
-After a round release unused peaks and retry unfinished claims in key and rank order.
-On its first returning turn a controller keeps a rebuilt solution only if it can
-add the next unit. Stop when every claim is satisfied or a round grants nothing.
+If a claim cannot use its turn, it stops for the current round while the others continue. At the end
+of a round, all unfinished claims try again, and the call ends when every claim is satisfied or a
+whole round grants nothing. A controller can reroute its own traffic to fit another unit. During a
+round it keeps the capacity of the edges it has used, and at the end of the round it releases what
+it no longer needs.
 
-Turn order can limit total delivery. Suppose A can use either of two unit-capacity
-links to different destinations and B can use only the cheaper one. Each asks for
-one unit. If controller A takes the cheaper link first, B receives nothing. A joint
-optimizer could send A to the other destination and serve both.
+The turns share capacity fairly, but they do not maximize the total. Suppose that claim A can use
+either of two links to different destinations, claim B only the cheaper one, and each link has room
+for one unit. If A takes the cheaper link first, B receives nothing, although both could have been
+served.
 
-For unrestricted controllers with optimized sources, the marginal curve records
-accepted augmentations in order, coalescing adjacent equal ordinary costs. A successful
-rebuild replaces the previous prefix. The curve integrates to the installed ordinary
-cost and reflects the budgets available during admission.
+If `EXPLICIT` weights leave a router without a usable next hop, the row's `call_path_refused` counts
+the units that the routes would refuse even with unlimited capacity. All other unadmitted units are
+due to capacity or competition.
 
 ### Shared LSP sets
 
-A label-switched path (LSP) is a tunnel. To share tunnels among claims, put the T1
-or T2 routing on `LspSet(sources, destinations, routing, *, eligibility=None)`.
-Each set has one destination. Pass `place_priority` a mapping from set ranks in `[0, 2^63)`
-to sets. Each claim's `lsp_sets` maps physical source IDs to lists of set ranks.
-A set's tail must be a destination of every member claim. The set uses the intersection
-of its own restrictions and all members' restrictions. Use separate sets for incompatible paths.
-For a synthetic head, `synthetic_ingress` lists the leading EdgeIds that connect it
-to the physical sources. This option requires an LSP set or a pinned tunnel program.
-For a pinned program the edges must lead from its single head to distinct physical
-sources and cover every up tunnel's first edge, even when capture is off.
+A label-switched path (LSP) is a tunnel. `LspSet(sources, destinations, routing, *,
+eligibility=None)` describes a set of T1 or T2 tunnels to one destination that several claims share.
+`place_priority` takes the sets by rank in `lsp_sets`, and each claim's own `lsp_sets` maps a source
+to the ranks of the sets it uses. The destination of a set must be a destination of all its member
+claims. A set avoids everything that it or any of its members excludes, so use separate sets for
+claims with incompatible restrictions.
 
-- Plan sets in rank order. The design demand counts the eligible full offer for each
-  set. Zero design installs no slots. A claim using tunnel routing directly without
-  a set raises `ValueError`.
-- T1 first tries each requested width on the shared planning budget. If it fails,
-  the set can try the largest legal width up to that request on its own budget.
-  Up slots have equal weight and hold only actual traffic. Before reserving a slot,
-  each link must have at least `max(slot load, min_unreserved_bandwidth)` unreserved.
-  Subtract only the load. A link with 5 units free and a minimum of 5 can reserve
-  all 5 for one slot. Planning widths do not cap traffic.
-- T2 reserves nothing. Its lossless bound describes the selected program on the
-  priority's initial service budget.
-- `OutputOptions(program=True)` captures forwarding and exposes a read-only
-  `lsp_plans` mapping in set rank order. A claim bound to one set also has that
-  plan in `row.plan`. A claim bound to several has no single plan. Tunnel IDs
-  match `row.by_tunnel`. T1 bandwidth shows the full physical hold once per slot,
-  even for a member using only part of it. A zero-offer member can inspect the same
-  slots. Design demand and each head’s share use 128-bit counters in C++, exact integers
-  in Python. Without capture, `lsp_plans` is empty and shared programs and plans are absent.
+The sets are planned in rank order. The design demand of a set is the sum of the offers that may use
+it, and a set without demand gets no tunnels.
 
-Here two claims use the same three T1 tunnels. Each sends one unit, leaving a spare
-tunnel. After link 0 fails, the head switches to the two survivors.
+- **T1 sets** hold only the traffic that their tunnels actually carry. The planned width only
+  selects the paths. If the requested width does not fit beside the other sets, a set can plan the
+  largest width that would fit on its own. Before a tunnel takes traffic, every link on its path
+  must have unreserved bandwidth of at least the load and of at least `min_unreserved_bandwidth`,
+  but only the load is held.
+- **T2 sets** hold nothing. The `max_lossless_offer` of their plan refers to the capacity at the
+  start of the priority.
 
 ```python
 g = graph(2, [(0, 1, 1, 1), (0, 1, 1, 2), (0, 1, 1, 3)])
@@ -2764,300 +2380,41 @@ print([r.edge_flows for r in ngc.replay_forwarding(g, p, down=down, switchover=[
 [((1, 1),), ((2, 1),)]
 ```
 
-Pass the captured priority itself to [`replay_forwarding`](#per-device-reaction-with-fixed-injection)
-on the original graph. This preserves the distribution across shared sets. The replay
-redistributes each set's original entitlement once, without admission or new holds.
-After Python argument conversion, replay checks graph ownership first. A priority placed on another graph raises
-`ValueError("priority belongs to another graph")`. On the original graph, a missing
-capture raises `ValueError("priority was not captured")`. A captured priority then checks
-`down`, `local_repair`, `switchover`, the capacity sequence length and the capacity values in
-that order.
-If a claim sends traffic through one active tail to another, replay rejects contention
-on a link used by that row when several rows use the link and traffic drops there
-with `ContendedThroughTailError` (a `ValueError`). Its `edge` is the lowest such
-EdgeId and `claims` lists the ranks with traffic carried or dropped there in
-ascending order (a tuple in Python).
+Two claims of one unit share three tunnels over three links of 1. Each unit takes a tunnel of its
+own, and the third stays free. When the first link fails, the head switches over to the other two
+tunnels, and both units arrive.
 
-### Configuration and call errors
+`OutputOptions(program=True)` captures the forwarding of the priority. `lsp_plans` then maps each
+set to its plan, and a claim that uses a single set also has that plan in its row. The hold shown
+for a shared T1 tunnel is the whole hold, even for a claim that uses only part of it.
 
-These are the checks of a configuration and of a call, with their texts, in the order they run.
-The first that fails is reported, before any work and with nothing changed, a zero offer included.
-[Exception classes](#exception-classes) gives the rule for `TypeError` and `ValueError`.
+Pass the captured result to [`replay_forwarding`](#per-device-reaction-with-fixed-injection) on the
+same graph to study a failure; its results then follow the claims in rank order. The replay
+redistributes the traffic of each set over its remaining tunnels without admitting anything again.
+One case is refused with `ContendedThroughTailError`: a claim sends traffic through the destination
+of one of its active sets to another destination, and several claims compete for a link on its way
+that drops traffic. Its `edge` is the link and `claims` lists the ranks involved.
 
-**At construction** (`TypeError` unless stated):
+If a claim's sources are pooled behind one artificial node, `synthetic_ingress` lists the edges from
+that node to the physical sources. This works with LSP sets and with a pinned tunnel program, whose
+tunnels must all start on these edges.
 
-- An unknown keyword (also every field that belongs to another model, such as `allocation` on
-  `FlowPolicyConfig` or `source_allocation` on `DistributedTE`), a missing required argument
-  (`routing`, `tunnel_count`, `CentralizedTE`'s `source_allocation`, `program`), `None` where none
-  is allowed, and a value of the wrong type raise `TypeError` before any policy exists.
-- `last_resort` other than an `Eligibility` or `None` raises
-  `TypeError('last_resort must be an Eligibility or None')`.
-- A bool field (and a bool search option) takes only a `bool` or a `numpy.bool_`, known by its
-  type: `multipath=None`, `multipath=1` and an object with `__bool__` are `TypeError`.
-- An integer field of a configuration value (`TunnelCount` `per_head`, `AbsoluteCost` `cost`,
-  `min_unreserved_bandwidth`, a `RouteDefinition`'s `head` and `weight`) given a value of another
-  type raises `TypeError` (`TunnelCount per_head must be an integer (got bool)`); an integer
-  outside 64 bits raises `ValueError` (`TunnelCount per_head = <v> is out of range [...]`).
-- An `edge_weights` that is not a 1-D sequence of integers (a scalar, a string, a 2-D array, a
-  bool or float array, a bool or float entry) raises `TypeError`
-  (`edge_weights[0] must be an integer (got bool)`); an entry beyond 64 bits raises
-  `ValueError('edge_weights[<i>] must be an integer in [0, 2^62)')`.
-- `source_weights` is converted as `edge_weights` is, in three passes over the whole vector, each
-  reporting its first defect. First the shape: an array of another rank, a string, bytes or a
-  non-sequence, then an entry that is itself a sequence. Then the entry types:
-  `source_weights[<i>] must be an integer (got <type>)` (`TypeError`). Last, an integer that does
-  not fit in signed 64 bits: `source_weights[<i>] must be an integer in [0, 2^62)` (`ValueError`;
-  an unsigned array is checked like any other). So `[1.5, [1]]` fails on entry 1's shape, and
-  `[2**64, 1.5]` on entry 1's type. Any sequence of integers is accepted, a `range` or a tuple
-  too.
+## The shortest-path cache
 
-**When a policy or an evaluator uses the configuration** (`ValueError`). The model matrix, in the
-order checked:
+A `ShortestPathCache(graph)` saves repeated searches when many `ShortestPaths` demands lead to the
+same destinations. It stores the complete shortest-path DAG for a combination of destination set,
+search direction and `Eligibility`. Each demand applies its own tie rule and parallel-edge choice to
+it, so demands with different options share an entry. Use one cache for a series of calculations on
+one graph and drop it afterwards.
 
-1. the enumeration values (`admission`, then the model's `allocation`, `source_allocation`,
-   `weight_basis`, `tie_break`), each `<field>: <v> is not a value of <Enum>` (reachable with a
-   value built from an integer);
-2. the route allocation and the source allocation: first `source_allocation=WEIGHTED requires
-   CentralizedTE without tunnel_count`; then `ShortestPaths with EQUAL or WEIGHTED requires
-   source_allocation=EQUAL`; for T2, `CentralizedTE with tunnel_count and several sources requires
-   source_allocation=EQUAL` (`OPTIMIZED` with more than one input source, counted after removing
-   repeats and before any Eligibility; with one source it is the same calculation as `EQUAL`);
-3. the admission: `ShortestPaths OPTIMIZED requires admission=LOSSLESS`; `CentralizedTE without
-   tunnel_count requires admission=LOSSLESS`;
-4. the route choice: `ShortestPaths tie_break requires multipath=False or parallel_edges=False` (a
-   `HIGHER_*` rule with every route and every parallel edge kept, also for `OPTIMIZED`, whose route
-   the rule selects); then the **pooled single-path rule**: `ShortestPaths with multiple input
-   sources requires tie_break=FEWER_HOPS when multipath=False` (more than one input source, counted
-   after removing repeats and before any Eligibility: a bottleneck choice could differ per source
-   at a router the sources share);
-5. `prefer_headroom requires tunnel_count`;
-6. the weights: `weight_basis requires allocation=WEIGHTED`; `weight_basis=EXPLICIT requires
-   edge_weights`; `edge_weights require weight_basis=EXPLICIT`; for CentralizedTE,
-   `source_allocation=WEIGHTED requires source_weights` and `source_weights require
-   source_allocation=WEIGHTED`;
-7. last, a cache given to a model that does not read one: `<DistributedTE or CentralizedTE or
-   Pinned> does not use ShortestPathCache` (only `ShortestPaths` reads a `ShortestPathCache`).
+`ShortestPaths` policies read the cache when they are built, and evaluators read it for each task.
+Other models refuse a cache.
 
-Then each model's own fields: the tunnel count in `[1, 10000]` (`tunnel count must be in [1,
-10000]`; `TunnelCount(per_head)` itself takes any 64-bit integer); for T1 an "up to" count
-(`DistributedTE requires an exact tunnel count`), then the ceiling (`cost_ceiling AbsoluteCost
-cost must be >= 0 (got <c>)`, `cost_ceiling CostStretch factor must be >= 1 (got <n>/<d>)`), then
-`min_unreserved_bandwidth must be an integer in [0, 2^62)`; `edge_weights`' length and entries
-(`edge_weights: expected <E> entries`, `edge_weights[<i>] must be an integer in [0, 2^62)`).
-Then `source_weights`: its length against the graph's node count
-(`source_weights: expected <N> entries`), then every entry in node id order
-(`source_weights[<i>] must be an integer in [0, 2^62)`). Each weight is bounded; their sum may
-exceed 64 bits.
-
-**`FlowPolicy` construction**, in this order:
-
-1. the endpoint sets (empty, out of range, the lowest node in both);
-2. the graph of each object the policy is given: the `Eligibility` (`foreign Eligibility: built
-   for another graph`), the program (`program belongs to another graph`), the support (`support
-   belongs to another graph`, with or without a tunnel count, an empty support included), the
-   `ShortestPathCache` (`foreign ShortestPathCache: bound to another graph`), the black holes
-   (`black_holes belongs to another graph`), then a TE model's `last_resort`
-   (`last_resort belongs to another graph`, then `last_resort must mark directed edges, not nodes`);
-3. the model matrix and the models' fields above;
-4. the tunnel limit (T1, T2: the roster's heads times the tunnel count, for "up to" the largest
-   count, is at most 2^30 - 1: `tunnel limit exceeded: <H> heads x <N> tunnels > 1073741823`; no
-   tunnel is made at construction);
-5. `Pinned`'s endpoints (`program endpoints do not match policy endpoints`; any number of each).
-
-**Calls.**
-
-- `evaluate` and `replace` check the offer (`offer must be an integer in [0, 2^62) or permitted
-  +inf`), then a Lossy `+inf` (`LOSSY forwarding requires a finite offer`), then the design
-  demand: the routing (`<model> does not accept design_demand`, the model `ShortestPaths`,
-  `CentralizedTE` or `Pinned`), its domain (`design_demand must be an integer in [0, 2^62) or
-  permitted +inf`), its finiteness for T1 (`DistributedTE requires a finite design demand`, also
-  for an infinite offer without a design).
-- `forward` checks, in order: `Pinned forwards with replace`; the offer; a Lossy `+inf`
-  (`LOSSY forwarding requires a finite offer`, as for `evaluate`, `replace` and Lossy `Pinned`);
-  the black holes' type and graph (`black_holes belongs to another graph`); then, under the ledger
-  gate, `forward requires an installed program` (also after `remove()`).
-- `place`'s checks are in [the placement call](#the-placement-call), and a list's in
-  [several demands at once](#several-demands-at-once).
-
-## 8. Failures, threads and lifetimes
-
-If a public call fails, it publishes no partial result and leaves ledgers and policies unchanged.
-The caller's thread receives one exception. Workers join first, and no exception escapes a worker. If several pairs or candidates fail,
-the error with the lowest failing index wins. Two limits apply to this guarantee.
-
-- **Python object allocation.** Some allocations inside pybind11 can crash the process
-  on memory exhaustion. Such a failure never leaves library state partially updated.
-  These allocations include constructing a bound object, parsing keyword arguments
-  and wrapping some return values, such as `PredecessorDAG.from_csr` and `Graph.eligibility`.
-  Core checks result construction for searches, path resolution, program factories, policy
-  operations, `apply_actions` and the three evaluators. Field and property reads, value
-  representations, record reads, `FlowLedger.graph()` and `Eligibility.intersect` also use
-  checked paths. Allocation failure in these checked paths raises `MemoryError`.
-- **Supplied shortest-path cache.** When a call fails
-  after some cache lookups succeeded (a policy constructor failing after its lookup, an evaluator
-  failing midway), a building cache keeps those complete entries and their statistics. It never holds a
-  partial entry, every value it handed out stays valid, and a kept entry never changes any later
-  result. A failed search or insertion counts one miss. Invalid queries count nothing.
-  A frozen cache keeps its entries. A failed call changes none of its statistics except for
-  one miss when the call raises `ShortestPathCacheMiss`.
-
-### Sharing state between threads
-
-- **Threads and the global interpreter lock (GIL).** Each ledger has one native lock (the gate) protecting its projections and every
-  bound policy, including reads, lists, removal and policy destruction. Calls on one ledger take
-  effect one at a time; different ledgers can compute in parallel. Native work releases the GIL,
-  including policy calls, searches, factories and array conversions. Immutable reads keep the GIL
-  and take no gate: graph, mask, route, program, configuration and result fields, `policy.config`,
-  cache `graph_uid()` and `stats()`. Each statistics field is read atomically, without promising a
-  consistent snapshot of all fields.
-- **Python and the native locks.** Python conversions and callbacks (an argument's `__index__`,
-  `__eq__`, `__hash__`, `repr`) run with no native lock held. Waiting for a ledger gate or a cache
-  lease releases the GIL, or detaches the thread state on free-threaded Python. Native checks that
-  grow with the input release the GIL too: the tunnel-limit roster search of policy construction and
-  of the evaluators (once per pair of `evaluate_pairs`), and `from_routes`' walk of each supplied
-  `PredecessorDAG`. A call takes at most one cache lease, then the ledger gate.
-- **Results and publication.** A call that publishes (a scalar call, a list, an evaluator, a
-  policy's construction) builds every Python result object it returns before it changes
-  anything, so a failure there (`MemoryError`) never leaves a published change behind. A call that
-  publishes nothing (a read, a search, a factory) builds its result after releasing every lock,
-  from a copy it owns.
-- **Validation passes.** In the documented validation order, all argument and immutable checks
-  precede all mutable-state checks. Thus an invalid offer or foreign black holes precede
-  `forward requires an installed program`; a later invalid list action precedes an earlier
-  action's epoch error. Installed programs, finite `place` calls after infinity, requested limits,
-  cache mode, ledger usability and identity availability are checked under the gate or lease,
-  in their documented order, action by action. No list action computes before both passes finish.
-- **Free-threaded Python.** The cp314t build follows the same concurrency rules. It detaches its
-  Python thread state before waiting for a gate or lease. A call still converts its arguments and
-  copies every borrowed array before taking any lock; changing an argument object from another
-  thread while a call converts it is the caller's race.
-- **Lifetimes.** The graph outlives the ledger, the ledger outlives its policies; Python keeps
-  the graph, ledger, Eligibility and cache alive while a policy needs them.
-- **Immutable values.** The configuration values (`FlowPolicyConfig`, the four models,
-  `TunnelCount`, `AbsoluteCost`, `CostStretch`, `OutputOptions`, `EvaluationOptions`,
-  `RouteDefinition`), the search options (`SpfOptions`, `KspOptions`) and the actions of a list
-  (`Place`, `Replace`, `Forward`) have read-only fields: no option object changes after it is
-  built. A policy validates its configuration once and keeps that snapshot (`policy.config`); an
-  evaluator validates and copies its options at call entry, and `apply_actions` its actions.
-
-```python
-g = graph(4, [(0, 1, 10, 1), (1, 3, 10, 1), (0, 2, 2, 1), (2, 3, 2, 1)])
-ledger = ngc.FlowLedger(g)
-pol = ngc.FlowPolicy(ledger, 0, 3, config(ngc.ShortestPaths()))
-print(pol.place(float("inf")).call_delivered)
-try:
-    pol.place(1)          # a finite offer after +inf in the same epoch
-except ValueError:
-    print("ValueError; unchanged:", pol.delivered(), ledger.carried().tolist())
-```
-
-```text
-5
-ValueError; unchanged: 5 [3, 2, 3, 2]
-```
-
-### Exception classes
-
-An unsupported Python type raises `TypeError`. A value outside the accepted
-domain raises `ValueError`. The message can be the same for both. For example,
-a boolean offer has the wrong type, while a finite floating-point offer has
-an invalid value for a policy call.
-
-| Input | Accepted | Common error |
-| --- | --- | --- |
-| Count, node or edge ID, FlowId component or integer amount | An integer or a value with `__index__`, including NumPy integers | A boolean or float raises `TypeError`. An out-of-range integer raises `ValueError`. |
-| Policy offer or design demand | Integer units, or `float('inf')` where permitted | NaN, negative infinity and finite floats raise `ValueError`. An explicit evaluator offer must be finite. |
-| Resolution | Python or NumPy integer or floating scalar | A zero-dimensional array raises `TypeError`. A number outside the allowed powers of two raises `ValueError`. |
-| Physical values for `to_units` | The same scalar types, a sequence of those values or an integer or floating-point NumPy array of rank 0 or 1 | A boolean, masked entry, `Decimal` or `Fraction` raises `TypeError`. See the [conversion limits](#the-conversion-exactly). |
-| Integer vector | A one-dimensional sequence or NumPy integer array | Wrong rank, nested entries and non-integers raise `TypeError`. Wrong length and out-of-range values raise `ValueError`. |
-| Boolean option | `bool` or `numpy.bool_` | Other values, including 0 and 1, raise `TypeError`. |
-| Stretch factor | A [fraction or integer](#cost-ceilings-and-the-exact-stretch) | A floating-point factor raises `TypeError`. |
-
-Physical inputs accept `int` and `float` subclasses by value. Having only
-`__float__`, `__index__` or `__array__` does not qualify an object as a physical
-number. Integer readers propagate exceptions raised by `__index__`.
-
-A missing required argument or unknown keyword raises `TypeError`. An invalid
-combination, foreign object or call in the wrong state raises `ValueError`.
-Other exceptions have more specific meanings.
-
-- `ForwardingConvergenceError` is a `RuntimeError` for a [two-state cycle](#losses-on-shared-edges)
-  or an exhausted round limit.
-- `ShortestPathCacheMiss` is a separate exception for a missing frozen entry.
-- `MemoryError` indicates a checked allocation failure.
-- `RuntimeError` indicates an internal invariant failure or exhausted identity counter.
-
-### Limits that refuse a call
-
-Each of these raises before anything changes.
-
-| Limit | What it counts | Error |
-| --- | --- | --- |
-| a flow solve (`CentralizedTE` routing, the `OPTIMIZED` allocation and the evaluators that use them) | at most `INT32_MAX - 2` nodes, and at most `2^30 - 1` edges, sources and destinations together. A `CentralizedTE` solve counts the graph's nodes, the eligible edges, the roster sources and the eligible destinations; a `ShortestPaths` `OPTIMIZED` solve counts the nodes of its route's edges and endpoints, those edges, its sources and its destinations | `ValueError('flow solver node limit exceeded')`, `ValueError('flow solver arc limit exceeded')` |
-| a `LOSSY` forwarding | each at most `2^31 - 1`, checked in this order: `entry` (the forwarded program entries), `occurrence` (every link visit of every entry: a tunnel's path length, a split route's member links), `router` (the routers of split routes), `event` (the links that can drop plus the routers, counted on the actual traffic, each demand's stopped at its own black holes) and `dependency` (the arcs between events). A list of several demands counts its one joint network, every participant together | `ValueError('forwarding <counter> limit exceeded: <n> > 2147483647')` with the exact count `<n>` |
-| cumulative counters (requests, `offered`, drops) | below `2^127` ([section 1](#the-conversion-exactly)) | `ValueError('<counter> limit exceeded')` |
-| policy identifiers of a ledger | at most `2^63 - 1` | `RuntimeError('policy identity limit exceeded')` |
-| FlowId counters of a ledger | at most `2^63 - 1`; a publication's new records counted together, a list's included | `RuntimeError('record identity limit exceeded')` |
-| identities of graphs, ledgers and masks in the process | at most `2^63 - 1` (0, the all-allowed mask's, is never issued) | `RuntimeError('object identity limit exceeded')` |
-
-The flow solver's node limit is just over two billion nodes. Its arc limit
-is about one billion edges and endpoints combined, so large source and
-destination sets also count toward it.
-
-## 9. The shortest-path cache
-
-Many placements need the same static shortest-path DAG toward the same
-destinations. A `ShortestPathCache` remembers those DAGs for one graph. It stores the full DAG and
-applies each caller's route choice afterwards, so one entry serves every route choice. A cache is either
-building (one writer adds entries) or frozen (read-only, shared by many threads, and a miss is an
-error).
-
-- **Binding and key.** `ShortestPathCache(graph)` is bound to one graph (`graph_uid()`). The key is
-  `(the root set as a sorted set, the direction, the Eligibility uid)`. The value is the full
-  static shortest-path DAG: the DAG of every equal-cost walk (`multipath=True`,
-  `parallel_edges=True`) with no residual, edges of capacity 0 included. Values are
-  immutable and stay valid after `clear()` and after the cache is destroyed.
-- **The route choice is never cached.** The single path and the member rule are applied when a
-  program is prepared, on the cached DAG, reading the scores of `HIGHER_AVAILABLE_CAPACITY` and
-  `HIGHER_HEADROOM` from the residual at that moment and `HIGHER_CAPACITY` from static capacities.
-  Because the cached DAG keeps every equal-cost parallel member, a member that a static choice
-  would have dropped is still available when its residual makes it the right one.
-- **Who reads it.** `ShortestPaths` policy construction reads the cache (keyed by its destination
-  set, reverse direction, and Eligibility uid) and retains the support DAG. Later scalar calls and
-  lists use that retained support without a cache lease. The evaluators read their supplied cache
-  when they run a `ShortestPaths` configuration. The other models do not read it and reject a
-  supplied cache (`ValueError`, for example `CentralizedTE does not use ShortestPathCache`), as the
-  last check of the model matrix.
-
-| Operation | Building | Frozen |
-| --- | --- | --- |
-| lookup hit | returns the value | returns the value; safe from many threads |
-| lookup miss | searches, inserts, returns | raises `ShortestPathCacheMiss` |
-| `freeze()` | becomes frozen | no effect |
-| `clear()` | empties the cache; hit and miss counters persist | `ValueError` |
-| `thaw()` | no effect | waits for active calls, then becomes building |
-| destruction | callers keep it alive during calls | callers keep it alive during calls; returned values stay valid |
-
-- **Leases.** A lease controls access to the cache. Each building call owns one exclusive lease for its whole computation; frozen
-  calls own shared leases. `freeze()`, `thaw()` and `clear()` take exclusive admission and wait
-  for active calls. Admission is FIFO: a queued lifecycle call cannot be overtaken by later
-  builders or readers. Evaluator workers borrow their outer call's lease and never acquire it
-  again. The cache lease precedes any ledger gate.
-- **Statistics.** `stats()` returns `hits`, `misses`, `entries`, `bytes` (the entries' retained
-  arrays, without container overhead) and `live_values` (values alive anywhere, cache entries
-  included). Each field is atomic; together they are not one consistent snapshot. An invalid
-  query (foreign graph, bad root) counts nothing. A frozen cache's statistics follow the public
-  call: its hits count only when the call succeeds, its Python result included; a failed call
-  changes no statistic, except one miss for a call that raises `ShortestPathCacheMiss`.
-- **Workers.** A building cache requires `workers == 1`. Freeze it before requesting multiple
-  workers. See [worker counts](#worker-counts) for defaults.
-- **Uids and frozen caches.** A per-pair Eligibility that the evaluator must intersect with a
-  common one gets a new uid when the result differs from both, and that key cannot be in a
-  frozen cache. To reuse prefilled entries, pass already-combined per-pair values with
-  `eligibility=None`, or a common value that contains them (so the intersection returns the
-  prefilled operand).
-- **Scope.** Use one cache per series of analyses on one graph, and drop it at the end of the
-  series.
+A new cache is **building**: a lookup that finds nothing searches and stores the result. Only one
+call at a time can use a building cache, with a single worker. After `freeze()` the cache is
+**frozen**. Many threads can read it, but a missing entry raises `ShortestPathCacheMiss`. `thaw()`
+returns it to building, and `clear()` empties a building cache. These three calls wait until active
+calls have finished.
 
 ```python
 g = graph(5, [(0, 1, 10, 1), (1, 3, 10, 1), (0, 2, 2, 1), (2, 3, 2, 1), (3, 4, 9, 1)])
@@ -3080,268 +2437,297 @@ except ngc.ShortestPathCacheMiss:
 ShortestPathCacheMiss; misses = 2
 ```
 
-Both pairs go to destination 3, so they read one key (destination 3, reverse search, the
-all-allowed Eligibility). Building, the first pair misses and fills it and the second hits: 1 hit,
-1 miss. Frozen, both pairs hit: 3 hits. Destination 4 has no entry, so the frozen cache raises and
-counts one more miss.
+Both pairs lead to node 3 and use the same entry. The first evaluation misses once and then hits.
+After freezing, two workers hit it again. Node 4 has no entry, so the last call raises an exception.
 
-## 10. Evaluators
+`stats()` returns `hits`, `misses`, `entries`, `bytes` and `live_values`, the number of cached DAGs
+that are still in use anywhere, including those in the cache. A frozen cache counts hits only for
+calls that succeed.
 
-Each evaluation starts with the graph's full capacity. For a network already
-carrying traffic, use [`FlowPolicy.evaluate`](#operations-evaluate-replace-and-forward)
-on the loaded ledger.
+An entry is found by the `uid()` of its `Eligibility`. When `evaluate_pairs` combines a common mask
+with one for the pair, the result can be a new value, which a frozen cache cannot contain. Combine
+the masks before you fill the cache, and pass them as `per_pair_eligibility` alone. For the same
+reason `evaluate_edge_failures` cannot use a frozen cache for deletions that need new routes.
 
-| Function | What it returns |
-| --- | --- |
-| `evaluate_demand` | One demand's placement |
-| `evaluate_pairs` | One independent placement per pair in input order |
-| `evaluate_edge_failures` | A baseline and the signed change in delivery on removing each candidate edge |
+## Limits of the model
 
-- **`EvaluationOptions(config, *, eligibility=None, cache=None, outputs=None, design_demand=None,
-  offer=None)`** is the one options type of the three evaluators: the configuration, the static
-  Eligibility (`None`: everything allowed), the `ShortestPathCache` (`None`: a private cache per
-  worker), the optional outputs of each result (`evaluate_edge_failures`: of its baseline), the
-  tunnel models' design (`design_demand`) and the `offer`. The design and the offer are kept as
-  given (an `int` or a float; another type, a `bool` or a string, raises `TypeError` at
-  construction); the evaluator checks them.
-- **A finite offer for every model.** `offer`, when given, is a finite integer in `[0, 2^62)` for
-  every model under each admission it supports, in all three evaluators: the offer of every pair,
-  of the baseline and of every failed network. For T1 and T2 the evaluator uses
-  `evaluate`. Other models use `place` on a fresh policy. This matters at zero offer,
-  since `place(0)` prepares no program. An explicit `float('inf')` offer is invalid.
-  Omit `offer` to use the default for the chosen model.
+NetGraph-Core calculates steady traffic in whole units. It does not simulate packet queues,
+policing, RSVP signalling or setup priorities with preemption, and it does not adjust tunnel counts
+over time. T1 and T2 do not try to make tunnels disjoint or to avoid shared risks. No model finds a
+joint optimum over several demands.
 
-  | Model | Lossless | Lossy |
-  | --- | --- | --- |
-  | `ShortestPaths` `EQUAL` / `WEIGHTED` | `offer` `None`: the uncapped bound; finite: delivery up to it | `offer` finite: that offer; `None`: the first-hop experiment |
-  | `ShortestPaths` `OPTIMIZED`, `CentralizedTE` without a tunnel count | `offer` `None`: the uncapped optimum; finite: the optimum up to it | refused by the matrix |
-  | T1 | `design_demand` required and finite; `offer` `None`: the lossless bound of those tunnels; finite: up to it | `design_demand` required and finite; `offer` required |
-  | T2 | `design_demand` `None`: the offer if it is finite, else unlimited; `offer` `None`: the bound at that design | `offer` finite; `None`: the design if finite, else an error |
-  | `Pinned` | `offer` `None`: the fixed-program bound; finite: up to it | `offer` required |
+A program uses one kind of split at all its routers. To combine weighted splits at some routers with
+equal splits at others, use `EXPLICIT` weights and give the next hops of an equal split the same
+positive weight. This works as long as those links have capacity, since a link of capacity 0 gets
+weight 0 while an `EQUAL` split would still send it a share.
 
-- **Validation order** (before evaluation workers start): the policy's construction checks
-  ([section 7](#configuration-and-call-errors)), then an explicitly given offer (`offer must be an
-  integer in [0, 2^62)`, an explicit `float('inf')` included); then the design: only T1 and T2
-  take one (`<model> does not accept design_demand`, checked before its range), in `[0, 2^62)` or
-  `float('inf')` (`design_demand must be an integer in [0, 2^62) or permitted +inf`), T1's finite
-  (`DistributedTE requires a finite design demand`); then T1's missing design (`DistributedTE
-  evaluation requires design_demand`); then the missing Lossy offer (`DistributedTE LOSSY
-  evaluation requires a finite offer`, `Pinned LOSSY evaluation requires a finite offer`, and
-  `CentralizedTE LOSSY evaluation requires a finite offer` for T2 when no finite design gives one).
-  The model in these texts is the class name, T2 included.
-- **`evaluate_demand(graph, sources, destinations, options)`** evaluates a `FlowPolicy` with
-  `options.config` on a fresh ledger and returns its `PlacementResult`. A supplied
-  cache can retain entries. For maximum flow, omit `offer` and use
-  `CentralizedTE(source_allocation=ngc.SourceAllocation.OPTIMIZED)`.
-  Request `OutputOptions(min_cut=True)` to get the minimum cut. An offer below
-  the maximum produces no cut ([result fields](#the-result)). With `EQUAL`
-  sources the controller instead finds the largest total whose shares all fit.
-- **`evaluate_pairs(graph, pairs, options, per_pair_eligibility=None, workers=None)`** runs
-  `evaluate_demand` for each `(sources, destinations)` pair and returns the results in pair order.
-  Each pair has its own capacity budget. For demands competing for capacity, use policies on one ledger.
-  Pair `i` uses the intersection of `options.eligibility` and `per_pair_eligibility[i]`.
-  Supply one mask per pair, using `None` for no extra exclusions. An empty batch
-  returns `[]` after validation. The validation order is as follows.
+## Failures, threads and lifetimes
 
-  1. Check the worker count and graph ownership of the common mask and cache.
-     Reject `Pinned` because its endpoints are fixed (`evaluate_pairs does not accept Pinned`).
-     Check the graph of any supplied support and the TE model's `last_resort`.
-  2. Check the configuration, offer, design and length of `per_pair_eligibility`.
-  3. Check each pair's endpoints, overlap, mask ownership, pooled single-path rule,
-     T2 source restrictions and tunnel limit. Raise the error from the first failing pair.
-  4. Under the cache lease, check that a building cache has one worker.
+A call that raises an exception leaves ledgers and policies as they were. Results are built before
+anything is published, so running out of memory while building them also changes nothing. There are
+two limits to this guarantee:
 
-- **`evaluate_edge_failures(graph, sources, destinations, options, workers=None)`** returns a
-  `SensitivityResult`: `baseline` (the result of `evaluate_demand`, with the requested outputs)
-  and `entries`, one `SensitivityEntry(edge, delivery_reduction)` per candidate edge, in ascending
-  EdgeId. Validation first checks the worker count and the graphs of the common Eligibility and
-  cache, then follows `evaluate_demand`.
-  - **Candidates.** The edges that get an entry depend on the configuration; an edge without an
-    entry has reduction 0:
-
-    | Configuration | Edges with an entry |
-    | --- | --- |
-    | unrestricted `CentralizedTE` with `OPTIMIZED` sources | the edges that carry flow in the baseline: removing any other edge keeps the baseline feasible, so the delivery stays, at any offer |
-    | every other configuration (`EQUAL` or `WEIGHTED` sources, a support, `ShortestPaths`, T1, T2, `Pinned`) | every allowed edge, whatever its capacity: an edge of capacity 0 can carry a route and keep a source in the roster, so deleting it can change the result either way. `ShortestPaths` gives an edge outside the static shortest-path support reachable from the roster sources reduction 0 without recomputing (no route can use it) |
-
-  - **`delivery_reduction`** equals `baseline.delivered` minus the delivery of a
-    fresh evaluation with that edge excluded and all other options unchanged.
-    A negative value means delivery improved. For example, removing a thin branch
-    can stop an equal split from sending it traffic. The reduction can differ
-    from the deleted edge's load.
-  - **Each deletion.** A marked unrestricted controller with optimized sources
-    solves each positive-flow candidate afresh. T1 repeats setup with the same design.
-    T2 repeats sizing, count choice and layout. A supplied support stays fixed.
-    A controller restricted to a support solves each deletion afresh. `Pinned`
-    replays the program under each deletion, failing any tunnel that used the link.
-  - **Cache.** Each deletion uses a new Eligibility uid, so a `ShortestPaths` deletion that has to
-    be placed raises `ShortestPathCacheMiss` through a frozen cache. The other models reject a
-    supplied cache. Each worker clears its own cache between candidates.
-
-### Worker counts
-
-In Python, `evaluate_pairs` and `evaluate_edge_failures` use these defaults.
-
-1. An explicit `workers` must be a positive signed 32-bit integer. You can request
-   more workers than tasks. The evaluator uses at most one worker per task.
-2. With `workers=None` and a supplied cache the default is 1. A building cache requires
-   one worker. A frozen cache supports explicit parallel reads.
-3. Without a supplied cache, each `ShortestPaths` worker has its own cache. If `workers` is also omitted, the evaluator reads
-   its environment variable. An unset variable means 1. A value outside the accepted
-   range or an invalid integer raises `ValueError` naming the variable.
-   On Windows, assigning an empty string removes the variable, so the evaluator uses one worker.
-
-| Variable | Evaluator | Range |
-| --- | --- | --- |
-| `NGRAPH_CORE_BATCH_THREADS` | `evaluate_pairs` | 1 through 4096 |
-| `NGRAPH_CORE_SENSITIVITY_THREADS` | `evaluate_edge_failures` | 1 through 4096 |
-
-The C++ calls take a worker count directly. A failed evaluation returns no partial
-batch. [Exceptions and cache effects](#8-failures-threads-and-lifetimes) apply to all workers.
-
-### When routing limits delivery
-
-A can reach C directly on a 10 Gb/s link or via B on two 20 Gb/s links.
-Each directed link costs 1, so the direct route is the only shortest path.
-
-```python
-import netgraph_core as ngc
-
-A, B, C = 0, 1, 2
-triangle = ngc.Graph(
-    num_nodes=3,
-    edge_sources=[A, A, B],
-    edge_destinations=[C, B, C],
-    edge_capacity_units=[10, 20, 20],
-    edge_costs=[1, 1, 1],
-    resolution=1.0,
-)
-controller = ngc.CentralizedTE(source_allocation=ngc.SourceAllocation.OPTIMIZED)
-for routing in (ngc.ShortestPaths(), controller):
-    options = ngc.EvaluationOptions(ngc.FlowPolicyConfig(routing=routing))
-    result = ngc.evaluate_demand(triangle, A, C, options)
-    print(result.call_delivered)
-```
-
-```text
-10
-30
-```
-
-With no offer, lossless admission on the shortest path delivers 10 Gb/s. The
-controller also uses the longer route, bringing delivery to 30 Gb/s, the total
-capacity leaving A.
-
-### Interpreting edge failures
+- **A supplied cache.** While it is building, it keeps the complete entries that were found before
+  the call failed. They are valid and never change a later result. Once frozen, it only counts the
+  miss that raised `ShortestPathCacheMiss`.
+- **Memory exhaustion inside pybind11.** pybind11 does not check every allocation when it constructs
+  a bound object, parses keyword arguments or wraps some returned values, for example those of
+  `Graph.eligibility` and `PredecessorDAG.from_csr`. Running out of memory exactly there can crash
+  the process. The library checks the allocations for the results of searches, policy calls,
+  `apply_actions`, program construction and evaluators, and raises `MemoryError`.
 
 ```python
 g = graph(4, [(0, 1, 10, 1), (1, 3, 10, 1), (0, 2, 2, 1), (2, 3, 2, 1)])
-for name, cfg in (("ShortestPaths", config(ngc.ShortestPaths())),
-                  ("CentralizedTE", ngc.FlowPolicyConfig(routing=ngc.CentralizedTE(source_allocation=ngc.SourceAllocation.OPTIMIZED)))):
-    s = ngc.evaluate_edge_failures(g, 0, 3, ngc.EvaluationOptions(cfg))
-    print(name, s.baseline.call_delivered, [(e.edge, e.delivery_reduction) for e in s.entries])
-```
-
-```text
-ShortestPaths 5 [(0, 3), (1, -5), (2, 3), (3, -5)]
-CentralizedTE 12 [(0, 10), (1, 2), (2, 10), (3, 2)]
-```
-
-Under equal splitting the thin path (edges 1 and 3) holds the whole diamond back to 5 units;
-without it the wide path alone carries 10, a reduction of -5.
-
-A failure study at a fixed offer, against the [first-hop
-experiment](#5-route-allocations-and-admission): two parallel links, ECMP, Lossy. On links of 10 and
-10, an offer of 4 is delivered by every network; without an offer the experiment injects each
-remaining link's capacity, 20 before a deletion and 10 after, a different question. On links of 4
-and 10 without an offer, the experiment delivers 14 and the deletions leave 10 or 4: reductions 4
-and 10. With an offer of 12 each link is offered 6, the 4-unit link drops 2 and the baseline
-delivers 10; the deletions deliver 10 and 4: reductions 0 and 6:
-
-```python
-lossy = config(ngc.ShortestPaths(), admission=ngc.Admission.LOSSY)
-for capacities, offers in (((10, 10), (4, None)), ((4, 10), (None, 12))):
-    g = graph(2, [(0, 1, c, 1) for c in capacities])
-    for offer in offers:
-        s = ngc.evaluate_edge_failures(g, 0, 1, ngc.EvaluationOptions(lossy, offer=offer))
-        print(capacities, offer, s.baseline.call_delivered, [e.delivery_reduction for e in s.entries])
+ledger = ngc.FlowLedger(g)
+pol = ngc.FlowPolicy(ledger, 0, 3, config(ngc.ShortestPaths()))
+print(pol.place(float("inf")).call_delivered)
 try:
-    ngc.evaluate_demand(g, 0, 1, ngc.EvaluationOptions(lossy, offer=float("inf")))
-except ValueError as error:
-    print(error)
+    pol.place(1)          # a finite offer after +inf in the same epoch
+except ValueError:
+    print("ValueError; unchanged:", pol.delivered(), ledger.carried().tolist())
 ```
 
 ```text
-(10, 10) 4 4 [0, 0]
-(10, 10) None 20 [10, 10]
-(4, 10) None 14 [4, 10]
-(4, 10) 12 10 [0, 6]
-offer must be an integer in [0, 2^62)
+5
+ValueError; unchanged: 5 [3, 2, 3, 2]
 ```
 
-### Limits
+### Sharing state between threads
 
-- **One route allocation per program.** A program applies one route allocation at every router.
-  Weighted ingress above routers that should split equally is expressible exactly when every
-  member of those downstream equal splits has positive static capacity: give each member of such a
-  split the same positive `EXPLICIT` weight, since `H(x, [w] * k) = RR(x, k)` for any positive `w`.
-  A downstream equal split with a zero-capacity member differs (`WEIGHTED` prunes that member,
-  `EQUAL` keeps it) and is not expressible.
-- **Certificates and exports.** An unrestricted optimized `CentralizedTE` solve can report the
-  [minimum cut and marginal cost curve](#the-result). A program has no serialized
-  form for moving it between processes, and its per-router tables are not exported.
-- **Scope.** [Controlled priorities](#placing-one-controlled-priority) allocate capacity. Core does not simulate packet queues, RSVP setup and holding priorities and
-  preemption, bandwidth policing, automatically disjoint or SRLG-diverse tunnels, a stretch
-  baseline per head inside one pooled T1 demand, growth of a tunnel count over time, and a joint
-  optimum or joint bound over several demands. Per-pair offers, designs or configurations are
-  separate `evaluate_demand` calls, and the caller chooses the [failure model](#failure-studies) for each study.
+- Calls on one ledger and its policies, including reads, take effect one at a time. Different
+  ledgers can be used in parallel.
+- Graphs, masks, routes, programs, configurations and results are immutable and can be shared
+  freely.
+- Searches, policy calls, evaluators and array conversions release the global interpreter lock while
+  they compute or wait for a ledger or cache. The free-threaded build of Python 3.14 follows the
+  same rules.
+- Arguments are converted and copied before any lock is taken. Do not change an array or a list in
+  another thread while a call is reading it.
+- A policy keeps its graph, ledger, mask and cache alive. In C++ the [caller does](#c-names).
 
-## 11. C++ names
+### Exception classes
 
-The public headers are self-contained. Include the ones for the operations you use.
-Public names live in `netgraph::core`.
+An argument of an unsupported type raises `TypeError`, and a value outside its domain raises
+`ValueError`. So do invalid combinations, objects of another graph and calls that the current state
+does not allow.
+
+| Input | Accepted | Refused |
+| --- | --- | --- |
+| Count, ID or integer amount | an integer or any object with `__index__`, such as a NumPy integer | `bool` and float: `TypeError` |
+| Offer or design demand of a policy | integer units, or `float('inf')` where allowed | `bool`: `TypeError`; other floats, even whole ones: `ValueError` |
+| Resolution | a Python or NumPy integer or float | an array: `TypeError`; a value that is not an allowed power of two: `ValueError` |
+| Physical amount for `to_units` | Python and NumPy integers and floats, sequences of them, NumPy arrays of rank 0 or 1 | all other types, including `bool`, masked entries, `Decimal` and `Fraction`: `TypeError` |
+| Integer vector | a flat sequence or a 1-dimensional integer array | other ranks, nested or non-integer entries: `TypeError`; wrong length: `ValueError` |
+| Boolean option | `bool` or `numpy.bool_` | everything else, including 0, 1 and `None`: `TypeError` |
+
+Other exceptions have specific meanings:
+
+- `ForwardingConvergenceError`, a `RuntimeError`: [lossy forwarding](#losses-on-shared-edges) found
+  no steady state. The text is `lossy forwarding iteration entered a period-2 cycle` or `lossy
+  forwarding iteration did not reach a fixed point within the round limit`.
+- `ContendedThroughTailError`, a `ValueError`: a [replay of shared LSP sets](#shared-lsp-sets)
+  cannot attribute a loss.
+- `ShortestPathCacheMiss`: a [frozen cache](#the-shortest-path-cache) has no entry for a search.
+- `MemoryError`: an allocation failed.
+- `RuntimeError`: an internal check failed, or a counter of identities is used up.
+
+### Limits that refuse a call
+
+| Limit | What it counts | Error |
+| --- | --- | --- |
+| Flow solve (`CentralizedTE`, `OPTIMIZED`) | at most `2^31 - 3` nodes, and at most `2^30 - 1` edges, sources and destinations together. `CentralizedTE` counts the nodes of the graph and its allowed edges, and `ShortestPaths` only those of its routes | `flow solver node limit exceeded`, `flow solver arc limit exceeded` |
+| Lossy forwarding | at most `2^31 - 1` each of program entries, edge visits over all entries, routers of split routes, edges and routers that can interact, and dependencies between them; a simultaneous list counts as one network | `forwarding <counter> limit exceeded: <n> > 2147483647` |
+| Tunnels | roster heads times tunnel count at most `2^30 - 1` | `tunnel limit exceeded: <H> heads x <N> tunnels > 1073741823` |
+| Cumulative counters of an epoch | below `2^127` | `<counter> limit exceeded` |
+| Identities | at most `2^63 - 1` policies and records in a ledger, and graphs, ledgers and masks in the process | `RuntimeError`: `<policy, record or object> identity limit exceeded` |
+
+Except for the last row, these are `ValueError`s.
+
+## Validation order and error texts
+
+If an input has several defects, the first one in the order below is reported, before any work is
+done. Most types are checked when a value is constructed. Values and combinations are checked when a
+policy, a search or an evaluator uses them, even for an offer of 0. In the error texts, `<...>`
+stands for a value.
+
+### Graphs, routes and searches
+
+- **`Graph`**: the resolution; the capacities, one by one; the shapes of the arrays; costs below 1;
+  node IDs out of range; the sums of capacities and of costs, added in input order;
+  `headroom_exempt_input_positions`.
+- **`PredecessorDAG.from_csr`**: the offsets (`N + 1` entries, starting at 0, never decreasing,
+  ending at the number of entries); the range of the IDs; edges that do not join their parent and
+  node; repeated entries; cycles; the ascending order of the entries.
+- **`Path`**: the range of the EdgeIds; repeated edges; an empty path; an empty hop; hops whose
+  edges join different nodes; hops that do not connect; a repeated node.
+- **`spf`**: the roots; the targets; a node in both; `multipath = false requires targets (the single
+  path joins a root to a target)`; `spf tie_break requires multipath=False or parallel_edges=False`;
+  the length and entries of `residual`; a mask of another graph.
+- **`ksp`**: the range of the endpoints; `node <v> is in both endpoint sets: source and destination
+  must not overlap`; `k must be >= 1 (got <k>)`; the ceiling; the residual; a mask of another graph.
+  A ceiling is refused with `cost_ceiling must be AbsoluteCost, CostStretch or None` (`TypeError`),
+  `cost_ceiling AbsoluteCost cost must be >= 0 (got <c>)` or `cost_ceiling CostStretch factor must
+  be >= 1 (got <n>/<d>)`.
+- **`resolve_to_paths`**: endpoints out of range or equal, a DAG of another graph, and `max_paths`
+  below 1 raise `ValueError`.
+- **`CostStretch`**: `CostStretch factor must be a Fraction or an integer (got <type>)`
+  (`TypeError`), then the range of the reduced numerator, `[-2^63, 2^63)`, and denominator,
+  `[1, 2^63)`.
+- **`FlowLedger`**: `service_baseline`, then `reservation_baseline`, each with
+  `<name> has length <n>, expected <E> (one entry per edge)` or `<name>[<e>] = <v> is outside [0,
+  edge_capacity_units[<e>] = <c>]`.
+
+### Supplied programs
+
+`from_routes` checks, in this order:
+
+1. the endpoints, then `routes must not be empty`;
+2. `<option> applies only to PredecessorDAG routes`, if an option is given and every route is a
+   `Path`;
+3. `from_routes allocation must be EQUAL or WEIGHTED`;
+4. `weight_basis requires allocation=WEIGHTED`, `weight_basis=EXPLICIT requires edge_weights`,
+   `edge_weights require weight_basis=EXPLICIT`, `weight_basis=RESIDUAL_SNAPSHOT requires residual`,
+   `residual requires weight_basis=RESIDUAL_SNAPSHOT`;
+5. the lengths and entries of `edge_weights` and `residual`;
+6. each route in turn, with the prefix `routes[<i>]: `. For every route:
+   `route belongs to another graph`, `head <h> is not a source`. For a path:
+   `a tunnel has one edge per hop`, `the path starts at <v>, not at head <h>`,
+   `the path ends at <v>, not at a destination`, `the path meets destination <v> before its end`.
+   For a DAG: `no walk from head <h> to a destination`. Then
+   `weight must be an integer in [0, 2^62)`.
+
+`from_dag` checks the endpoints, `dag belongs to another graph`,
+`from_dag allocation must be EQUAL or WEIGHTED` and then the weights as above. A `dag` of another
+type raises `TypeError`: `dag must be a PredecessorDAG (got <type>)`.
+
+`replay_forwarding` first refuses a priority that was placed on another graph
+(`priority belongs to another graph`) or not captured (`priority was not captured`). It then checks
+`down`, `local_repair`, `switchover` and `capacities`.
+
+### Configuration and policies
+
+Constructors refuse unknown keywords, missing arguments and wrong types with `TypeError`. This
+includes options of another model, such as `source_allocation` for `DistributedTE`. Integers beyond
+64 bits raise `ValueError`. For the vectors `edge_weights` and `source_weights`, the shape is
+checked before the type of the entries, and the type before their range.
+
+`FlowPolicy` checks in this order:
+
+1. The endpoints: empty sets, IDs out of range, a node in both sets.
+2. Objects of another graph: `foreign Eligibility: built for another graph`,
+   `program belongs to another graph`, `support belongs to another graph`,
+   `foreign ShortestPathCache: bound to another graph`, `black_holes belongs to another graph`,
+   `last_resort belongs to another graph`; then `last_resort must mark directed edges, not nodes`.
+3. The combination of settings:
+   - `<field>: <v> is not a value of <Enum>`;
+   - `source_allocation=WEIGHTED requires CentralizedTE without tunnel_count`;
+   - `ShortestPaths with EQUAL or WEIGHTED requires source_allocation=EQUAL`;
+   - `CentralizedTE with tunnel_count and several sources requires source_allocation=EQUAL`;
+   - `ShortestPaths OPTIMIZED requires admission=LOSSLESS`, `CentralizedTE without tunnel_count
+     requires admission=LOSSLESS`;
+   - `ShortestPaths tie_break requires multipath=False or parallel_edges=False`;
+   - `ShortestPaths with multiple input sources requires tie_break=FEWER_HOPS when multipath=False`;
+   - `prefer_headroom requires tunnel_count`;
+   - `weight_basis requires allocation=WEIGHTED`, `weight_basis=EXPLICIT requires edge_weights`,
+     `edge_weights require weight_basis=EXPLICIT`,
+     `source_allocation=WEIGHTED requires source_weights`,
+     `source_weights require source_allocation=WEIGHTED`;
+   - `<model> does not use ShortestPathCache`.
+4. The values: `tunnel count must be in [1, 10000]`; `DistributedTE requires an exact tunnel count`;
+   the cost ceiling, as for `ksp`; `min_unreserved_bandwidth must be an integer in [0, 2^62)`; for
+   `edge_weights`, and likewise for `source_weights` with one entry per node,
+   `edge_weights: expected <E> entries` and `edge_weights[<i>] must be an integer in [0, 2^62)`.
+5. The [tunnel limit](#limits-that-refuse-a-call).
+6. `program endpoints do not match policy endpoints`.
+
+Several input sources are counted after removing repeats and before applying the mask.
+
+### Policy calls
+
+- **`place`**: `<model> does not support incremental placement` for T1 and T2, with `DistributedTE`
+  or `CentralizedTE with tunnel_count` as the model, even for an offer of 0;
+  `offer must be an integer in [0, 2^62) or permitted +inf`;
+  `LOSSY forwarding requires a finite offer`; `finite placement after infinite placement requires a
+  new epoch`, also for an offer of 0.
+- **`evaluate` and `replace`**: the offer, with the same two texts;
+  `<model> does not accept design_demand`; `design_demand must be an integer in [0, 2^62) or
+  permitted +inf`; `DistributedTE requires a finite design demand`, also for an infinite offer
+  without a design.
+- **`forward`**: `Pinned forwards with replace`; the offer; `black_holes belongs to another graph`;
+  `forward requires an installed program`.
+
+Checks that depend on the state of a policy, such as the last one of `place` and of `forward`,
+always come after the checks of the arguments.
+
+**`apply_actions`** checks the types (`ledger must be a FlowLedger`, `actions must be a sequence of
+Place, Replace or Forward (got <type>)`, `actions[<i>] must be a Place, Replace or Forward (got
+<type>)`, `mode must be a BatchMode (got <type>)`, `outputs must be an OutputOptions (got
+<type>)`), and then `mode: <v> is not a value of BatchMode`. For each action in turn it checks `list
+policy belongs to another ledger`, `duplicate policy in list`, the rules of the mode, and the
+arguments of the call. The rules of the mode are `SIMULTANEOUS does not accept Place`, `SIMULTANEOUS
+Replace requires ShortestPaths EQUAL or WEIGHTED, or Pinned`, `SIMULTANEOUS requires
+admission=LOSSY` and `SIMULTANEOUS requires finite offers`. Checks that depend on state follow for
+all actions, before anything is computed.
+
+### Evaluator calls
+
+`evaluate_demand` checks the configuration as `FlowPolicy` does and then:
+
+1. an explicit offer: `offer must be an integer in [0, 2^62)`, which also refuses `float('inf')`;
+2. the design: the same texts as for `replace`, then
+   `DistributedTE evaluation requires design_demand`;
+3. a missing `LOSSY` offer: `<DistributedTE, CentralizedTE or Pinned> LOSSY evaluation requires a
+   finite offer`.
+
+`evaluate_edge_failures` checks the worker count and the graphs of the mask and cache before that.
+
+`evaluate_pairs` checks the worker count, the graphs of the common mask and cache,
+`evaluate_pairs does not accept Pinned`, and the graphs of the support and last-resort mask. It
+continues with the configuration, the offer, the design and the length of `per_pair_eligibility`,
+and then checks each pair completely, in order. Finally, a building cache must have one worker.
+
+## C++ names
+
+The public headers are under `netgraph/core/`, and each can be included on its own. Names are in the
+namespace `netgraph::core`.
 
 | Header | Declares |
 | --- | --- |
-| `netgraph/core/types.hpp` | `NodeId`, `EdgeId` (`int32`), the cost and amount aliases (`int64`), `kDomainLimit` (`2^62`), `kUnreachable` |
-| `netgraph/core/graph.hpp` | `Graph`, `to_units`, `as_float` |
-| `netgraph/core/eligibility.hpp` | `Eligibility` (`allows_node`, `allows_edge`) |
-| `netgraph/core/route_structures.hpp` | `PredecessorDAG`, `Path` |
-| `netgraph/core/options.hpp` | `Direction`, `AbsoluteCost`, `CostStretch`, `CostCeiling`, `RouteTieBreak`, `RouteAllocation`, `WeightBasis`, `Admission`, `SourceAllocation` |
-| `netgraph/core/forwarding_program.hpp` | `ForwardingProgram` (`from_routes`, `from_dag`), `Tunnel`, `TunnelStatus`, `RouteDefinition`, `RouteOptions` (the options of `from_routes` and `from_dag`) |
-| `netgraph/core/search.hpp` | `spf`, `ksp`, `resolve_to_paths`, `SpfOptions`, `SpfResult`, `KspOptions`, `SpfQueue` |
-| `netgraph/core/flow_record.hpp` | `FlowId`, `Counter128` (the 128-bit cumulative counter), `FlowRecord` |
-| `netgraph/core/flow_ledger.hpp` | `FlowLedger` |
-| `netgraph/core/flow_policy.hpp` | `FlowPolicy`, its configuration (`FlowPolicyConfig`, `Routing`, `ShortestPaths`, `DistributedTE`, `CentralizedTE`, `Pinned`, `TunnelCount`, `OutputOptions`) and result types (`PlacementResult`, `SourceFlow`, `TunnelFlow`, `TunnelPlan`), `Termination`, `ForwardingConvergenceError`; `apply_actions`, `BatchMode`, `Place`, `Replace`, `Forward`, `Action` |
-| `netgraph/core/priority_placement.hpp` | `ClaimId`, `LspSetId`, `Claim`, `LspSet`, `PriorityPlacement`, `place_priority` |
-| `netgraph/core/forwarding_replay.hpp` | `ForwardingReplay`, `ForwardingDelivery`, `replay_forwarding`, `ContendedThroughTailError` |
-| `netgraph/core/shortest_path_cache.hpp` | `ShortestPathCache`, `ShortestPathCacheMiss` |
-| `netgraph/core/evaluators.hpp` | `evaluate_demand`, `evaluate_pairs`, `evaluate_edge_failures`, `EvaluationOptions`, `SensitivityEntry`, `SensitivityResult` |
+| `types.hpp` | `NodeId`, `EdgeId` (`int32`), `Cost`, `Amount` (`int64`), `kDomainLimit` (`2^62`), `kUnreachable` |
+| `graph.hpp` | `Graph`, `to_units`, `as_float` |
+| `eligibility.hpp` | `Eligibility` |
+| `route_structures.hpp` | `PredecessorDAG`, `Path` |
+| `options.hpp` | `Direction`, `AbsoluteCost`, `CostStretch`, `CostCeiling`, `RouteTieBreak`, `RouteAllocation`, `WeightBasis`, `Admission`, `SourceAllocation` |
+| `search.hpp` | `spf`, `ksp`, `resolve_to_paths`, `SpfOptions`, `SpfResult`, `KspOptions`, `SpfQueue` |
+| `forwarding_program.hpp` | `ForwardingProgram`, `Tunnel`, `TunnelStatus`, `RouteDefinition`, `RouteOptions` (the options of `from_routes` and `from_dag`) |
+| `flow_record.hpp` | `FlowId`, `Counter128`, `FlowRecord` |
+| `flow_ledger.hpp` | `FlowLedger` |
+| `flow_policy.hpp` | `FlowPolicy`, its configuration and result types, `Termination`, `ForwardingConvergenceError`; `apply_actions`, `BatchMode`, `Place`, `Replace`, `Forward`, `Action` |
+| `priority_placement.hpp` | `ClaimId`, `LspSetId`, `Claim`, `LspSet`, `PriorityPlacement`, `place_priority` |
+| `forwarding_replay.hpp` | `ForwardingReplay`, `ForwardingDelivery`, `replay_forwarding`, `ContendedThroughTailError` |
+| `shortest_path_cache.hpp` | `ShortestPathCache`, `ShortestPathCacheMiss` |
+| `evaluators.hpp` | `evaluate_demand`, `evaluate_pairs`, `evaluate_edge_failures`, `EvaluationOptions`, `SensitivityEntry`, `SensitivityResult` |
 
-C++ constructs `Claim(sources, destinations, offer, routing)` and `LspSet(sources, destinations, routing)`
-with those arguments required. `FlowPolicyConfig(routing, admission)` requires routing and defaults
-admission to `Admission::Lossless`. Pass that configuration to `EvaluationOptions(config)`.
-These constructors take optional settings as trailing arguments.
+The rules on this page apply to both languages. The C++ interface differs from Python in these
+points:
 
-| Value | C++ representation |
+| Subject | C++ |
 | --- | --- |
-| Python `RouteTieBreak.FEWER_HOPS` and `UNREACHABLE` | `RouteTieBreak::FewerHops` and `kUnreachable`. Enumerators use PascalCase, constants a `k` prefix. |
-| Unreachable cost | `kUnreachable` for `FlowRecord::min_route_cost` and a targeted search's unreachable `target_cost`. With no targets, `target_cost` is empty. |
-| Replay capacities | `std::nullopt` uses installed capacities. A supplied span must have one amount per edge. |
-| Infinite policy offer | An empty `std::optional<Amount>`. `requested` and `call_undelivered` are also empty for infinity. |
-| Design demand or evaluator offer | `std::optional<std::optional<Amount>>`. An empty outer value omits the argument. An empty inner value denotes infinity, subject to the same validation as Python. |
-| Optional result fields | Empty `std::optional` for absent amounts, plans, curves, source rows and optional edge arrays. A missing program, support or `Pinned` black-hole mask is a null `std::shared_ptr`. |
-| T2 plan | The fractional bandwidth is a reduced numerator/denominator pair. Tunnel cost and headroom penalty use `Counter128`. |
-| Weight vectors in routing models | `std::shared_ptr<const std::vector<Amount>>` |
-| `CostStretch` | Construct from numerator and denominator. Read the reduced fraction with `numerator()` and `denominator()`. |
-| Validation failure | `std::invalid_argument` for invalid inputs. `ForwardingConvergenceError` derives from `std::runtime_error`. |
+| Names of constants | enumerators are in PascalCase (`RouteTieBreak::FewerHops`) and constants have a `k` prefix |
+| Required arguments | `Claim(sources, destinations, offer, routing)`, `LspSet(sources, destinations, routing)`, `FlowPolicyConfig(routing, admission)` with `Admission::Lossless` as the default, `EvaluationOptions(config)`; optional settings follow |
+| Infinite offer | an empty `std::optional<Amount>`; the same in `requested` and `call_undelivered` |
+| Design demand, and offer of an evaluator | `std::optional<std::optional<Amount>>`: an empty outer value omits it, and an empty inner value is infinity |
+| Absent results | an empty `std::optional`, or a null `std::shared_ptr` for a program, support or black-hole mask |
+| Unreachable cost | `kUnreachable` in `min_route_cost` and `target_cost` |
+| Counters that can exceed 64 bits | `Counter128` |
+| Fractional size of a T2 tunnel | a reduced pair of numerator and denominator |
+| `CostStretch` | constructed from numerator and denominator |
+| Weight vectors | `std::shared_ptr<const std::vector<Amount>>` |
+| Replay capacities | `std::nullopt` for the capacities of the graph; a supplied span needs one entry per edge |
+| Worker count | an argument; the environment variables are read only by Python |
+| Invalid input | `std::invalid_argument` |
 
-Cumulative epoch counters use `Counter128` for requested, offered, admitted
-and unadmitted amounts and for drops. The delivered total fits in `Amount`.
-
-`CentralizedTE` requires a `SourceAllocation`. Construct `Routing` with a concrete model.
-`spf` takes a trailing C++-only `SpfQueue` option. Queue selection leaves the results unchanged.
-`apply_actions` takes a
-`std::span<const Action>`, where `Action` is a `std::variant<Place, Replace, Forward>` whose
-values borrow their policy (a `std::reference_wrapper<FlowPolicy>`) and black holes (a `const
-Eligibility*`, null for none), which must outlive the call.
+Python keeps every object alive that another one needs. In C++, the graph must outlive the ledger
+and the ledger its policies. An `Action` refers to its policy and black holes without owning them,
+so they must exist until `apply_actions` returns. `SpfOptions` has an additional `min_residual`, and
+`spf` takes an optional `SpfQueue`, which affects speed but not results.

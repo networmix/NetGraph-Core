@@ -13,7 +13,7 @@ uses buckets up to a width of 65,536 and a binary heap above it. This bounds the
 space spent on empty buckets when costs are far apart.
 
 A single predecessor per node would lose equal-cost routes. The
-[shortest-path cache](../../semantics.md#9-the-shortest-path-cache) stores
+[shortest-path cache](../../semantics.md#the-shortest-path-cache) stores
 the full static graph of shortest paths, including tied parallel links.
 Each policy applies its own route choices and capacity scores to that graph.
 
@@ -39,7 +39,7 @@ the ledger unchanged. Keep traffic and tunnel holds separate throughout.
 Core finds a minimum-cost flow by augmenting along shortest paths in the residual
 network. Reverse arcs let the solver reroute earlier units. Within each cost tier,
 Dinic's blocking flows send more units without repeating the cost search. The
-tiers give the [marginal cost curve](../../semantics.md#the-result) directly.
+tiers give the [marginal cost curve](../../semantics.md#cost-curve-and-minimum-cut) directly.
 
 For unrestricted `CentralizedTE` with optimized sources, removing an edge that
 carries no flow leaves the baseline feasible. [Edge sensitivity](../../semantics.md#interpreting-edge-failures)

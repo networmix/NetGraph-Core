@@ -2867,7 +2867,7 @@ def test_oracle_witnesses():
 
 def test_global_record_route_is_its_share_inside_a_support():
     # A CentralizedTE record's route is the set of edges that carry its share, also inside a supplied
-    # support (semantics, "Records of the controllers"); it is the support itself only when the
+    # support (docs/semantics.md, "The ledger"); it is the support itself only when the
     # share uses every support edge. Two paths to 3: 0-1-3 at cost 1 + 1 and 0-2-3 at cost 2 + 2,
     # capacity 10 each; the support is all four edges.
     g = graph(4, [(0, 1, 10, 1), (0, 2, 10, 2), (1, 3, 10, 1), (2, 3, 10, 2)])

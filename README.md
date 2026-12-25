@@ -121,10 +121,10 @@ run. These sections are good places to continue:
 
 - [When routing limits delivery](https://github.com/networmix/NetGraph-Core/blob/v0.16.0/docs/semantics.md#when-routing-limits-delivery)
   compares shortest-path routing with a controller that also uses a longer route.
-- [Evaluators](https://github.com/networmix/NetGraph-Core/blob/v0.16.0/docs/semantics.md#10-evaluators)
+- [Evaluators](https://github.com/networmix/NetGraph-Core/blob/v0.16.0/docs/semantics.md#evaluators)
   cover calculations for many source and destination pairs and for the loss of each
   link in turn.
-- [Policies](https://github.com/networmix/NetGraph-Core/blob/v0.16.0/docs/semantics.md#7-policies)
+- [Policies](https://github.com/networmix/NetGraph-Core/blob/v0.16.0/docs/semantics.md#policies)
   explain how to place several demands that compete for the same capacity.
 - [Failure studies](https://github.com/networmix/NetGraph-Core/blob/v0.16.0/docs/semantics.md#failure-studies)
   show how to model a failed network before its routers react, when only some of

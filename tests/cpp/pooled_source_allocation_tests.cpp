@@ -1,4 +1,4 @@
-// One demand, several sources (docs/semantics.md, section 7): the configuration table and its
+// One demand, several sources (docs/semantics.md, "Sources and destinations"): the configuration table and its
 // error order, the pooled single-path rule, pooled ShortestPaths splitting (one split per shared
 // router, attribution by highest averages, the equal source allocation's entry that cannot pass anything,
 // Lossy forwarding through a source, weights frozen per epoch, the first-hop experiment),

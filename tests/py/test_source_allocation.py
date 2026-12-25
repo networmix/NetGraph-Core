@@ -1,4 +1,4 @@
-"""The source allocation and the result of one demand (docs/semantics.md, sections 7 and 10): the
+"""The source allocation and the result of one demand (docs/semantics.md, "Source allocation" and "The result"): the
 configuration's defaults and table with its error texts and their order, the pooled single-path
 rule, the controllers (CentralizedTE and ShortestPaths OPTIMIZED) under both source allocations, min_cut as its own
 output, zero calls before and after preparation, the result's accounting and per-source rows,

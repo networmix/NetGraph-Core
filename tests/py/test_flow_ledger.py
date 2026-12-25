@@ -1,4 +1,4 @@
-"""The integer ledger FlowLedger through the bindings (docs/semantics.md#6-the-ledger):
+"""The integer ledger FlowLedger through the bindings (docs/semantics.md#the-ledger):
 baselines on unnarrowed values, snapshots and records, FlowIds, bottleneck, and the lifetime
 table driven by manual placements on one fixed route (a manual flow: CentralizedTE with the route as its
 support, or Pinned over a program of the one split route), whose PlacementResult the tests read."""

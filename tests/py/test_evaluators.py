@@ -1,4 +1,4 @@
-"""The evaluators' offer (docs/semantics.md, "10. Evaluators"): a finite offer for every model under
+"""The evaluators' offer (docs/semantics.md, "Evaluators"): a finite offer for every model under
 each admission it supports, in all three evaluators; EvaluationOptions keeps its offer and design
 as given and the evaluators check them after the configuration, in the documented order; the
 worked EVAL examples run on the library. PAR(a, b)
