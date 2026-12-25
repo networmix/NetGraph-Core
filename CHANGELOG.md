@@ -7,24 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.16.0] - YYYY-MM-DD
 
-`CentralizedTE` with a fixed number of tunnels can put other links into each tunnel, so
-deliveries after a failure can differ from those of 0.15.0. Compute again the results that
-you compare. NetGraph 0.29.0 needs `netgraph-core>=0.15.0,<0.16`, so upgrade NetGraph to 0.30.0 too.
+In this release a controller (`CentralizedTE`) combines links into tunnels by a different rule, so
+deliveries after a failure can differ from those of 0.15.0. If you compare results across versions,
+calculate the old ones again. NetGraph 0.29.0 requires `netgraph-core>=0.15.0,<0.16`, so upgrade
+NetGraph to 0.30.0 together with this release.
 
 ### Changed
 
-- **Tunnels of a controller**: **BREAKING** `CentralizedTE` forms tunnels by the lowest next node ID, then by the order of the links in your input. Delivery after a failure can change, and sometimes delivery without one. For example, two tunnels cross links `a1`, `a2` and then `b1`, `b2`, and `a1` has the higher cost. They were `a1` with `b2` and `a2` with `b1`, and are now `a1` with `b1` and `a2` with `b2`. Losing `a1` and `b1` delivered 0 of 10 units and now delivers 5. Losing `a1` and `b2` delivered 5 and now delivers 0. See [tunnels and failures](docs/semantics.md#t2-the-controllers-equal-tunnels).
-- **Search in Python**: **BREAKING** `SpfOptions` has no `min_residual`. Set the entries of `residual` below your threshold to zero.
-- **Graph in Python**: **BREAKING** `Graph.max_edge_cost` and `Graph.edge_cost_gcd` are gone. Take them from the costs that you pass to `Graph`.
-- **`ForwardingConvergenceError`**: **BREAKING** it is a `RuntimeError`, not a `ValueError`. Name it in `except`.
-- **Replay in C++**: **BREAKING** `replay_forwarding` takes `std::nullopt`, not an empty span, for the capacities of the graph, and has no overload for a braced list: put the rows in a `std::vector<ForwardingReplay>` and pass that. `TunnelPlan` holds its amounts as `Counter128`, and `ForwardingConvergenceError` derives from `std::runtime_error`.
-- **Replay on a shared last hop**: the refusal is a `ContendedThroughTailError`, still a `ValueError`, with the `edge` and the ranks of the `claims` that share it.
+- **Tunnels of a controller**: **BREAKING** When `CentralizedTE` forms its tunnels, it now follows links to the lowest next node ID first, and parallel links in the order of your input. Before, links of lower cost came first. This decides which links fail together, so delivery after a failure can change, and sometimes delivery without one. For example, two tunnels cross the parallel links `a1` and `a2` and then `b1` and `b2`, and `a1` costs more than `a2`. The tunnels used to be `a1` with `b2` and `a2` with `b1`, and are now `a1` with `b1` and `a2` with `b2`. With an offer of 10 units, losing `a1` and `b1` used to stop all traffic and now leaves 5 units, while losing `a1` and `b2` used to leave 5 units and now stops all traffic. See [T2: the controller's equal tunnels](docs/semantics.md#t2-the-controllers-equal-tunnels).
+- **Search in Python**: **BREAKING** `SpfOptions` no longer has `min_residual`. To leave out edges with little free capacity, set their entries in `residual` to zero.
+- **Graph in Python**: **BREAKING** `Graph.max_edge_cost` and `Graph.edge_cost_gcd` are gone. Calculate them from the costs that you pass to `Graph`.
+- **`ForwardingConvergenceError`**: **BREAKING** This exception is now a `RuntimeError` and no longer a `ValueError`, because the input is valid. Code that catches `ValueError` for it has to name the new class. In C++ it derives from `std::runtime_error`.
+- **Replay in C++**: **BREAKING** To use the capacities of the graph, pass `std::nullopt` to `replay_forwarding` in place of an empty span. The overload for a braced list is gone, so put the rows into a `std::vector<ForwardingReplay>`.
+- **Tunnel plans in C++**: **BREAKING** `design_demand` and `design_by_head` of `TunnelPlan` hold their amounts as `Counter128`.
+- **Replay of shared LSP sets**: When a replay is refused because several claims compete for a link behind a shared tunnel, the exception is now a `ContendedThroughTailError`. It is still a `ValueError`, and its `edge` and `claims` name the link and the ranks of the claims.
 
 ### Fixed
 
-- **One order for one flow**: `evaluate_demand` and `place_priority` could form different tunnels for the same flow, and deliver different amounts after the same failure.
-- **`synthetic_ingress` of a pinned claim** is always checked. A wrong edge was accepted unless you asked for the program, and a repeated edge was always accepted.
-- **Large shared tunnel plans**: with `OutputOptions(program=True)`, `place_priority` raised `OverflowError` if the claims of one LSP set asked for more than 2^63 - 1 units together. The plan now holds the exact amounts.
+- **Tunnels in priority placement**: `evaluate_demand` and `place_priority` could form different tunnels for the same flow and therefore deliver different amounts after the same failure. Both now use the same rule.
+- **`synthetic_ingress` of a pinned claim**: A wrong edge was accepted unless you requested the program, and a repeated edge was always accepted. Both are now refused.
+- **Large shared tunnel plans**: `place_priority` with `OutputOptions(program=True)` raised `OverflowError` if the claims of one LSP set asked for more than 2^63 - 1 units together. The plan now holds the exact amounts.
 
 ## [0.15.0] - 2026-12-23
 
