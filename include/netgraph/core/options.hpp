@@ -1,6 +1,5 @@
-/* The shared small option types: the tie rule of the searches and the policies, the route
-   allocations of the kernels, their weight bases and the admissions. Component configurations and result statuses stay with their
-   component. */
+/* Option types shared by the searches, the routing models and the evaluators. The configuration of
+   a single component is declared in its own header. */
 #pragma once
 
 #include <cstdint>
@@ -12,23 +11,24 @@
 
 namespace netgraph::core {
 
-// Forward follows edges from the roots; Reverse follows them backwards toward the roots.
-// The returned DAG (a directed graph with no cycles) keeps the edges' original orientation.
+// Forward follows the edges from the roots, and Reverse goes against them, toward the roots. The
+// edges of the returned DAG keep their own direction in both cases.
 enum class Direction { Forward, Reverse };
 
-// Inclusive cost ceiling: AbsoluteCost gives a budget >= 0; CostStretch multiplies the static
-// shortest cost under the given Eligibility by an exact factor n/d >= 1: a path of cost c
-// qualifies when c * d <= n * base, compared exactly. Both are checked where they are used.
+// The largest cost that a path may have. AbsoluteCost gives it directly and must be at least 0.
+// CostStretch multiplies the shortest cost under the Eligibility by a factor n/d of at least 1, so
+// a path of cost c is accepted if c * d <= n * shortest; the comparison is exact. Both values are
+// checked where they are used.
 struct AbsoluteCost {
   Cost cost {0};
   friend bool operator==(const AbsoluteCost&, const AbsoluteCost&) = default;
 };
 
-// The factor as one reduced fraction numerator / denominator with a denominator in [1, 2^63);
-// any numerator is a valid value (below 1 is refused where the ceiling is used).
+// The factor as a reduced fraction whose denominator is in [1, 2^63). A factor below 1 can be
+// constructed and is refused where the ceiling is used.
 class CostStretch {
  public:
-  // Reduces numerator / denominator; a denominator <= 0 throws std::invalid_argument.
+  // Throws std::invalid_argument for a denominator below 1.
   explicit CostStretch(std::int64_t numerator, std::int64_t denominator = 1) : numerator_(numerator), denominator_(denominator) {
     if (denominator < 1) throw std::invalid_argument("CostStretch fraction denominator must be in [1, 2^63)");
     // The magnitude as unsigned: -2^63 has no int64 negation.
@@ -51,47 +51,48 @@ class CostStretch {
 };
 using CostCeiling = std::variant<AbsoluteCost, CostStretch>;
 
-// How a route choice breaks an ordinary cost tie. DistributedTE ranks marked-edge counts before cost. FewerHops: then fewer hops, then the
-// lexicographically smallest EdgeId sequence (compared at the first differing edge). The other three
-// first prefer the larger bottleneck (the smallest value along the path) of an edge score, then
-// fewer hops, then the EdgeId sequence: HigherCapacity scores static capacity, HigherAvailableCapacity
-// the availability of the search's view, HigherHeadroom availability / static capacity as an exact
-// ratio (0 on an edge of static capacity 0). Availability is the unreserved capacity for
-// DistributedTE's CSPF, the service view for ShortestPaths, the supplied residual for spf and ksp,
-// and the static capacity where no view is supplied (HigherHeadroom then reads 1 on a positive edge).
-// The same order chooses among parallel edges of one (u, v) pair when parallel_edges is false (the
-// cheapest member, then the higher score, then the lowest EdgeId). The tie rule never supplies
-// weights and never enables a controller objective (CentralizedTE::prefer_headroom is T2's).
+// The choice between routes of equal cost. FewerHops prefers fewer hops and then the
+// lexicographically smaller sequence of EdgeIds. The other rules first prefer the route with the
+// larger bottleneck, which is the smallest score of an edge on the route, and then decide as
+// FewerHops does. HigherCapacity scores an edge by its capacity, HigherAvailableCapacity by its
+// available capacity, and HigherHeadroom by the exact ratio of the two (0 for an edge of capacity
+// 0).
+//
+// The available capacity is the supplied residual for spf and ksp, or the capacity without one;
+// the free capacity including the policy's own traffic for ShortestPaths; and the unreserved
+// bandwidth for DistributedTE.
+//
+// When parallel_edges is false, the same rule decides which of the cheapest edges between two
+// nodes is kept. If DistributedTE has last_resort edges, their number is compared before the cost.
 enum class RouteTieBreak { FewerHops, HigherCapacity, HigherAvailableCapacity, HigherHeadroom };
 
-// A route allocation (a kernel) assigns one flow's amounts to its usable route edges (its split graph).
-// Equal splits equally at each node, giving leftover units to the first next hops in turn.
-// Weighted splits at each node using weights fixed at creation: give each next unit to the edge
-// with largest w / (a + 1), where w is its weight and a its share so far. Equal and Weighted
-// order next hops by destination NodeId, then by input position, for remainders and ties.
-// Optimized replaces its allocation with a minimum-cost flow on the split graph over
-// V = W + own, where W is unused capacity and own is this flow's current allocation.
+// How a router divides the traffic of a demand among its next hops. Equal gives one unit to each
+// in turn. Weighted gives each next unit to the next hop with the largest w / (a + 1), where w is
+// its weight and a what it has received. Both order next hops by destination NodeId and then by
+// input position. Optimized is a controller that sends as much as the routes can carry at the
+// lowest cost, on the capacity that is free without the policy's own traffic.
 enum class RouteAllocation { Equal, Weighted, Optimized };
 
-// Where the Weighted kernel's member weights come from (ShortestPaths Weighted and supplied split
-// routes): Capacity, each member's static capacity; Explicit, one integer per edge given with the
-// configuration (edge_weights; a positive weight on an edge of capacity 0 becomes 0);
-// ResidualSnapshot, each member's free capacity read once when the routes are prepared, against
-// one common view, and frozen for the epoch. A member of weight 0 is pruned, together with the
-// branches it leaves without a destination, inside the route only (no longer bypass is created).
-// The tie rule's edge score never chooses weights.
+// Where the weights of a Weighted split come from. Capacity uses the capacity of each edge.
+// Explicit uses edge_weights, one integer per edge, except that an edge of capacity 0 gets weight
+// 0. ResidualSnapshot uses the free capacity at the moment the routes are prepared. The weights
+// then stay fixed until the routes are prepared again.
+//
+// Capacity and ResidualSnapshot leave out edges of weight 0 and the branches that they leave
+// without a way to a destination. An Explicit weight of 0 affects only its own router, so traffic
+// can reach a router whose next hops all have weight 0 and is lost there.
 enum class WeightBasis { Capacity, Explicit, ResidualSnapshot };
 
-// Lossless admits only the largest total that the routes carry with no loss at all; Lossy
-// forwards the whole finite offer hop by hop and records where it is lost (every model except the
-// optimizing ones: ShortestPaths Optimized and CentralizedTE without a tunnel count).
+// Lossless admits the largest total that can be forwarded without any loss. Lossy sends the whole
+// finite offer and records where it is lost. ShortestPaths with Optimized allocation and
+// CentralizedTE without a tunnel count accept only Lossless.
 enum class Admission { Lossless, Lossy };
 
-// How a demand's traffic enters at its sources, separately from how it is routed. Equal: a total
-// x enters as round robin over the roster (ascending NodeId, the first x mod H sources one unit
-// more); a source whose share cannot go anywhere keeps it and loses it, it never moves to another
-// source. Optimized: the controller chooses the integer injections (one virtual source).
-// Weighted: CentralizedTE without tunnels prescribes H(total, source_weights) instead of RR.
+// How the traffic of a demand is divided among its participating sources, the roster. Equal gives
+// one unit to each source in turn, in ascending NodeId; a source that cannot send its share loses
+// it and does not pass it on. Optimized lets a controller choose how much each source sends.
+// Weighted, for CentralizedTE without a tunnel count, divides the total by highest averages over
+// source_weights.
 enum class SourceAllocation { Equal, Optimized, Weighted };
 
 } // namespace netgraph::core

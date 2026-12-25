@@ -1,5 +1,4 @@
-/* Forwarding programs: the routes and integer weights a computation produces and forwarding moves
-   an offer over (Tunnel, RouteDefinition, ForwardingProgram). */
+/* Forwarding programs: the routes and integer weights that a policy computes and forwards by. */
 #pragma once
 
 #include <cstdint>
@@ -23,26 +22,28 @@ struct ProgramAccess;
 struct ProgramBlock;
 } // namespace detail
 
-// A tunnel's state: Up; InsufficientBandwidth and CostCeilingExceeded (T1 setup found no path passing the bandwidth
-// filter, or the cheapest one exceeds the cost ceiling: the tunnel is down, has no path and weight
-// 0, and stays down in every forwarding of its program); and, in one forwarding only (a by_tunnel
-// row), Failed (withdrawn by its head's switchover or by a Pinned policy's Eligibility: the
-// tunnel gets nothing) and Blackholed (kept in the split, but its path reaches a down or
-// black-holed element: its traffic is dropped at the first break).
+// The state of a tunnel. InsufficientBandwidth and CostCeilingExceeded mean that the setup of a T1
+// tunnel found no path with enough unreserved bandwidth, or only paths above the cost ceiling.
+// Such a tunnel has no path and stays down wherever its program is used.
+//
+// Failed and Blackholed appear only in the by_tunnel rows of a forwarding with a failure. A Failed
+// tunnel crosses a failed node or edge and has been withdrawn, so it gets no traffic. A Blackholed
+// one is still used, and its traffic is lost at the first failed element.
 enum class TunnelStatus { Up, InsufficientBandwidth, CostCeilingExceeded, Failed, Blackholed };
 
-// One tunnel (a path entry) of a program. entry_id: the entry identifier (T1 and T2: j * H + i for
-// round j and roster position i, T2's dead heads leaving holes; CentralizedTE and ShortestPaths Optimized: the
-// path's position in the decomposition order; supplied routes: the route's position in the list),
-// never a position in tunnels();
-// local_index: its position among its head's entries of both kinds in ascending entry_id;
-// destination: where its path ends; edges in path order; path_cost: the sum of their costs (all
-// three absent for a tunnel that is down); status: Up, InsufficientBandwidth or CostCeilingExceeded;
-// requested_bandwidth and reserved_bandwidth: T1's strict bandwidth (its request, and the request
-// held on every link of its path when it is up, else 0; 0 for the other models);
-// planned_bandwidth: T2's planned bandwidth u (metadata,
-// never held; 0 for the other models); weight: its integer share among the head's entries (T1:
-// 1 up, 0 down; T2: 1; a controller path: its solved amount).
+// One tunnel of a program. entry_id identifies it but is not an index into tunnels(), because the
+// numbers can have gaps. For T1 and T2 it is j * H + i for tunnel j of the i-th of H heads, and
+// the heads without capacity of T2 leave gaps. For a controller it is the position of the path in
+// its solution, and for supplied routes the position in the list. local_index counts the entries
+// of the same head, including routes that can branch.
+//
+// destination, edges and path_cost are absent for a T1 tunnel that is down. requested_bandwidth
+// and reserved_bandwidth are what a T1 tunnel asked for and what it holds on every link of its
+// path. planned_bandwidth is the size of a T2 tunnel, which is never held. All three are 0 in
+// other programs.
+//
+// weight is the weight in the split of the head's traffic. For T1 and T2 it is 1, or 0 for a
+// tunnel that is down; for a path of a controller it is the solved amount.
 struct Tunnel {
   std::int32_t entry_id {0};
   NodeId head {0};
@@ -58,19 +59,18 @@ struct Tunnel {
   friend bool operator==(const Tunnel&, const Tunnel&) = default;
 };
 
-// A supplied route of ForwardingProgram::from_routes: a Path with one edge per hop (a tunnel) or
-// a PredecessorDAG (a split route, its own split context) starting at `head`, with its integer weight
-// among the head's routes (0 allowed: it carries nothing).
+// A route for ForwardingProgram::from_routes that starts at head. A Path with one edge per hop
+// becomes a tunnel, and a PredecessorDAG becomes a route that can branch. The head divides its
+// traffic among its routes by their weights; a route of weight 0 carries nothing.
 struct RouteDefinition {
   NodeId head {0};
   std::variant<std::shared_ptr<const Path>, std::shared_ptr<const PredecessorDAG>> route {};
   Amount weight {1};
 };
 
-// The interior split of the PredecessorDAG routes of from_routes and of from_dag's DAG: allocation
-// Equal (absent) or Weighted, whose weights come from `weight_basis` (absent: Capacity), `edge_weights` (Explicit: one
-// entry per edge) or `residual` (ResidualSnapshot: the free-capacity vector it reads, one entry
-// per edge in [0, capacity]; it has no default).
+// How the routers of supplied PredecessorDAG routes split their traffic: Equal by default, or
+// Weighted. For Weighted, weight_basis is Capacity by default; Explicit needs edge_weights, and
+// ResidualSnapshot needs residual, the free capacity per edge.
 struct RouteOptions {
   std::optional<RouteAllocation> allocation {};
   std::optional<WeightBasis> weight_basis {};
@@ -78,41 +78,41 @@ struct RouteOptions {
   std::optional<std::vector<Amount>> residual {};
 };
 
-// An immutable value: one demand's sources and destinations (normalized sets), its entries and
-// its injection rule. Entries are tunnels (listed in tunnels(), ascending index) and split routes
-// (a DAG with per-router split tables; not listed). Injection: equal sources (round robin over the
-// roster: the sources with an entry, or for T1 and T2 the policy's roster, heads without an up
-// tunnel included) or captured source weights (source_weights(): highest
-// averages over every roster source's saved supply, zero included); then each head splits its
-// share by highest averages over its entries' weights. Identical routes are never merged.
-// A program also keeps what a replay under a failure rebuilds its roster from (its basis: the
-// topology under the producing policy's exclusions, or each head's original routes). Shared by
-// std::shared_ptr<const ForwardingProgram>; every policy that forwards it keeps that reference.
+// The routes and integer weights that a policy forwards by, as an immutable value that policies
+// share. Its entries are tunnels, which tunnels() lists in ascending entry_id, and routes that can
+// branch, which it does not list.
+//
+// Traffic is divided first among the sources of the roster and then by each source among its
+// entries, by highest averages over their weights. The sources share equally unless
+// source_weights() has a value. For T1 and T2 the roster includes heads without a usable tunnel,
+// which lose their share. Identical routes stay separate entries.
+//
+// A program also keeps the topology it was computed for, or the supplied routes, so that a Pinned
+// policy can determine under a failure which sources still reach a destination.
 class ForwardingProgram {
 public:
-  // Validates and freezes supplied routes, std::invalid_argument for the first failure, in this
-  // order: the endpoint sets (empty, range, lowest overlap); `routes must not be empty`; when no
-  // route is a PredecessorDAG, any option given (`<allocation, weight_basis, edge_weights or residual>
-  // applies only to PredecessorDAG routes`); allocation Optimized; the weights' combination;
-  // edge_weights' length and entries and residual's (the ledger's baseline messages); then each
-  // route in list order: its route's graph, its head a source, a Path's shape (one edge per hop, starting at the head,
-  // ending at a destination and meeting none before), a PredecessorDAG's walk from the head to a
-  // destination, then its weight in [0, 2^62). Order and duplicates are kept; a route of weight 0 is
-  // validated in full. Every split route is its own split context.
+  // Builds a program from supplied routes, whose order and duplicates are kept. A path must start
+  // at its head and end at the first destination it meets, and a PredecessorDAG must lead from its
+  // head to a destination. Each PredecessorDAG splits its own traffic, even where several of them
+  // meet at a router.
+  //
+  // Throws std::invalid_argument for the first defect in this order: the endpoint sets; no routes;
+  // options although no route is a PredecessorDAG; the combination of the options; the entries of
+  // edge_weights and residual; and then each route in the order of the list, a route of weight 0
+  // included.
   [[nodiscard]] static std::shared_ptr<const ForwardingProgram> from_routes(const Graph& graph,
                                                                            std::span<const NodeId> sources,
                                                                            std::span<const NodeId> destinations,
                                                                            std::span<const RouteDefinition> routes,
                                                                            const RouteOptions& options = {});
 
-  // One shared hop-by-hop program on a supplied DAG of `graph`: its sources allocated equally
-  // and pooled at every shared router exactly as ShortestPaths Equal/Weighted (the one pooled
-  // builder), the DAG trimmed to the walks from each source to its first destinations.
-  // std::invalid_argument for the first failure, in this order: the endpoint sets; `dag belongs to
-  // another graph`; options.allocation Optimized (`from_dag allocation must be EQUAL or WEIGHTED`);
-  // the weights' combination; edge_weights' and residual's lengths and entries. The roster is the
-  // sources that reach a destination in the DAG (possibly none): one split route per roster source,
-  // identified by roster position, and no tunnel; a replay rebuilds the roster on the DAG.
+  // Builds a program in which all the sources share the routes of one DAG. A router adds up the
+  // traffic of all the sources that reach it and splits it once, as ShortestPaths does. The total
+  // is divided equally among the sources that reach a destination in the DAG; there can be none.
+  // Each route ends at the first destination it meets.
+  //
+  // Throws std::invalid_argument for the first defect in this order: the endpoint sets; a DAG of
+  // another graph; the combination of the options; and the entries of edge_weights and residual.
   [[nodiscard]] static std::shared_ptr<const ForwardingProgram> from_dag(const Graph& graph, std::span<const NodeId> sources,
                                                                         std::span<const NodeId> destinations,
                                                                         const std::shared_ptr<const PredecessorDAG>& dag,
@@ -126,9 +126,9 @@ public:
   [[nodiscard]] std::span<const NodeId> sources() const noexcept;
   [[nodiscard]] std::span<const NodeId> destinations() const noexcept;
   [[nodiscard]] std::span<const Tunnel> tunnels() const noexcept;
-  // The captured source weights (roster source, weight) in ascending NodeId, every roster
-  // source listed, zeros included: solved supplies for Optimized, declared weights for
-  // Weighted CentralizedTE. nullopt for equal sources; an empty captured roster is engaged.
+  // The weights of all the roster sources, zeros included, in ascending NodeId: the solved amounts
+  // if the source allocation is Optimized and the declared weights if it is Weighted. nullopt if
+  // the sources share equally.
   [[nodiscard]] const std::optional<std::vector<std::pair<NodeId, Amount>>>& source_weights() const noexcept;
 
 private:

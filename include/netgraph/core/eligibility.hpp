@@ -14,12 +14,12 @@ namespace netgraph::core {
 
 class Graph;
 
-// Immutable, graph-bound static eligibility: dense node and edge flags. An edge is allowed when
-// it is not excluded and both of its endpoints are allowed.
+// An immutable set of allowed nodes and edges of one graph. An edge is allowed if neither it nor
+// one of its endpoints is excluded.
 class Eligibility {
 public:
   [[nodiscard]] std::uint64_t graph_uid() const noexcept { return graph_uid_; }
-  // 0 for the all-allowed value; a fresh uid otherwise.
+  // 0 if everything is allowed, otherwise a number that no other value has.
   [[nodiscard]] std::uint64_t uid() const noexcept { return uid_; }
   [[nodiscard]] std::span<const std::uint8_t> node_allowed() const noexcept { return node_allowed_; }
   [[nodiscard]] std::span<const std::uint8_t> edge_allowed() const noexcept { return edge_allowed_; }
@@ -29,10 +29,10 @@ public:
   [[nodiscard]] bool allows_edge(EdgeId e) const noexcept {
     return edge_allowed_[static_cast<std::size_t>(e)] != 0;
   }
-  // The intersection of two values of one graph (std::invalid_argument for values of different
-  // graphs): an operand when the result equals it (a first, then b), keeping that operand's
-  // uid, so a consumer builds each state once and reuses it; otherwise a new value with a fresh
-  // uid (equal intersections built separately get distinct uids).
+  // The nodes and edges that both values allow. If the result equals an operand (a is compared
+  // first), that operand is returned with its uid, so results cached under the uid can be used
+  // again. Otherwise the result is a new value with a new uid, even if an equal one was built
+  // before. Throws std::invalid_argument for values of different graphs.
   [[nodiscard]] static Eligibility intersect(const Eligibility& a, const Eligibility& b);
 
 private:

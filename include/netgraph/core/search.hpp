@@ -1,6 +1,5 @@
-/* The public search: spf from a set of roots, forward or reverse,
-   with an optional set of targets (anycast); ksp, the K shortest paths in the canonical order;
-   and resolve_to_paths, a DAG unfolded into explicit paths. */
+/* Searches: spf finds the shortest paths from or to a set of roots, ksp the K shortest paths
+   between two nodes, and resolve_to_paths lists the paths in a DAG. */
 #pragma once
 
 #include <cstdint>
@@ -16,25 +15,24 @@
 
 namespace netgraph::core {
 
-// The queue holds nodes waiting for their shortest distance to be finalised (C++ only).
-// Auto groups them into cyclic distance buckets if max_edge_cost / max(1, edge_cost_gcd) + 1 <= 65,536;
-// edge_cost_gcd is the greatest common divisor of edge costs. Otherwise use a binary heap, which
-// keeps the smallest key first; Heap always uses it. Both pop in (distance, node) order and
-// give identical results. The bucket limit bounds bucket storage.
+// The priority queue of spf (C++ only), which holds the nodes whose shortest distance is not final
+// yet. Auto uses distance buckets if max_edge_cost / max(1, edge_cost_gcd) + 1 <= 65,536 and a
+// binary heap otherwise; the limit bounds the memory for the buckets. Heap always uses the binary
+// heap. Both pop in (distance, node) order and give identical results.
 enum class SpfQueue { Auto, Heap };
 
-// spf requires a direction. Without targets, finalise every reachable node's shortest distance;
-// with targets, stop at the nearest targets (anycast). multipath = true returns every equal-cost
-// walk as a DAG, false the one canonical path (targets required); parallel_edges = false keeps one
-// member of each (u, v) pair by the tie rule; tie_break orders equal-cost choices (RouteTieBreak).
-// A Higher* tie rule with multipath and parallel_edges both true has nothing to choose and is
-// rejected. A supplied residual gives unused capacity: int64[E] in EdgeId order, each in
-// [0, edge_capacity_units], borrowed for this call. Only edges with residual >= min_residual are
-// usable, and these values also supply the availability scores. min_residual must be >= 1 and
-// applies only when residual is supplied. The Eligibility always applies. Without a residual no
-// edge is skipped for its capacity: an edge of capacity 0 is searched like any other. Invalid
-// enum values throw std::invalid_argument naming the field. Fields remain assignable, so spf
-// validates them again.
+// The options of spf. The constructor takes the direction, and spf checks all the fields.
+//
+// With targets, the search stops at the nearest ones; without, it covers every node. multipath
+// keeps every route of equal cost, and false, which needs targets, keeps one path. parallel_edges
+// = false keeps one edge per pair of nodes. tie_break chooses among routes of equal cost, and a
+// Higher* rule needs multipath or parallel_edges to be false, since otherwise there is nothing to
+// choose.
+//
+// residual gives the free capacity per edge in EdgeId order, from 0 to the capacity of the edge,
+// and is borrowed for the call. Edges below min_residual, which is at least 1, are left out, and
+// the Higher* rules use the values. Without a residual no edge is left out for its capacity, not
+// even one of capacity 0. The Eligibility applies in both cases.
 struct SpfOptions {
   explicit SpfOptions(Direction direction_);
   Direction direction;
@@ -47,39 +45,30 @@ struct SpfOptions {
   const Eligibility* eligibility {nullptr};
 };
 
-// The result of spf. costs: full searches only (no targets), one entry per node, kUnreachable
-// for the nodes the search did not reach. dag: the unique DAG of the member graph's edges that
-// are tight in the traversal direction, returned in their original orientation u -> v (d the
-// search's distance: d(u) + cost = d(v) for a forward search, d(v) + cost = d(u) for a reverse
-// one); with targets, pruned to the walks between the roots and a nearest target (forward: from a
-// root to the target; reverse: from the target to a root), or the canonical single path for
-// multipath = false. target_cost: searches with targets only, the nearest targets' cost, or
-// kUnreachable when no target is reached.
+// The result of spf. Without targets, costs has the distance of every node, or kUnreachable. With
+// targets, target_cost is the distance of the nearest ones, or kUnreachable if none was reached.
+// dag holds the shortest routes with the edges in their own direction: to every node without
+// targets, to the nearest targets with them, and a single path if multipath is false.
 struct SpfResult {
   std::optional<std::vector<Cost>> costs;
   PredecessorDAG dag;
   std::optional<Cost> target_cost;
 };
 
-// Validates in this order before any work (std::invalid_argument): the enumerations (direction,
-// tie_break, the queue), the root set (non-empty, ids in range; duplicates removed), the target
-// set when given (the same), a vertex in both sets, multipath = false without targets, a Higher*
-// tie_break with multipath and parallel_edges both true ("spf tie_break requires multipath=False or
-// parallel_edges=False"), the residual (length E, then every entry in [0, edge_capacity_units]),
-// min_residual >= 1, a foreign Eligibility. A root or target excluded by the Eligibility is skipped; all roots excluded gives
-// an empty result (no error).
+// Throws std::invalid_argument for the first defect in this order: an enumeration value; the roots
+// (none, or an ID out of range); the targets, likewise; a node in both sets; multipath = false
+// without targets; a Higher* tie_break with multipath and parallel_edges both true; the length and
+// then the entries of the residual; min_residual; and an Eligibility of another graph. Excluded
+// roots and targets are skipped. If all the roots are excluded, the result is empty.
 [[nodiscard]] SpfResult spf(const Graph& graph, std::span<const NodeId> roots, const SpfOptions& options,
                             SpfQueue queue = SpfQueue::Auto);
 
-// ksp requires k >= 1. parallel_edges = true keeps all eligible parallel edges; false keeps one
-// per (u, v) pair by the tie rule. tie_break orders paths of equal cost; the paths are always
-// single (k sets their number).
-// cost_ceiling is inclusive: AbsoluteCost(c), c >= 0, or CostStretch(f), finite f in [1, inf), times
-// the static shortest cost under the Eligibility (edges of capacity 0 included, residual
-// ignored). f is compared exactly, as for CostCeiling.
-// A residual is validated as for spf and borrowed for the call; edges need at least 1 unused
-// unit, and it supplies the availability scores. Without a residual no edge is skipped for its capacity.
-// Fields remain assignable, so ksp validates them.
+// The options of ksp. The constructor takes k, the number of paths, and ksp checks all the fields.
+//
+// With parallel_edges = true, paths over different parallel edges are different paths; with false,
+// one edge per pair of nodes is used. tie_break orders paths of equal cost. cost_ceiling is
+// inclusive, and the shortest cost of a CostStretch counts all allowed edges whatever their
+// capacity or residual. residual works as for spf, with a minimum of one unit.
 struct KspOptions {
   explicit KspOptions(std::int64_t k_);
   std::int64_t k;
@@ -90,25 +79,24 @@ struct KspOptions {
   const Eligibility* eligibility {nullptr};
 };
 
-// The K shortest source -> destination paths with no repeated node, ordered by (cost, -bottleneck
-// under a Higher* tie rule, hops, edge-id sequence), the bottleneck being the minimum edge score
-// along a path: the minimal prefix of that order, truncated at k and at the ceiling. Each
-// path is a Path of single-member hops with its cost. Validates in this order before any work
-// (std::invalid_argument): tie_break, source and destination in range, source == destination, k >= 1,
-// the ceiling, the residual, a foreign Eligibility. An excluded endpoint, no static route under a
-// CostStretch ceiling, or no path gives an empty list.
-// Each alternative remembers the spur index that produced it (Lawler's partition) and is
-// expanded from there; the index is not part of the path key, and those searches still count
-// the whole prefix's cost and bottleneck and exclude its vertices.
+// The K shortest paths from source to destination that visit no node twice. They are ordered by
+// cost, then under a Higher* tie_break by the larger bottleneck, then by fewer hops, then by the
+// smaller sequence of EdgeIds, and each hop is a single edge. The list is shorter than k if there
+// are fewer paths within the ceiling, and empty if there are none or an endpoint is excluded.
+//
+// Throws std::invalid_argument for the first defect in this order: tie_break, source and
+// destination out of range, source == destination, k below 1, the ceiling, the residual, and an
+// Eligibility of another graph.
 [[nodiscard]] std::vector<std::pair<Cost, Path>> ksp(const Graph& graph, NodeId source, NodeId destination, const KspOptions& options);
 
-// The source -> destination walks of a DAG in increasing (cost, hops, edge-id sequence): a hop's
-// cost is its cheapest member's, and a grouped hop is represented in the key by its lowest member
-// id. split_parallel_edges = false keeps every parallel member of the DAG's (u, v) pair in one hop
-// (members ascending); true gives one path per member combination, sorted by that path's own
-// (cost, hops, edge-id sequence). max_paths (>= 1) truncates the sorted list; absent, every walk.
-// Validates (std::invalid_argument): the DAG's graph, source and destination in range, source !=
-// destination, max_paths >= 1. An endpoint outside the DAG, or no walk, gives an empty list.
+// The paths from source to destination in a DAG, ordered by cost, number of hops and sequence of
+// EdgeIds. By default, parallel edges stay together in one hop, which counts with its cheapest
+// cost and its lowest EdgeId. With split_parallel_edges, every combination of parallel edges is a
+// separate path. max_paths keeps the first paths of the order. The list is empty if the DAG has no
+// such path.
+//
+// Throws std::invalid_argument for a DAG of another graph, endpoints that are out of range or
+// equal, and max_paths below 1.
 [[nodiscard]] std::vector<Path> resolve_to_paths(const Graph& graph, const PredecessorDAG& dag, NodeId source, NodeId destination,
                                                  bool split_parallel_edges = false,
                                                  std::optional<std::int64_t> max_paths = std::nullopt);

@@ -13,18 +13,18 @@
 
 namespace netgraph::core {
 
-// (ledger uid, id): ids are assigned by the ledger in creation order and never reused.
+// The uid of the ledger and a number that the ledger assigns in order of creation and never
+// reuses.
 using FlowId = std::pair<std::uint64_t, std::int64_t>;
 
-// A cumulative counter (offered, per-edge drops): a sum over calls, the 128-bit value
-// hi * 2^64 + lo, always below 2^127. Such sums over many calls may exceed 64 bits; the
-// Python binding returns them as exact int.
+// A sum over many calls, which can exceed 64 bits: hi * 2^64 + lo, always below 2^127. Python
+// returns it as an int.
 struct Counter128 {
   std::uint64_t hi {0};
   std::uint64_t lo {0};
   friend bool operator==(const Counter128&, const Counter128&) = default;
   [[nodiscard]] bool is_zero() const noexcept { return hi == 0 && lo == 0; }
-  // The sum with a non-negative amount; false (and no change) when the sum reaches 2^127.
+  // Adds a non-negative amount. If the sum would reach 2^127, returns false and changes nothing.
   bool add(Amount x) noexcept {
     const auto ux = static_cast<std::uint64_t>(x);
     const std::uint64_t lo2 = lo + ux;
@@ -36,14 +36,15 @@ struct Counter128 {
   }
 };
 
-// A snapshot of one ledger flow, returned by records() or record(id). `route` is its route
-// structure; `min_route_cost` is the minimum walk cost from its sources to its destinations over
-// that route, or kUnreachable if none exists. `entry_id` is the program entry the record carries
-// (T1, T2 and Pinned: one record per entry, the entry identifier of its program); absent for the
-// records kept per roster source (ShortestPaths, CentralizedTE). Lossy records alone have `offered`: the
-// cumulative amount submitted to this flow before any drops. `edge_flows` (carried load), `edge_drops`
-// and `edge_reservations` (the strict holds of an up T1 tunnel: its request on every link of its path)
-// contain positive values in ascending EdgeId; per-call and cumulative drop totals are derived.
+// A snapshot of the traffic of one source or of one program entry on a ledger. For ShortestPaths
+// and for CentralizedTE without a tunnel count there is one record per participating source and no
+// entry_id; for T1, T2 and Pinned there is one per entry of the program.
+//
+// min_route_cost is the cost of the cheapest path in the route, or kUnreachable if the route is
+// empty. offered is set only under Lossy and counts the units before any loss. edge_flows is the
+// carried traffic, and edge_reservations is what a T1 tunnel holds on each link of its path. The
+// three edge lists contain positive amounts in ascending EdgeId, and offered, delivered and
+// edge_drops are sums over the calls of the epoch.
 struct FlowRecord {
   FlowId flow_id {};
   std::int64_t policy_id {0};

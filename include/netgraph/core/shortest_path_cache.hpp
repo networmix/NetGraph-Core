@@ -1,4 +1,4 @@
-/* The ShortestPathCache: building and frozen modes, the dedicated frozen-miss exception. */
+/* A cache of shortest-path DAGs, which can be frozen and then shared by threads. */
 #pragma once
 
 #include <algorithm>
@@ -26,9 +26,9 @@ class FrozenCacheHitTally;
 class CacheGate;
 } // namespace detail
 
-// A frozen-cache lookup with no matching key throws ShortestPathCacheMiss. The shared message can be
-// copied without allocation. Keep what() out of line: this gives the exception one vtable and
-// type_info, so the binding can reliably catch it.
+// A lookup in a frozen ShortestPathCache found no entry. The message is shared, so copying the
+// exception does not allocate, and what() is defined out of line to give the class a single
+// type_info, which the binding needs to catch it.
 class ShortestPathCacheMiss : public std::exception {
 public:
   explicit ShortestPathCacheMiss(const std::string& what) : what_(std::make_shared<const std::string>(what)) {}
@@ -38,38 +38,31 @@ private:
   std::shared_ptr<const std::string> what_;
 };
 
-// A cache of static shortest-path supports bound to one graph uid. A support contains every
-// statically eligible edge, whatever its capacity, on a shortest path from the roots (Forward)
-// or to them (Reverse), ignoring residual capacity. It keeps every equal-cost path and every
-// parallel edge. The key is (sorted root set, direction, Eligibility uid; 0 for no Eligibility).
-// Values are immutable shared PredecessorDAGs; reverse searches keep the original edge orientation.
-// Values remain valid after clear() or cache destruction. The route choice is applied when a policy
-// creates a flow and is never cached.
+// Keeps the shortest-path DAGs of one graph for reuse. The key is the sorted set of roots, the
+// direction and the uid of the Eligibility. A DAG contains every allowed edge on a shortest path
+// from the roots (Forward) or to them (Reverse), whatever its capacity, so demands with different
+// choices of routes share an entry. The returned DAGs are immutable and stay valid after clear()
+// and after the cache is destroyed.
 //
-// Building mode (a new cache): one exclusive lease per call. A hit returns the value; a miss
-// runs the search, inserts and returns (a failed search counts one miss and inserts nothing); an
-// invalid query (a graph or Eligibility of another graph, an empty root set, a root out of range,
-// a direction outside its enumeration) throws std::invalid_argument and counts nothing. clear()
-// empties the cache; the hit and miss counters persist.
+// A new cache is building: a lookup that finds nothing searches and stores the result, and only
+// one call at a time can use the cache. freeze() makes it read-only, so that many threads can
+// share it; a missing entry then throws ShortestPathCacheMiss, and clear() throws
+// std::invalid_argument. thaw() returns it to building. These three calls wait until active calls
+// have finished, and calls that arrive later wait behind them. The cache must outlive every call
+// that uses it.
 //
-// Frozen mode (after freeze()): read-only and shareable; lookups from several threads at once are
-// safe. A hit returns the value; a miss counts one miss and throws ShortestPathCacheMiss (nothing is
-// inserted); clear() throws std::invalid_argument; freeze() again has no effect; thaw() returns to
-// building mode after outstanding calls release their leases. Lifecycle calls take exclusive
-// admission, in FIFO order with lookups, so later building calls and frozen readers cannot
-// starve them. Callers keep the cache alive throughout every call; returned values own their data.
+// A lookup throws std::invalid_argument, without counting, for a graph or Eligibility that does
+// not belong to the cache, no roots, a root out of range or an invalid direction.
 //
-// Each statistic is atomic, but reading several fields need not give one consistent snapshot.
-// `bytes` counts the entries' stored DAG arrays; `live_values` counts values alive anywhere,
-// including in the cache. A building cache keeps completed entries and lookup statistics even
-// if the enclosing public call fails. Entries are always complete; keeping them changes no
-// later result. This is the exception to public calls' all-or-nothing state guarantee.
-// For a frozen cache, hits count only after the whole public call succeeds, including its
-// Python result. A failed call counts nothing, except one miss if it raises ShortestPathCacheMiss.
-// Direct lookup() follows the same rule: one hit on success, one miss on ShortestPathCacheMiss.
+// If a call that uses a building cache fails, the entries it completed and its counts stay; they
+// do not change any later result. A frozen cache counts hits only for calls that succeed, and one
+// miss for a call that throws ShortestPathCacheMiss. Each field of Stats is exact, but other
+// threads can change the cache between reading two of them.
 class ShortestPathCache {
 public:
   struct Stats {
+    // hits and misses are not reset by clear(). bytes is the size of the stored arrays, and
+    // live_values counts the cached DAGs in use anywhere, including those in the cache.
     std::int64_t hits {0};
     std::int64_t misses {0};
     std::int64_t entries {0};

@@ -1,4 +1,4 @@
-/* Controlled placement of one already resolved priority. */
+/* Placement of several demands of one priority, unit by unit. */
 #pragma once
 
 #include <cstdint>
@@ -18,6 +18,8 @@ struct ForwardingDelivery;
 using ClaimId = std::int64_t;
 using LspSetId = std::int64_t;
 
+// One demand of a priority. The offer is finite, and the routing model comes without an admission
+// rule, because a priority is always lossless. T1 and T2 routing belongs in an LspSet.
 struct Claim {
   Claim(std::vector<NodeId> sources, std::vector<NodeId> destinations, Amount offer, Routing routing,
         std::shared_ptr<const Eligibility> eligibility = {},
@@ -32,11 +34,15 @@ struct Claim {
   Amount offer;
   Routing routing;
   std::shared_ptr<const Eligibility> eligibility;
-  // The allowed physical sets for each physical ingress.
+  // For each source, the LSP sets that it may use.
   std::vector<std::pair<NodeId, std::vector<LspSetId>>> lsp_sets;
+  // The edges from an artificial common source to the physical sources, if the claim has one.
+  // Allowed only with LSP sets or a Pinned program of tunnels.
   std::vector<EdgeId> synthetic_ingress;
 };
 
+// T1 or T2 tunnels to one destination that several claims share. They avoid everything that the
+// set or a claim using it excludes, and are planned for the sum of the offers that may use them.
 struct LspSet {
   LspSet(std::vector<NodeId> sources, std::vector<NodeId> destinations, Routing routing,
          std::shared_ptr<const Eligibility> eligibility = {})
@@ -49,10 +55,12 @@ struct LspSet {
   std::shared_ptr<const Eligibility> eligibility;
 };
 
+// The result of place_priority: a row per claim and a plan per LSP set, both in ascending ID, and
+// the free capacity and reservable bandwidth that remain for the next priority.
 class PriorityPlacement {
 public:
   [[nodiscard]] std::span<const std::pair<ClaimId, PlacementResult>> rows() const noexcept { return rows_; }
-  // Captured physical-set plans in ascending LspSetId order, empty without program capture.
+  // Empty unless OutputOptions::program was requested.
   [[nodiscard]] std::span<const std::pair<LspSetId, TunnelPlan>> lsp_plans() const noexcept;
   [[nodiscard]] std::span<const Amount> service() const noexcept { return service_; }
   [[nodiscard]] std::span<const Amount> reservable() const noexcept { return reservable_; }
@@ -71,8 +79,14 @@ private:
   std::shared_ptr<const detail::PriorityCapture> capture_;
 };
 
-// The maps are supplied as pairs, in any order. A nonnegative ID represents the
-// rank of a semantic address. Budgets are independently optional and edge-aligned.
+// Places the claims of one priority in turns of one unit. The next turn goes to the claim with the
+// smallest (2 x + 1) / (2 a), where x is what it has received and a is its offer, and ties go to
+// the lower ClaimId. The IDs are nonnegative and express rank, so the pairs can be supplied in any
+// order.
+//
+// service and reservable are the free capacity and the reservable bandwidth per EdgeId; each is by
+// default the capacities of the graph. With OutputOptions::program the result also keeps the
+// forwarding, which replay_forwarding needs.
 [[nodiscard]] PriorityPlacement place_priority(
     std::shared_ptr<const Graph> graph, std::span<const std::pair<ClaimId, Claim>> claims,
     std::span<const std::pair<LspSetId, LspSet>> lsp_sets = {},

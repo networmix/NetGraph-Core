@@ -1,4 +1,4 @@
-/* The integer ledger FlowLedger. */
+/* The traffic and the tunnel reservations on one graph. */
 #pragma once
 
 #include <cstddef>
@@ -21,28 +21,27 @@ struct LedgerAccess;
 struct LedgerEntry;
 } // namespace detail
 
-// A ledger tracks the flows placed on one graph in two projections that are never added: the
-// carried traffic (the service baseline B, the available capacity in units before these flows;
-// carried() L, the exact sum of all records' edge_flows; residual() = B - L) and the strict
-// holds of T1 tunnels (the reservation baseline R0; reserved() S, the exact sum of all records'
-// edge_reservations; unreserved() = R0 - S). Each projection keeps its own bound (0 <= L <= B,
-// 0 <= S <= R0 per edge); max(L, S) is no occupancy, and traffic may use bandwidth that is held.
-// Policies alone place, hold or remove through detail::LedgerAccess; there is no public
-// placement, removal or reservation. All four return int64[E] snapshots in EdgeId order.
-// One gate protects every mutable read, lifecycle operation and bound policy publication.
+// The traffic and the tunnel reservations of all the policies on one graph.
 //
-// Lifetime: the graph outlives the ledger (shared pointer), the ledger outlives its policies.
-// A ledger with bound policies cannot be copied, moved or reset. A copy of an unbound ledger
-// is a new ledger (new uid) holding the same baselines, records, ids and holds under the new uid;
-// a moved-from ledger retains its immutable graph owner but its mutable state is empty and
-// unusable (every public call throws std::logic_error). A policy
-// destroyed without remove() leaves its records, allocations and holds as orphans (readable,
-// never changed again) until reset().
+// The two are accounted separately, each against its own baseline. Carried traffic reduces
+// residual(), the capacity that forwarding uses: residual() = service baseline - carried(). The
+// bandwidth held by T1 tunnels reduces unreserved(), which only the setup of tunnels uses:
+// unreserved() = reservation baseline - reserved(). Traffic may use bandwidth that a tunnel holds,
+// so the two must not be added. All four functions return copies with one entry per EdgeId. Only
+// policies place, hold and remove.
+//
+// The ledger owns a reference to its graph and must outlive its policies. While a policy is bound,
+// the ledger cannot be copied, moved or reset. A copy has the same baselines, records and holds
+// under a new uid. After a move, the old ledger throws std::logic_error on every call. If a policy
+// is destroyed without remove(), its records and holds stay, unchanged, until reset().
+//
+// Calls from several threads are safe: one lock serializes the calls of all the policies on a
+// ledger and the reads of its state.
 class FlowLedger {
 public:
-  // `service_baseline` and `reservation_baseline`: the baselines in units, each one entry per
-  // edge in [0, the edge's capacity] (std::invalid_argument naming the array, service_baseline
-  // checked first); absent: the capacities.
+  // The baselines are the free capacity and the reservable bandwidth at the start, in units per
+  // edge from 0 to the capacity of the edge. By default, both are the capacities. A wrong value
+  // throws std::invalid_argument; service_baseline is checked first.
   explicit FlowLedger(std::shared_ptr<const Graph> graph);
   FlowLedger(std::shared_ptr<const Graph> graph, std::span<const Amount> service_baseline);
   FlowLedger(std::shared_ptr<const Graph> graph, std::span<const Amount> service_baseline, std::span<const Amount> reservation_baseline);
@@ -58,18 +57,18 @@ public:
   [[nodiscard]] std::vector<Amount> carried() const;
   [[nodiscard]] std::vector<Amount> reserved() const;
   [[nodiscard]] std::vector<Amount> unreserved() const;
-  // Live records (bound and orphaned) as snapshots in FlowId order.
+  // All records in FlowId order, including those left by policies destroyed without remove().
   [[nodiscard]] std::vector<FlowRecord> records() const;
-  // One record; a FlowId of another ledger, a retired id or an unknown id throws
-  // std::invalid_argument.
+  // Throws std::invalid_argument for a FlowId of another ledger or of a record that does not
+  // exist.
   [[nodiscard]] FlowRecord record(const FlowId& flow_id) const;
-  // Saturation diagnostic: follow eligible forward edges with residual >= 1 unit from the
-  // allowed sources. Return statically eligible edges with capacity >= 1 unit leaving that
-  // reachable set, in ascending EdgeId; empty if no such edge remains. This is not a minimum-cut
-  // certificate: it does not follow reverse arcs that could cancel existing flow.
+  // Reports where traffic from the sources meets full edges. The search follows allowed edges with
+  // free capacity from the allowed sources and returns the full ones that lead out of the area it
+  // reaches, in ascending EdgeId and without edges of capacity 0. The result is not a minimum cut:
+  // destinations are ignored, and so is the possibility of rerouting existing traffic.
   [[nodiscard]] std::vector<EdgeId> saturated_boundary_edges(std::span<const NodeId> sources, const Eligibility* eligibility = nullptr) const;
-  // New baselines (the capacities when absent); orphaned records with their allocations and holds
-  // are cleared and their ids retired. Rejected (std::invalid_argument) while a policy is bound.
+  // Sets new baselines, by default the capacities, and clears the records and holds that destroyed
+  // policies left behind. Throws std::invalid_argument while a policy is bound.
   void reset();
   void reset(std::span<const Amount> service_baseline);
   void reset(std::span<const Amount> service_baseline, std::span<const Amount> reservation_baseline);

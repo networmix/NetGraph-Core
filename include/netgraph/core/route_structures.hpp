@@ -15,30 +15,26 @@ struct PredecessorDAGBuilder;
 struct PathBuilder;
 } // namespace detail
 
-// An immutable predecessor DAG: a directed graph with no cycles, recording each node's
-// incoming edges. It belongs to one graph. CSR (compressed sparse row) groups entries in flat
-// arrays: node v uses parents()[k] and via_edges()[k] for
-// k in [parent_offsets()[v], parent_offsets()[v + 1]); (u, e) means edge e = u -> v is included.
-// Entries per node have strictly ascending via EdgeId, giving one canonical form. Equality
-// means the same graph and CSR. Route APIs take PredecessorDAG and reject one from another graph.
+// An immutable set of routes through one graph, stored as a directed acyclic graph. For each node
+// it lists the edges on which the routes arrive and the nodes they come from: the entries of node
+// v are parents()[k] and via_edges()[k] for k from parent_offsets()[v] to parent_offsets()[v + 1]
+// - 1, in ascending EdgeId. Two DAGs are equal if they belong to the same graph and have the same
+// entries. Functions that take a DAG refuse one of another graph.
 //
-// Storage is sparse: the entries are kept per member node (the nodes
-// with at least one entry, ascending, and their offsets), never as an N + 1 offsets array, so a
-// flow's route costs O(its entries) whatever the graph's size. parent_offsets() presents the
-// from_csr shape on demand (a fresh N + 1 array); parents() and via_edges() are the stored
-// entries (grouped by node in ascending NodeId), which are the same arrays in both forms.
+// Only nodes with entries are stored, so the size of a route does not depend on the size of the
+// graph. parent_offsets() therefore builds its N + 1 offsets on each call, while parents() and
+// via_edges() return the stored entries.
 class PredecessorDAG {
 public:
-  // Validates, in this order, before any traversal (std::invalid_argument on the first defect):
-  // parent_offsets of length N + 1, parent_offsets[0] == 0, monotone, parent_offsets[N] ==
-  // len(parents) == len(via_edges); then every parent and via edge in range, every via edge joining
-  // (parent, child), no duplicate (child, via edge), acyclic; within a node the entries in
-  // ascending via EdgeId.
+  // Throws std::invalid_argument for the first defect in this order: parent_offsets that do not
+  // have N + 1 entries, start at 0, never decrease and end at the length of both parents and via;
+  // a node or edge ID out of range; an edge that does not lead from its parent to its node; a
+  // repeated entry; a cycle; and entries of a node that are not in ascending EdgeId.
   [[nodiscard]] static PredecessorDAG from_csr(const Graph& graph, std::span<const std::int32_t> parent_offsets,
                                         std::span<const NodeId> parents, std::span<const EdgeId> via);
 
   [[nodiscard]] std::uint64_t graph_uid() const noexcept { return graph_uid_; }
-  // The from_csr parent_offsets (N + 1 entries), built on demand from the sparse storage.
+  // The offsets as from_csr takes them, built on each call.
   [[nodiscard]] std::vector<std::int32_t> parent_offsets() const;
   [[nodiscard]] std::span<const NodeId> parents() const noexcept { return parents_; }
   [[nodiscard]] std::span<const EdgeId> via_edges() const noexcept { return via_edges_; }
@@ -60,14 +56,14 @@ private:
   std::vector<EdgeId> edges_ {};  // via_edges_ in ascending EdgeId (derived once, at construction)
 };
 
-// An explicit walk of hops; a hop holds one or more parallel members of one (u, v) pair, in
-// the caller's order. source(), destination() and cost() (the sum over hops of the minimum member
-// cost) are derived at construction. A single-member walk is [[e1], [e2], ...].
+// A route that visits no node twice. Each hop holds one or more parallel edges between the same
+// two nodes, in the order in which they were given. The cost counts the cheapest edge of each hop.
+// A path over single edges is [[e1], [e2], ...].
 class Path {
 public:
-  // Validates, in this order (std::invalid_argument on the first defect): every member id in
-  // range (before any endpoint is read), no duplicate member, a non-empty hop list, every hop
-  // non-empty, the members of a hop sharing (u, v), contiguous hops, no repeated node.
+  // Throws std::invalid_argument for the first defect in this order: an EdgeId out of range, a
+  // repeated edge, no hops, an empty hop, edges of one hop between different nodes, hops that do
+  // not connect, and a node visited twice.
   Path(const Graph& graph, std::vector<std::vector<EdgeId>> hops);
 
   [[nodiscard]] std::uint64_t graph_uid() const noexcept { return graph_uid_; }
@@ -75,7 +71,7 @@ public:
   [[nodiscard]] NodeId source() const noexcept { return nodes_.front(); }
   [[nodiscard]] NodeId destination() const noexcept { return nodes_.back(); }
   [[nodiscard]] Cost cost() const noexcept { return cost_; }
-  // The equivalent PredecessorDAG (every member of every hop; entries in ascending via EdgeId).
+  // The PredecessorDAG with all the edges of the path.
   [[nodiscard]] PredecessorDAG to_dag() const;
 
   friend bool operator==(const Path& a, const Path& b) noexcept {

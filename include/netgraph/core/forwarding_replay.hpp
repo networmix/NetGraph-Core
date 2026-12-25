@@ -1,4 +1,4 @@
-/* Deliver frozen forwarding through failures, with per-device reaction. */
+/* Forwarding of fixed traffic over installed programs after a failure. */
 #pragma once
 
 #include <optional>
@@ -12,6 +12,9 @@
 
 namespace netgraph::core {
 
+// A replay of shared LSP sets cannot attribute a loss: a claim sends traffic through the
+// destination of a set to another destination, and several claims compete for an edge on its way
+// that drops traffic. The exception names the edge and the claims.
 class ContendedThroughTailError : public std::invalid_argument {
 public:
   ContendedThroughTailError(EdgeId edge, std::vector<ClaimId> claims)
@@ -23,39 +26,49 @@ public:
   std::vector<ClaimId> claims;
 };
 
+// A program and the fixed traffic to send over it.
 struct ForwardingReplay {
   std::shared_ptr<const ForwardingProgram> program {};
-  // Fixed (physical source, units) pairs. An unlisted source injects zero.
+  // (source, units) pairs, with each source at most once. Sources that are left out send nothing.
   std::vector<std::pair<NodeId, Amount>> injections {};
-  // Optional leading edges of a tunnel pool, from its sole synthetic head to distinct
-  // physical sources. The first edge of every installed path must be listed.
+  // If the program is one of tunnels from a single artificial source, the edges from it to the
+  // physical sources. They lead to different sources, and every tunnel must start with one of
+  // them; the injections then name the physical sources.
   std::vector<EdgeId> synthetic_ingress {};
 };
 
+// What was delivered and lost for one replay. source_drops counts all the losses outside edges,
+// including those at a router whose next hops all have weight 0.
 struct ForwardingDelivery {
   Amount delivered {0};
   Amount source_drops {0};
-  // Sparse positive amounts in ascending EdgeId order.
+  // Positive amounts in ascending EdgeId.
   std::vector<std::pair<EdgeId, Amount>> edge_flows {}, edge_drops {};
-  // All physical sources, in NodeId order, and all installed tunnels, in entry ID order.
+  // The same traffic per physical source, in ascending NodeId, and per tunnel, in ascending
+  // entry_id.
   std::vector<SourceFlow> by_source {};
   std::vector<TunnelFlow> by_tunnel {};
 };
 
-// Deliver a batch together on the given capacities (nullopt: graph capacities), without changing
-// the programs or booking holds. Rows share full links by highest averages, with ties in
-// input order. Down nodes and edges never carry.
-// A local_repair sender withdraws down group members only when that group has a remaining
-// member. A switchover head withdraws a tunnel touching a down element, even its last tunnel.
-// Zero capacity alone does not mark a member down. Results follow input row order.
+// Sends the traffic of all the replays at the same time and returns their results in the same
+// order. No routes are computed and no bandwidth is held. Replays that meet on a full edge share
+// it by highest averages, with ties in input order.
+//
+// down excludes the failed nodes and edges, which carry nothing. Only the listed devices react: a
+// router in local_repair stops using its failed next hops as long as another one is left, and a
+// head in switchover withdraws every tunnel that crosses a failed element, even its last.
+// Everything else forwards as before and loses the traffic that reaches the failure.
+//
+// capacities gives the available units per edge, at most the capacity of the edge, which is the
+// default. An edge that is only set to 0 there drops traffic, but no device reacts to it.
 [[nodiscard]] std::vector<ForwardingDelivery> replay_forwarding(
     const Graph& graph, std::span<const ForwardingReplay> replays, const Eligibility* down = nullptr,
     std::span<const NodeId> local_repair = {}, std::span<const NodeId> switchover = {},
     std::optional<std::span<const Amount>> capacities = std::nullopt);
 
-// Replay a captured priority in claim order. Each physical set redistributes
-// the original entitlement on its surviving slots once, then attributes it
-// to the member claims. The target case cannot create new holds or admission.
+// Does the same for a priority that place_priority placed with OutputOptions::program, and returns
+// the results in ascending ClaimId. The admitted traffic of each LSP set is divided once among its
+// remaining tunnels and then attributed to the claims. Nothing is admitted or reserved again.
 [[nodiscard]] std::vector<ForwardingDelivery> replay_forwarding(
     const Graph& graph, const PriorityPlacement& placement, const Eligibility* down = nullptr,
     std::span<const NodeId> local_repair = {}, std::span<const NodeId> switchover = {},

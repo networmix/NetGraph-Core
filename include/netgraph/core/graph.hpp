@@ -15,49 +15,40 @@ namespace detail {
 struct GraphAccess;
 } // namespace detail
 
-// Convert a physical value to units of resolution q (the physical size of one unit).
-// Round down. Throw std::invalid_argument for NaN, infinity, a negative value, a positive value
-// below one unit, a result >= 2^62, or a resolution that is not a power of two in [2^-32, 2^32].
+// Converts a physical value to units of the resolution q, rounding down. Throws
+// std::invalid_argument for NaN, infinity, a negative value, a positive value below one unit, a
+// result of 2^62 units or more, and a resolution that is not a power of two in [2^-32, 2^32].
 [[nodiscard]] Amount to_units(double x, double resolution);
-// Units to a physical double (x * q): exact below 2^53 units.
+// Converts units to a physical value, x * q. The result is exact up to 2^53 units and otherwise
+// rounded to the nearest double.
 [[nodiscard]] double as_float(Amount x, double resolution);
 
-// Edges arrive in input order. Their public EdgeIds are their positions after sorting by
-// (source, cost, destination, input). Node u's out-edges are
-// [outgoing_offsets()[u], outgoing_offsets()[u + 1]), ordered by (cost, destination, input);
-// input_positions()[e] gives e's input position. All other per-edge arrays use EdgeId order, except incoming_edges() (reverse-CSR slot order). CSR (compressed
-// sparse row) stores each node's edges in a flat array and uses offsets to mark its range.
-// Reverse CSR lists v's in-edges in (cost, source, input) order.
+// The constructor sorts the edges by source, cost, destination and position in the input. The rank
+// of an edge in this order is its public EdgeId, and input_positions() maps EdgeIds back to the
+// input. Arrays with one entry per edge are in EdgeId order, so the out-edges of a node are a
+// range of consecutive IDs. incoming_edges() lists the in-edges of each node in the order of cost,
+// source and input position.
 //
-// The constructor validates in this order and reports the first defect (std::invalid_argument):
-// the resolution (a power of two in [2^-32, 2^32]); the unit values (every capacity in
-// [0, 2^62)); the array shapes (num_nodes >= 0, equal lengths, at most INT32_MAX edges); zero
-// or negative costs (costs are positive); the remaining bounds (endpoints in
-// [0, num_nodes), then the capacity and cost sums below 2^62, so no path cost overflows int64:
-// both are added up edge by edge in input order, and the first edge at which a running sum
-// reaches 2^62 reports that sum, the capacity sum before the cost sum at the same edge). The
-// order is part of the interface: a language binding validates in the same order before
-// narrowing any value, so the reported defect does not depend on the representation of the
-// input. Finally, headroom_exempt_input_positions contains positions in the input arrays, in
-// [0, E). Duplicates are allowed. The marked edges have zero T2 headroom price but keep their
-// cost, capacity and eligibility. Empty means every edge contributes to the headroom objective.
+// The constructor throws std::invalid_argument for the first defect in this order: the resolution
+// (a power of two in [2^-32, 2^32]); a capacity outside [0, 2^62); a negative num_nodes, arrays of
+// different lengths or more than INT32_MAX edges; a cost below 1; a node ID outside [0,
+// num_nodes); the sum of the capacities or of the costs reaching 2^62, so that no path cost can
+// overflow; and a position outside [0, E) in headroom_exempt_input_positions. The two sums are
+// added up edge by edge in input order, and at the same edge the capacities are reported first. A
+// language binding checks in the same order before it narrows a value, so that the reported defect
+// does not depend on how the input is represented.
 //
-// Construction uses N nodes, E edges and K distinct costs. A cost's rank is its position among
-// the sorted distinct costs. Stable counting passes group by each key without changing ties:
-// destination, cost rank, source give EdgeId order; cost rank, destination give reverse CSR.
-// When N K < E, use destination then (source, rank) forward, and (destination, rank) reverse.
-// With no edges, only validation and two
-// zero-filled offset arrays are needed. Rank costs through a hash table up to 65,536 distinct
-// costs and 8E + 8 x 65,536 examined slots; otherwise sort all costs. Both give the same ranks.
-// Expected O(E + N) for bounded K; O(N + E log(E + 1)) worst case.
-// Retained arrays: 36 bytes per edge plus 8 (N + 1) bytes of offsets, and one byte per edge
-// if any edge is marked headroom-exempt.
+// headroom_exempt_input_positions lists positions in the input arrays, not EdgeIds, and may repeat
+// them. The marked edges cost nothing in T2's headroom objective but keep their cost, capacity and
+// eligibility.
 //
-// A copy is a new graph: same ids and input map, a new uid. Uids come from one process-wide
-// 64-bit counter and are never reused. A move transfers every array and the uid without
-// allocation. The source retains its resolution, has uid, node count, edge count, maximum cost and
-// cost GCD zero, exposes empty edge arrays, and exposes one zero in each offset view. Its empty
-// offset vectors use an immutable static zero for those views.
+// Building a graph takes O(E + N) expected time if the number of distinct costs is bounded and O(N
+// + E log(E + 1)) in the worst case. The graph keeps 36 bytes per edge, one more if any edge is
+// marked as headroom-exempt, and 8 (N + 1) bytes of offsets.
+//
+// A copy is a new graph with the same IDs and a new uid. Uids come from one counter of the process
+// and are never reused. A move transfers the arrays and the uid without allocating; the graph that
+// was moved from keeps only its resolution and is otherwise an empty graph with uid 0.
 class Graph {
 public:
   Graph(std::int32_t num_nodes,
@@ -83,23 +74,22 @@ public:
   [[nodiscard]] std::span<const Cost> edge_costs() const noexcept { return edge_costs_; }
   [[nodiscard]] std::span<const NodeId> edge_sources() const noexcept { return edge_sources_; }
   [[nodiscard]] std::span<const NodeId> edge_destinations() const noexcept { return edge_destinations_; }
-  // Maximum edge cost and greatest common divisor of all edge costs, computed by full scans
-  // at construction; both are 0 on a graph without edges.
+  // The largest edge cost and the greatest common divisor of all edge costs; both are 0 for a
+  // graph without edges.
   [[nodiscard]] Cost max_edge_cost() const noexcept { return max_edge_cost_; }
   [[nodiscard]] Cost edge_cost_gcd() const noexcept { return edge_cost_gcd_; }
-  // id -> input position. The inverse permutation is the caller's (one O(E) scatter).
+  // The position of each edge in the input arrays.
   [[nodiscard]] std::span<const std::int32_t> input_positions() const noexcept { return input_positions_; }
-  // Forward CSR offsets (N + 1 entries, [0] = 0, [N] = E): the id ranges of the out-edges.
+  // N + 1 offsets: the out-edges of node u are the EdgeIds from outgoing_offsets()[u] to
+  // outgoing_offsets()[u + 1] - 1.
   [[nodiscard]] std::span<const std::int32_t> outgoing_offsets() const noexcept { return offsets(outgoing_offsets_); }
-  // Reverse CSR: the in-edges of v are incoming_edges()[incoming_offsets()[v] ..
-  // incoming_offsets()[v + 1]) (public EdgeIds); the reverse column is
-  // edge_sources()[incoming_edges()[slot]].
+  // The in-edges of node v are the entries of incoming_edges() from incoming_offsets()[v] to
+  // incoming_offsets()[v + 1] - 1.
   [[nodiscard]] std::span<const std::int32_t> incoming_offsets() const noexcept { return offsets(incoming_offsets_); }
   [[nodiscard]] std::span<const EdgeId> incoming_edges() const noexcept { return incoming_edges_; }
 
-  // Static eligibility from excluded ids (duplicates and unsorted lists accepted, out-of-range
-  // ids rejected). Empty lists mean all allowed (uid 0). The one public construction of an
-  // Eligibility from excluded ids (Eligibility::intersect combines two values).
+  // An Eligibility that excludes the given nodes and edges, in any order and with repeats allowed.
+  // IDs out of range throw std::invalid_argument, and empty lists allow everything (uid 0).
   [[nodiscard]] Eligibility eligibility(std::span<const NodeId> excluded_nodes = {},
                                         std::span<const EdgeId> excluded_edges = {}) const;
 
