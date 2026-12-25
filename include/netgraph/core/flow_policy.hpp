@@ -249,8 +249,8 @@ struct TunnelPlan {
 //
 // The change flags compare the program with the one before the call, where no program counts as an
 // empty one. A forward, a further place of ShortestPaths with Equal or Weighted allocation and an
-// identical replace set none of them. A controller solves again at every place and can change its
-// program.
+// identical replace set none of them. A controller solves again at every positive place and can
+// change its program.
 struct PlacementResult {
   // The units delivered by this call; for replace, forward and evaluate, the whole new delivery.
   Amount call_delivered {0};

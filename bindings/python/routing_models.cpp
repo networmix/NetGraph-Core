@@ -194,8 +194,8 @@ void register_routing(py::module_& m) {
                        "Capacity does not affect which routes are the shortest. EQUAL sends an edge of capacity 0\n"
                        "its share, which is lost or stops admission, and WEIGHTED gives such an edge weight 0. The\n"
                        "routes and weights are prepared by the first positive place of an epoch and by every replace\n"
-                       "and evaluate. OPTIMIZED solves again within these routes at every place, so its paths and\n"
-                       "their amounts can change.")
+                       "and evaluate. OPTIMIZED solves again within these routes at every positive place, so its\n"
+                       "paths and their amounts can change.")
       .def(py::init([](RouteAllocation allocation, std::optional<SourceAllocation> source_allocation,
                        std::optional<WeightBasis> weight_basis, const py::object& edge_weights, RouteTieBreak tie_break,
                        StrictBool multipath, StrictBool parallel_edges) {

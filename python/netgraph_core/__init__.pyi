@@ -1181,8 +1181,8 @@ class ShortestPaths:
     Capacity does not affect which routes are the shortest. EQUAL sends an edge of capacity 0
     its share, which is lost or stops admission, and WEIGHTED gives such an edge weight 0. The
     routes and weights are prepared by the first positive place of an epoch and by every replace
-    and evaluate. OPTIMIZED solves again within these routes at every place, so its paths and
-    their amounts can change.
+    and evaluate. OPTIMIZED solves again within these routes at every positive place, so its
+    paths and their amounts can change.
     """
 
     def __init__(

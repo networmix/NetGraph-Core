@@ -1663,10 +1663,10 @@ meaning.
 An epoch begins when a policy is created and again at every `replace`, `forward` or `remove`. Within
 an epoch the offers of `place` add up. The routes and weights of `ShortestPaths` with `EQUAL` or
 `WEIGHTED` allocation stay as they were prepared, and a pinned program does not change. A
-controller, including `ShortestPaths` with `OPTIMIZED` allocation, solves again for the sum at every
-`place`, so its program can change within an epoch. `remove()` also takes the demand's traffic and
-holds off the ledger and clears its program, so the next offer computes new routes. New records get
-new numbers.
+controller, including `ShortestPaths` with `OPTIMIZED` allocation, solves again at every positive
+`place`, for the amount that it has already delivered plus the new offer, so its program can change
+within an epoch. `remove()` also takes the demand's traffic and holds off the ledger and clears its
+program, so the next offer computes new routes. New records get new numbers.
 
 ```python
 g = graph(4, [(0, 1, 10, 1), (1, 3, 10, 1), (0, 2, 2, 1), (2, 3, 2, 1)])
