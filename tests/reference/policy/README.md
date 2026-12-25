@@ -1,9 +1,9 @@
 # Policy fixture reference
 
 [The fixture data](../../data/policy_fixtures.json) gives expected results for
-sequences of ledger and policy operations. The independent Python model in this
-directory is frozen. Derive expected values by hand and review any data change
-together with the rule it tests. Never use Core to generate its own expectations.
+sequences of ledger and policy operations. They come from the independent Python model in this
+directory, which is frozen. Derive expected values by hand, and review any change of the data
+together with the rule it tests. Core must never generate its own expectations.
 
 ## Reproduce and check
 
@@ -19,21 +19,19 @@ Use `--out` with a new path to inspect the generated JSON. Running the exporter
 without either option overwrites the tracked file.
 
 The [C++ replay](../../cpp/flow_policy_fixture_tests.cpp) and
-[Python replay](../../py/test_flow_policy_fixtures.py) read the current Core field and enum names. They compare results and state after each operation,
-including rejected calls. Traces require test hooks. Without hooks the C++ test
-still checks the other fields and the Python replay skips. The source archive
-contains the data and replay tests. Updating the reference requires a checkout.
+[Python replay](../../py/test_flow_policy_fixtures.py) run these operations on Core and compare
+results and state after each one, including rejected calls. The internal traces in the data can be
+compared only in a build with the private test hooks. Without them the C++ test still checks the
+other fields, and the Python replay is skipped. The source archive contains the data and the replay
+tests, but not this model, so changing the data requires a checkout.
 
 ## Exporter layout
 
-The model uses `network/` for arithmetic, graphs and search and
-`policies/` for policies and fixtures. The exporter is `export_policy_fixtures.py`.
-It locates the repository three levels above this directory and loads
-`policies` directly.
-`_network.py` adds the sibling `network`. The exporter removes its own directory
-from the import path to avoid shadowing `recorder.py`, verifies the exact
-file for every module in `CLOSURE` and rejects any import of Core.
-Use the exporter, which calls `run_one`, to avoid writing local snapshots.
+`network/` contains the arithmetic, the graphs and the searches of the model, and `policies/` the
+policies and the fixtures. `export_policy_fixtures.py` loads both from fixed paths relative to the
+repository. It checks that every module in its `CLOSURE` list came from the expected file and
+refuses to run if anything imports Core. Always create the data with the exporter, because
+`policies/run_fixtures.py` writes local snapshots instead.
 
 ## Where the reference differs from Core
 
@@ -74,16 +72,15 @@ for other controller allocations.
 `CentralizedTE(support=dag)` restricts the controller to walks through the supplied
 graph from sources to destinations. Use it for an owner confined to a given
 route. `WEIGHTED` takes weights from capacity or the residual at preparation.
-Change flags compare routes and weights across programs. Records identify the routes and amounts needed to check the split.
+
 
 The reference has no `Pinned` model. Use the [program tests](../../py/test_programs.py)
 for replay, duplicate entries and separate split contexts.
 
 ## Tunnel setup
 
-The reference covers `ledger`, `policy`, `place` and `remove`. It does not model
-tunnel setup. T1 sets up fixed tunnel requests and uses whole offers. A `place` sequence
-cannot represent this operation. Use the [T1 tests](../../py/test_distributed_te.py)
+The reference covers `ledger`, `policy`, `place` and `remove`. It does not model tunnel setup,
+because T1 takes whole offers and a sequence of `place` calls cannot represent it. Use the [T1 tests](../../py/test_distributed_te.py)
 for setup, status and forwarding, [ledger projections](../../py/test_ledger_projections.py)
 for holds, and [ledger tests](../../py/test_flow_ledger.py) for copy, reset and
 orphaned records.

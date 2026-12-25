@@ -28,8 +28,7 @@ available until its row says so.
 - An implemented row may leave the table once a release has shipped it and no row needs it; the repository's changelog
   or its dated history reports keep it.
 - Status words live only on this page. Designs state requirements; the changelog or the dated history reports say what
-  shipped.
-  When this page and a design disagree on order or needs, this page wins; on behaviour, the design wins.
+  shipped. When this page and a design disagree on order or needs, this page wins; on behaviour, the design wins.
 - The page records product facts, not how the work is run: an effort's plans, reviews and CI results stay in its own
   records.
 - An item moves from Deferred to Planned on the maintainer's decision, and gets its ID then.

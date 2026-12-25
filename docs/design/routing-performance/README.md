@@ -1,16 +1,17 @@
 # Routing performance
 
-Use the [API contract](../../semantics.md) to decide which results an optimization
-must preserve. Compare routes, per-edge amounts, errors and state as well as total
-delivery. The [measurement guide](measuring.md) covers native calls and whole
-applications. The [roadmap](../../roadmap.md#deferred) lists proposed changes.
+This page explains how Core computes routes and placements, and what an optimization has to
+preserve. The [semantics reference](../../semantics.md) defines the results. A faster version must
+give the same routes, per-edge amounts, errors and state, and not only the same total delivery. The
+[measurement guide](measuring.md) covers native calls and whole applications, and the
+[roadmap](../../roadmap.md#deferred) lists proposed changes.
 
 ## Shortest paths
 
-Core uses Dijkstra's algorithm for `spf`. Integer costs let the pending
-distances fit in a ring of `max_edge_cost / max(1, edge_cost_gcd) + 1` buckets. Automatic selection
-uses buckets up to a width of 65,536 and a binary heap above it. This bounds the
-space spent on empty buckets when costs are far apart.
+Core uses Dijkstra's algorithm for `spf`. Because costs are integers, the pending distances fit
+in a ring of `max_edge_cost / max(1, edge_cost_gcd) + 1` buckets. The library uses buckets up to a
+width of 65,536 and a binary heap above it, so that costs far apart do not waste space on empty
+buckets.
 
 A single predecessor per node would lose equal-cost routes. The
 [shortest-path cache](../../semantics.md#the-shortest-path-cache) stores
@@ -32,7 +33,7 @@ the total fits, including at a router where several branches merge.
 An ordered [action list](../../semantics.md#several-demands-at-once) applies each
 action to working totals and publishes once. Each result describes the state
 at that action. A failure anywhere in the list must leave every policy and
-the ledger unchanged. Keep traffic and tunnel holds separate throughout.
+the ledger unchanged. Traffic and tunnel holds have separate totals throughout.
 
 ## Controllers and failures
 
@@ -58,8 +59,7 @@ link nearest its own source. Compute each direction separately for a full
 
 ## Constraints on search optimizations
 
-With `multipath=True` and `parallel_edges=True`, `spf` must preserve every
-shortest route, including tied parallel links.
-A distance label alone cannot recover them. Per-call masks can invalidate
-precomputed shortcuts. A replacement for the controller's flow solver must
-also recover the marginal cost curve and the requested cut.
+With `multipath=True` and `parallel_edges=True`, `spf` must return every shortest route, including
+tied parallel links, so an algorithm that yields only distances is not enough. Shortcuts computed
+in advance can become invalid, because each call may bring its own mask. A replacement for the
+controller's flow solver must also provide the marginal cost curve and the requested cut.

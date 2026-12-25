@@ -7,7 +7,7 @@ program construction if every surviving source keeps its shortest distance.
 
 ## Proposed API
 
-The following calls describe the proposed interface. They are unavailable in the current package.
+None of the calls in this section exists yet.
 
 1. `capture = ShortestPathsReuse(policies)` captures installed programs
    from a nonempty sequence on one ledger with the same effective `Eligibility`.
@@ -23,23 +23,22 @@ The following calls describe the proposed interface. They are unavailable in the
 
 ## When a program can be reused
 
-Limit the first implementation to lossless `ShortestPaths` with equal source
-and route allocation, `FEWER_HOPS`, multipath and parallel edges enabled.
-Other configurations get `None`. Keeping only one parallel link, for instance,
-can hide the very link a fresh search would select after a failure.
+The first implementation should be limited to lossless `ShortestPaths` with equal source and route
+allocation, `FEWER_HOPS`, and multipath and parallel edges enabled. Other configurations get `None`.
+If only one parallel link is kept, for instance, the baseline does not contain the link that a
+fresh search would select after that one fails.
 
 Deleting edges cannot shorten a route. A surviving source keeps its distance
 exactly when it still reaches an allowed destination along the original
 shortest paths. Remove failed elements, prune branches without a destination
 and keep only branches reachable from surviving sources. If any surviving
-source loses every shortest path, recompute that demand. Rebuild source
-positions, preserve next-hop order and match fresh change flags even for an
-empty roster.
+source loses every shortest path, recompute that demand. The positions of the sources have to be rebuilt, the order of next hops
+preserved, and the change flags must equal those of a fresh computation, even for an empty roster.
 
-Always place traffic again on the case ledger. Consider two parallel links of cost 1 and
-capacity 10 each with an offer of 20. Losing one leaves the distance unchanged but
-cuts delivery from 20 to 10. Earlier demands can also move onto a later
-demand's links.
+Only the routes can be reused. The traffic has to be placed again in every case, because
+delivery can change while the distance does not: with an offer of 20 on two parallel links of cost 1
+and capacity 10, losing one link cuts delivery from 20 to 10. Demands placed earlier can also move
+onto the links of a later one.
 
 ## Open decisions and recommendations
 
@@ -47,15 +46,14 @@ demand's links.
   a full [failure study](measuring.md#choose-a-workload) at eight workers without a slowdown at one.
 - **Lifetime.** Start with one capture per placement question. For reuse across
   questions, define when to release the capture and measure retained memory.
-- **Mixed policies.** Compare effective masks. A support restriction can make
-  two policies with the same input mask incompatible. Document this rule to
-  avoid retaining an extra mask per policy.
-- **Failure handling.** Make preparation atomic and retryable. Include its
-  result construction in the checked allocation paths to support retries after `MemoryError`.
+- **Mixed policies.** Compare effective masks, since a support can make two policies with the same
+  input mask incompatible. If this rule is documented, the capture need not keep a mask per policy.
+- **Failure handling.** A preparation that fails must change nothing, so that it can be repeated.
+  This includes a `MemoryError` while its result is built.
 - **Python construction.** Document the existing [pybind11 allocation limit](../../semantics.md#failures-threads-and-lifetimes)
   for the capture constructor. A separate factory would need its own safety argument.
-- **Diagnostics.** Accept the added keyword in generated `FlowPolicy` type
-  errors. Keeping a diagnostic unchanged alone does not justify a second API.
+- **Diagnostics.** The new keyword will appear in the type errors of `FlowPolicy`. Avoiding that
+  change is no reason for a second API.
 
 ## What changes in NetGraph
 
