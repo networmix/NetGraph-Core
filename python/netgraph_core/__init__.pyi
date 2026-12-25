@@ -3064,8 +3064,5 @@ def to_units(
 UNREACHABLE: int = 9223372036854775807
 
 def import_files() -> tuple[pathlib.Path, ...]:
-    """
-    The absolute paths of the package and of the native extension that Python loaded, in this
-    order.
-    """
+    """The absolute paths of the package and of the native extension that Python loaded, in this order."""
     ...
