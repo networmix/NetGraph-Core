@@ -19,8 +19,8 @@ struct GraphAccess;
 // std::invalid_argument for NaN, infinity, a negative value, a positive value below one unit, a
 // result of 2^62 units or more, and a resolution that is not a power of two in [2^-32, 2^32].
 [[nodiscard]] Amount to_units(double x, double resolution);
-// Converts units to a physical value, x * q. The result is exact up to 2^53 units and otherwise
-// rounded to the nearest double.
+// Converts units to a physical value, x * q. The result is exact from -2^53 to 2^53 units and
+// otherwise rounded to the nearest double.
 [[nodiscard]] double as_float(Amount x, double resolution);
 
 // The constructor sorts the edges by source, cost, destination and position in the input. The rank

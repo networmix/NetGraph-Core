@@ -42,7 +42,8 @@ public:
 // controller chooses one count from 1 to per_head for all heads: the one whose tunnels carry the
 // most of the design demand of the heads that have capacity, then the one with the fewest planned
 // units on last-resort edges, then the smallest. The choice does not promise that the whole design
-// fits.
+// fits. With last_resort, the offer decides whether the tunnels found with or without marks are
+// used, and the two can have different counts.
 struct TunnelCount {
   std::int64_t per_head {1};
   bool up_to {false};
@@ -247,8 +248,9 @@ struct TunnelPlan {
 // delivered + source_drops + the sum of edge_drops. Lists per edge are in ascending EdgeId.
 //
 // The change flags compare the program with the one before the call, where no program counts as an
-// empty one. A forward, a further place of ShortestPaths and an identical replace set none of
-// them.
+// empty one. A forward, a further place of ShortestPaths with Equal or Weighted allocation and an
+// identical replace set none of them. A controller solves again at every place and can change its
+// program.
 struct PlacementResult {
   // The units delivered by this call; for replace, forward and evaluate, the whole new delivery.
   Amount call_delivered {0};
@@ -257,8 +259,8 @@ struct PlacementResult {
   // The change in the delivery of the demand, which can be negative except for place.
   Amount delivery_delta {0};
   std::vector<std::pair<EdgeId, Amount>> call_edge_drops {};
-  // The units lost at a source without a usable route. Losses at a router whose next hops all have
-  // weight 0 appear only in source_drops.
+  // The units lost at a source without a usable route. Losses at a router further along the route
+  // whose next hops all have weight 0 appear only in source_drops.
   Amount call_source_drops {0};
   // In a priority placement, the units that Explicit weights of 0 would refuse even with unlimited
   // capacity.

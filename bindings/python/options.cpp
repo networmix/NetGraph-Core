@@ -39,11 +39,12 @@ void register_options(py::module_& m) {
   py::enum_<SourceAllocation>(m, "SourceAllocation",
                     "How the traffic of a demand is divided among its participating sources, the roster.\n"
                     "\n"
-                    "EQUAL gives one unit to each source in turn, in ascending node ID. A source that cannot send\n"
-                    "its share does not pass it on to the others: LOSSY loses it, and LOSSLESS stops at the\n"
-                    "largest total that gives this source nothing. OPTIMIZED lets a controller choose how much\n"
-                    "each source sends. WEIGHTED, for CentralizedTE without a tunnel count, divides the total by\n"
-                    "highest averages over source_weights.")
+                    "EQUAL gives one unit to each source in turn, in ascending node ID. No source takes over what\n"
+                    "another one cannot send: LOSSY loses it, and LOSSLESS admits the largest total of which\n"
+                    "every source can send its share. A source that can send nothing therefore stops the total\n"
+                    "before its first turn. OPTIMIZED lets a controller choose how much each source sends.\n"
+                    "WEIGHTED, for CentralizedTE without a tunnel count, divides the total by highest averages\n"
+                    "over source_weights.")
       .value("EQUAL", SourceAllocation::Equal)
       .value("OPTIMIZED", SourceAllocation::Optimized)
       .value("WEIGHTED", SourceAllocation::Weighted);

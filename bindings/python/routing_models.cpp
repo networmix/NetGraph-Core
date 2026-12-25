@@ -162,9 +162,10 @@ void register_routing(py::module_& m) {
                       "\n"
                       "With up_to=True, which only CentralizedTE accepts, the controller chooses one count from 1\n"
                       "to per_head for all heads. It takes the count whose tunnels carry the most of the design\n"
-                      "demand without loss. Among equal counts it prefers the one with the fewest planned units on\n"
-                      "last-resort edges and then the smallest. The choice does not promise that the whole design\n"
-                      "demand fits.")
+                      "demand without loss. If several counts carry the same amount, it prefers the one with the\n"
+                      "fewest planned units on last-resort edges and then the smallest. The choice does not promise\n"
+                      "that the whole design demand fits. With last_resort, the offer decides whether the tunnels\n"
+                      "found with or without marks are used, and the two can have different counts.")
       .def(py::init([](const py::object& count, StrictBool up_to) {
              return TunnelCount {integer_value(count, std::numeric_limits<std::int64_t>::min(),
                                             std::numeric_limits<std::int64_t>::max(), "TunnelCount per_head"),
@@ -193,7 +194,8 @@ void register_routing(py::module_& m) {
                        "Capacity does not affect which routes are the shortest. EQUAL sends an edge of capacity 0\n"
                        "its share, which is lost or stops admission, and WEIGHTED gives such an edge weight 0. The\n"
                        "routes and weights are prepared by the first positive place of an epoch and by every replace\n"
-                       "and evaluate.")
+                       "and evaluate. OPTIMIZED solves again within these routes at every place, so its paths and\n"
+                       "their amounts can change.")
       .def(py::init([](RouteAllocation allocation, std::optional<SourceAllocation> source_allocation,
                        std::optional<WeightBasis> weight_basis, const py::object& edge_weights, RouteTieBreak tie_break,
                        StrictBool multipath, StrictBool parallel_edges) {

@@ -206,11 +206,12 @@ class SourceAllocation:
     """
     How the traffic of a demand is divided among its participating sources, the roster.
 
-    EQUAL gives one unit to each source in turn, in ascending node ID. A source that cannot send
-    its share does not pass it on to the others: LOSSY loses it, and LOSSLESS stops at the
-    largest total that gives this source nothing. OPTIMIZED lets a controller choose how much
-    each source sends. WEIGHTED, for CentralizedTE without a tunnel count, divides the total by
-    highest averages over source_weights.
+    EQUAL gives one unit to each source in turn, in ascending node ID. No source takes over what
+    another one cannot send: LOSSY loses it, and LOSSLESS admits the largest total of which
+    every source can send its share. A source that can send nothing therefore stops the total
+    before its first turn. OPTIMIZED lets a controller choose how much each source sends.
+    WEIGHTED, for CentralizedTE without a tunnel count, divides the total by highest averages
+    over source_weights.
 
     Members:
 
@@ -1142,9 +1143,10 @@ class TunnelCount:
 
     With up_to=True, which only CentralizedTE accepts, the controller chooses one count from 1
     to per_head for all heads. It takes the count whose tunnels carry the most of the design
-    demand without loss. Among equal counts it prefers the one with the fewest planned units on
-    last-resort edges and then the smallest. The choice does not promise that the whole design
-    demand fits.
+    demand without loss. If several counts carry the same amount, it prefers the one with the
+    fewest planned units on last-resort edges and then the smallest. The choice does not promise
+    that the whole design demand fits. With last_resort, the offer decides whether the tunnels
+    found with or without marks are used, and the two can have different counts.
     """
 
     def __eq__(self, arg0: typing.Any) -> bool: ...
@@ -1179,7 +1181,8 @@ class ShortestPaths:
     Capacity does not affect which routes are the shortest. EQUAL sends an edge of capacity 0
     its share, which is lost or stops admission, and WEIGHTED gives such an edge weight 0. The
     routes and weights are prepared by the first positive place of an epoch and by every replace
-    and evaluate.
+    and evaluate. OPTIMIZED solves again within these routes at every place, so its paths and
+    their amounts can change.
     """
 
     def __init__(
@@ -1840,8 +1843,8 @@ class PlacementResult:
     @property
     def call_source_drops(self) -> int:
         """
-        the units that this call lost at a source without a usable route; losses at a router whose
-        next hops all have weight 0 appear only in source_drops
+        the units that this call lost at a source without a usable route; losses at a router further
+        along the route whose next hops all have weight 0 appear only in source_drops
         """
 
     @property
@@ -2823,9 +2826,9 @@ def as_float(
     nearest float. x is an integer of either sign and any size, which gives a float, or a vector
     of them, which gives a float64 array.
 
-    The result is exact for every count up to 2^53, and for every value that to_units returned.
-    Raises TypeError for a bool or another type that is not an integer, and ValueError if the
-    product exceeds the largest finite float.
+    The result is exact for every count from -2^53 to 2^53, and for every value that to_units
+    returned. Raises TypeError for a bool or another type that is not an integer, and ValueError
+    if the product exceeds the largest finite float.
     """
 
 @typing.overload
@@ -3044,8 +3047,8 @@ def to_units(
     Each input is read as a 64-bit float, so integers above 2^53 can change before they are
     divided. Raises ValueError for NaN, infinity, negative values, positive values smaller than
     one unit and results of 2^62 units or more, and TypeError for a bool, a masked entry or any
-    type other than int, float and NumPy numbers. For a vector the message names the index of
-    the entry.
+    type other than int, float and NumPy numbers. An error in a single entry of a vector names
+    its index.
 
     resolution is a power of two in [2^-32, 2^32].
     """

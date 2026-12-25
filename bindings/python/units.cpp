@@ -294,8 +294,8 @@ void register_units(py::module_& m) {
       "Each input is read as a 64-bit float, so integers above 2^53 can change before they are\n"
       "divided. Raises ValueError for NaN, infinity, negative values, positive values smaller than\n"
       "one unit and results of 2^62 units or more, and TypeError for a bool, a masked entry or any\n"
-      "type other than int, float and NumPy numbers. For a vector the message names the index of\n"
-      "the entry.\n"
+      "type other than int, float and NumPy numbers. An error in a single entry of a vector names\n"
+      "its index.\n"
       "\n"
       "resolution is a power of two in [2^-32, 2^32].");
 
@@ -332,9 +332,9 @@ void register_units(py::module_& m) {
       "nearest float. x is an integer of either sign and any size, which gives a float, or a vector\n"
       "of them, which gives a float64 array.\n"
       "\n"
-      "The result is exact for every count up to 2^53, and for every value that to_units returned.\n"
-      "Raises TypeError for a bool or another type that is not an integer, and ValueError if the\n"
-      "product exceeds the largest finite float.");
+      "The result is exact for every count from -2^53 to 2^53, and for every value that to_units\n"
+      "returned. Raises TypeError for a bool or another type that is not an integer, and ValueError\n"
+      "if the product exceeds the largest finite float.");
 }
 
 } // namespace netgraph::core::bindings

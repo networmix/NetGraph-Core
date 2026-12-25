@@ -89,10 +89,9 @@ enum class WeightBasis { Capacity, Explicit, ResidualSnapshot };
 enum class Admission { Lossless, Lossy };
 
 // How the traffic of a demand is divided among its participating sources, the roster. Equal gives
-// one unit to each source in turn, in ascending NodeId; a source that cannot send its share loses
-// it and does not pass it on. Optimized lets a controller choose how much each source sends.
-// Weighted, for CentralizedTE without a tunnel count, divides the total by highest averages over
-// source_weights.
+// one unit to each source in turn, in ascending NodeId; no source takes over what another one
+// cannot send. Optimized lets a controller choose how much each source sends. Weighted, for
+// CentralizedTE without a tunnel count, divides the total by highest averages over source_weights.
 enum class SourceAllocation { Equal, Optimized, Weighted };
 
 } // namespace netgraph::core
