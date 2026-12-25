@@ -1,42 +1,36 @@
 # Generated from the compiled module; do not edit.
-"""NetGraph-Core: graph, flow and placement models on exact integer units.
+"""NetGraph-Core: shortest paths, maximum flow and traffic placement on exact integer units.
 
-Import the public API from this package. ``import_files()`` identifies the loaded
-package and extension. Type checkers read the generated stub ``__init__.pyi`` next
-to this file (``py.typed`` marks the package as typed).
+Import everything from this package. Its main parts are:
 
-- The graph on integer units: ``Graph``, ``Eligibility``, ``to_units``, ``as_float``.
-- Route structures: ``PredecessorDAG``, ``Path``.
-- Route choice and placement settings: ``RouteTieBreak``, ``RouteAllocation``, ``Admission``,
-  ``SourceAllocation``, ``WeightBasis``.
-- The ledger of placed traffic: ``FlowLedger`` and its ``FlowRecord`` snapshots.
-- Forwarding programs: ``ForwardingProgram`` (with its ``Tunnel`` entries,
-  ``ForwardingProgram.from_routes`` over ``RouteDefinition`` values and
-  ``ForwardingProgram.from_dag``), ``TunnelStatus``.
-- Controlled priorities: ``place_priority`` shares capacity among ``Claim`` objects, with
-  optional shared ``LspSet`` tunnels. ``PriorityPlacement`` holds the rows and remaining budgets.
-- Installed forwarding through failures: ``replay_forwarding`` over
-  ``ForwardingReplay`` rows or a captured ``PriorityPlacement``, returning ``ForwardingDelivery`` rows.
-- The policy engine: ``FlowPolicy``, ``FlowPolicyConfig``, the routings ``ShortestPaths``,
-  ``DistributedTE`` (T1, with ``TunnelCount``), ``CentralizedTE`` (with ``tunnel_count``: T2), ``Pinned``, and
-  ``PlacementResult`` (with its ``SourceFlow`` and ``TunnelFlow`` rows and its ``TunnelPlan``),
-  ``OutputOptions``, ``Termination``.
-- Several policies in one operation: ``apply_actions`` over ``Place``, ``Replace`` and ``Forward``
-  actions, in a ``BatchMode`` (ORDERED or SIMULTANEOUS).
-- ``ForwardingConvergenceError`` is raised when lossy forwarding cycles or exhausts its round limit.
-- The shortest-path cache: ``ShortestPathCache`` (building and frozen modes), ``ShortestPathCacheMiss``.
-- The evaluators: ``evaluate_demand``, ``evaluate_pairs``, ``evaluate_edge_failures``.
-- The searches: ``spf`` (``Direction``, ``SpfOptions``, ``SpfResult``, ``UNREACHABLE``),
-  ``ksp`` (``KspOptions``), ``resolve_to_paths``.
+- ``Graph`` holds the directed links with their capacities and costs. ``to_units`` and
+  ``as_float`` convert between physical amounts and the graph's units, and an ``Eligibility`` made
+  by ``Graph.eligibility`` excludes nodes and links, for example to model a failure.
+- ``spf`` and ``ksp`` search for shortest paths. They return a ``PredecessorDAG`` or ``Path``
+  values, and ``resolve_to_paths`` lists the paths of a DAG.
+- ``evaluate_demand``, ``evaluate_pairs`` and ``evaluate_edge_failures`` answer independent
+  questions on an empty network: one demand, many pairs, or the effect of losing each link.
+- ``FlowPolicy`` places one demand on a ``FlowLedger``, which keeps the traffic and reservations
+  of all the policies that share the network. ``apply_actions`` changes several policies in one
+  operation.
+- ``FlowPolicyConfig`` selects how a demand is routed: ``ShortestPaths``, ``DistributedTE``
+  (tunnels set up by each source), ``CentralizedTE`` (a controller, with or without tunnels) or
+  ``Pinned``, which forwards over a given ``ForwardingProgram``. It also selects the
+  ``Admission``: send only what arrives without loss, or send everything and report the losses.
+- ``place_priority`` shares capacity among ``Claim`` values of one priority, which can use common
+  tunnels through an ``LspSet``.
+- ``replay_forwarding`` sends fixed amounts of traffic over installed programs after a failure,
+  without computing new routes.
+- ``ShortestPathCache`` keeps shortest-path results for reuse between calls on one graph.
 
-Every public call either completes or raises and leaves the library's state as it was, with two
-limits: (1) pybind11 does not check every allocation when it constructs a bound object from
-Python, parses the arguments of a call that passes keywords, or converts an attribute or a
-returned value into a new Python object outside the library's checked result construction;
-running out of memory exactly there may crash the process, with the library's state unchanged.
-(2) A ``ShortestPathCache`` passed to the call: a building one keeps the complete entries and
-statistics of the lookups that succeeded before the call failed; a frozen one counts one miss
-when the call raised ``ShortestPathCacheMiss``. docs/semantics.md states every rule exactly."""
+A call that raises an exception leaves graphs, ledgers and policies as they were. A
+``ShortestPathCache`` passed to a failed call can still change: while it is being built it keeps
+the entries completed before the failure, and once frozen it counts the miss that raised
+``ShortestPathCacheMiss``. If memory runs out while pybind11 itself creates a Python object or
+parses keyword arguments, the process may crash instead of raising ``MemoryError``.
+
+docs/semantics.md in the source repository gives the exact rules. ``import_files()`` returns the
+paths of the package and native extension that Python loaded."""
 
 from __future__ import annotations
 
