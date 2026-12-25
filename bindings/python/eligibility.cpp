@@ -19,24 +19,24 @@ namespace netgraph::core::bindings {
 void register_eligibility(py::module_& m) {
   py::class_<Eligibility, std::shared_ptr<Eligibility>>(
       m, "Eligibility",
-      "Which nodes and edges of one graph may be used: one flag per node and per edge, fixed when built\n"
-      "(it does not depend on traffic). Built by Graph.eligibility(excluded_nodes, excluded_edges) and\n"
-      "Eligibility.intersect.")
-      .def("uid", &Eligibility::uid, "0 for the all-allowed value, a fresh uid otherwise")
+      "Which nodes and edges of a graph may be used, for example during a failure or maintenance.\n"
+      "The value is immutable and is built by Graph.eligibility or Eligibility.intersect.")
+      .def("uid", &Eligibility::uid, "0 if everything is allowed, otherwise a number that no other value has")
       .def(
           "node_allowed",
           [](const py::object& self) {
             const auto& el = self.cast<const Eligibility&>();
             return readonly_view(el.node_allowed(), self, py::dtype("bool"));
           },
-          "bool[N] read-only view")
+          "read-only bool[N]: whether each node is allowed")
       .def(
           "edge_allowed",
           [](const py::object& self) {
             const auto& el = self.cast<const Eligibility&>();
             return readonly_view(el.edge_allowed(), self, py::dtype("bool"));
           },
-          "bool[E] read-only view (not excluded and both endpoints allowed)")
+          "read-only bool[E]: whether each edge is allowed, that is, neither it nor one of its\n"
+          "endpoints is excluded")
       .def_static(
           "intersect",
           [](const std::shared_ptr<Eligibility>& a, const std::shared_ptr<Eligibility>& b) {
@@ -48,9 +48,9 @@ void register_eligibility(py::module_& m) {
             return typed_shared(std::make_shared<Eligibility>(std::move(r)));
           },
           py::arg("a"), py::arg("b"),
-          "The intersection of two values of one graph (ValueError for values of different graphs):\n"
-          "an operand itself when the result equals it (a first, then b), otherwise a new value with a\n"
-          "fresh uid; equal intersections built separately get distinct uids.");
+          "The nodes and edges that both values allow. If the result equals one of the operands, that\n"
+          "operand is returned; otherwise the result is a new value with a new uid. Raises ValueError\n"
+          "if the values belong to different graphs.");
 }
 
 } // namespace netgraph::core::bindings

@@ -23,9 +23,9 @@ namespace netgraph::core::bindings {
 void register_path(py::module_& m) {
   py::class_<Path, std::shared_ptr<Path>>(
       m, "Path",
-      "Immutable route of one graph, hop by hop: each hop lists one or more parallel edges (members)\n"
-      "from the same u to the same v, in the caller's order. cost = the sum over hops of the cost of\n"
-      "each hop's cheapest member.")
+      "An immutable route through one graph that visits no node twice. Each hop is a list of one or\n"
+      "more parallel edges between the same two nodes. The cost of the path counts the cheapest\n"
+      "edge of each hop.")
       .def(py::init([](const std::shared_ptr<Graph>& graph, const py::object& hops) {
              if (!graph) throw py::type_error("graph must be a Graph");
              if (is_invalid_sequence(hops)) throw py::type_error("Path: hops must be a sequence of hops (sequences of EdgeIds)");
@@ -53,17 +53,17 @@ void register_path(py::module_& m) {
              return native_call([&] { return std::make_shared<Path>(detail::PathBuilder::of_hops(*graph, std::move(narrowed))); });
            }),
            py::arg("graph"), py::arg("hops"),
-           "A wrong type raises TypeError; structural and range defects raise ValueError. Validates, in order:\n"
-           "every member id in range, no duplicate\n"
-           "member, a non-empty hop list, every hop non-empty, the members of a hop sharing (u, v),\n"
-           "contiguous hops, no repeated node.")
-      .def("hops", [](const Path& p) { return p.hops(); }, "the hops as lists of EdgeIds (the caller's member order)")
-      .def("source", &Path::source, "the first node of the walk")
-      .def("destination", &Path::destination, "the last node of the walk")
-      .def("cost", &Path::cost, "sum over hops of the minimum member cost")
+           "Builds a path from a list of hops, each a non-empty list of EdgeIds. A path over single\n"
+           "edges is [[e1], [e2], ...]. Raises ValueError if an EdgeId is out of range or repeated, the\n"
+           "edges of a hop join different nodes, consecutive hops do not connect or a node is visited\n"
+           "twice, and TypeError for a wrong type.")
+      .def("hops", [](const Path& p) { return p.hops(); }, "the hops as lists of EdgeIds, in the order in which they were given")
+      .def("source", &Path::source, "the first node of the path")
+      .def("destination", &Path::destination, "the last node of the path")
+      .def("cost", &Path::cost, "the sum over the hops of the cost of the cheapest edge")
       .def(
           "to_dag", [](const Path& p) { return native_call([&] { return std::make_shared<PredecessorDAG>(p.to_dag()); }); },
-          "the equivalent PredecessorDAG (every member of every hop)")
+          "the PredecessorDAG with all the edges of the path")
       .def("__eq__", [](const Path& a, const py::object& b) {
         return py::isinstance<Path>(b) && a == b.cast<const Path&>();
       })

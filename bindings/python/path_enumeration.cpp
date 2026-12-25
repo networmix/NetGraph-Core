@@ -72,16 +72,15 @@ struct PyKspOptions {
 void register_paths(py::module_& m) {
   py::class_<PyKspOptions>(
       m, "KspOptions",
-      "The options of ksp: k (>= 1); tie_break (RouteTieBreak) orders paths of equal cost;\n"
-      "parallel_edges = True lists each parallel edge as a separate path, False keeps one per (u, v)\n"
-      "pair by the tie rule (no multipath field: k sets the number of paths); cost_ceiling (None,\n"
-      "AbsoluteCost(c) with c >= 0, or CostStretch(n/d) with n/d >= 1 times the static shortest\n"
-      "cost under the eligibility, compared exactly, residual ignored; inclusive); residual (int64 units per\n"
-      "EdgeId, each in [0, edge_capacity_units]: edges with less than 1 unit are skipped, and the values\n"
-      "feed the availability; it is the only capacity threshold, and without it an edge of capacity 0 is\n"
-      "searched like any other); eligibility (None: everything allowed). A parallel_edges that is not a\n"
-      "bool raises TypeError here; the other fields are validated by ksp, in the order its docstring\n"
-      "gives.")
+      "The options of ksp.\n"
+      "\n"
+      "k is the number of paths. cost_ceiling is an AbsoluteCost, a CostStretch or None. With\n"
+      "parallel_edges=True, paths over different parallel edges are different paths; with False,\n"
+      "one edge per pair of nodes is used. tie_break orders paths of equal cost.\n"
+      "\n"
+      "residual gives the free capacity per edge in EdgeId order, from 0 to the capacity. Edges\n"
+      "with 0 are left out, and the HIGHER_* rules use the values. Without it, no edge is left out\n"
+      "for its capacity, not even one of capacity 0. ksp checks the values.")
       .def(py::init([](const py::object& k, RouteTieBreak tie_break, StrictBool parallel_edges,
                        const py::object& cost_ceiling, const py::object& residual,
                        const std::shared_ptr<Eligibility>& eligibility) {
@@ -90,16 +89,16 @@ void register_paths(py::module_& m) {
            py::arg("k"), py::kw_only(), py::arg_v("tie_break", RouteTieBreak::FewerHops, "RouteTieBreak.FEWER_HOPS"),
            py::arg("parallel_edges") = StrictBool {true}, py::arg("cost_ceiling") = py::none(),
            py::arg("residual") = py::none(), py::arg("eligibility") = nullptr)
-      .def_readonly("k", &PyKspOptions::k, "the number of paths as given (validated by ksp: an integer >= 1)")
-      .def_property_readonly("tie_break", field_object(&PyKspOptions::tie_break), "the RouteTieBreak of paths of equal cost")
+      .def_readonly("k", &PyKspOptions::k, "the number of paths, as given")
+      .def_property_readonly("tie_break", field_object(&PyKspOptions::tie_break), "the order of paths of equal cost")
       .def_readonly("parallel_edges", &PyKspOptions::parallel_edges,
-                    "True: each parallel edge a separate path; False: one per (u, v) pair by the tie rule")
+                    "True: paths over different parallel edges are different paths; False: one edge per pair of\n"
+                    "nodes is used, chosen by cost and tie_break")
       .def_readonly("cost_ceiling", &PyKspOptions::cost_ceiling,
-                    "the inclusive cost ceiling as given: None, AbsoluteCost or CostStretch (validated by ksp)")
+                    "the AbsoluteCost or CostStretch that limits the cost of a path, or None")
       .def_readonly("residual", &PyKspOptions::residual,
-                    "the residual units per EdgeId as given (validated by ksp); None: no capacity filter;\n"
-                    "the tie scores read static capacity")
-      .def_property_readonly("eligibility", shared_field(&PyKspOptions::eligibility), "the static Eligibility; None: everything allowed");
+                    "the free capacity per EdgeId as given, or None")
+      .def_property_readonly("eligibility", shared_field(&PyKspOptions::eligibility), "the Eligibility, or None if everything is allowed");
 
   m.def(
       "ksp",
@@ -137,16 +136,13 @@ void register_paths(py::module_& m) {
         return out;
       },
       py::arg("graph"), py::arg("source"), py::arg("destination"), py::arg("options"),
-      "The k shortest simple source -> destination paths over the eligible edges (only those with residual >= 1 when\n"
-      "a residual is given; an edge of capacity 0 is searched like any other) -> [(cost, Path)], each hop\n"
-      "a single edge. Order: lowest cost; then, under a HIGHER_* tie_break only, the highest bottleneck\n"
-      "(the smallest edge score along the path); then fewest hops; then the smallest EdgeId\n"
-      "sequence. The result is the first k paths of that order\n"
-      "within the inclusive cost ceiling. A wrong type raises TypeError; structural, range and combination\n"
-      "defects raise ValueError. Validated in this order before any work: source and\n"
-      "destination in range, source == destination, k >= 1, the ceiling, the residual (length, then every\n"
-      "entry), a foreign Eligibility. An excluded endpoint, no static route under a CostStretch ceiling, or\n"
-      "no path gives [].");
+      "The k shortest paths from source to destination that visit no node twice, as [(cost, Path)].\n"
+      "Each hop is a single edge.\n"
+      "\n"
+      "The paths are ordered by cost, then under a HIGHER_* tie_break by the larger bottleneck,\n"
+      "then by fewer hops, then by the smaller sequence of EdgeIds. The list is shorter than k if\n"
+      "there are fewer paths within the cost ceiling, and empty if there are none or an endpoint is\n"
+      "excluded. Raises TypeError for a wrong type and ValueError for any other invalid argument.");
 
   m.def(
       "resolve_to_paths",
@@ -170,13 +166,14 @@ void register_paths(py::module_& m) {
       },
       py::arg("graph"), py::arg("dag"), py::arg("source"), py::arg("destination"), py::arg("split_parallel_edges") = StrictBool {false},
       py::arg("max_paths") = py::none(),
-      "The source -> destination walks of a DAG -> [Path], in increasing (cost, hops, edge-id sequence):\n"
-      "a hop costs its cheapest member and is keyed by its lowest member id. split_parallel_edges = False\n"
-      "keeps every parallel member of a (u, v) pair in one hop (members ascending); True gives one path\n"
-      "per member combination, sorted by that path's own (cost, hops, edge-id sequence). max_paths\n"
-      "(>= 1) truncates; None lists every walk.\n"
-      "ValueError: a DAG of another graph, source or destination out of range, source == destination,\n"
-      "max_paths < 1. An endpoint outside the DAG, or no walk, gives [].");
+      "Lists the paths from source to destination in a DAG, ordered by cost, number of hops and\n"
+      "sequence of EdgeIds.\n"
+      "\n"
+      "By default, parallel edges stay together in one hop, which counts with its cheapest cost and\n"
+      "its lowest EdgeId. With split_parallel_edges=True every combination of parallel edges is a\n"
+      "separate path. max_paths keeps the first paths of the order. The list is empty if the DAG\n"
+      "has no such path. Raises ValueError for a DAG of another graph, endpoints that are out of\n"
+      "range or equal, and max_paths below 1.");
 }
 
 } // namespace netgraph::core::bindings

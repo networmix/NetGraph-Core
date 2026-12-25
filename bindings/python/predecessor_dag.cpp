@@ -36,14 +36,13 @@ bool wide_less(const CheckedIntegerVector& w, std::size_t i, std::size_t j) {
 void register_predecessor_dag(py::module_& m) {
   py::class_<PredecessorDAG, std::shared_ptr<PredecessorDAG>>(
       m, "PredecessorDAG",
-      "Immutable route structure of one graph, a predecessor DAG (directed, no cycle): for each node v,\n"
-      "the edges that reach v on the route and the node each comes from (its parent). The entries of v\n"
-      "are parents()[k], via_edges()[k] for k in [parent_offsets()[v], parent_offsets()[v + 1]), in\n"
-      "strictly ascending EdgeId, so two DAGs of the same graph with the same entries have equal arrays\n"
-      "and compare equal; DAGs of different graphs never compare equal.\n"
-      "parents() and via_edges() are read-only views that keep the DAG alive; parent_offsets() is a new\n"
-      "read-only array on each call (the DAG stores only the nodes that have entries). Built by\n"
-      "PredecessorDAG.from_csr, Path.to_dag(), the searches and the policies (FlowRecord.route).")
+      "An immutable set of routes through one graph, stored as a directed acyclic graph (DAG). For\n"
+      "each node it lists the edges on which the routes arrive and the nodes they come from.\n"
+      "\n"
+      "The entries of node v are parents()[k] and via_edges()[k] for k from parent_offsets()[v] to\n"
+      "parent_offsets()[v + 1] - 1, in ascending EdgeId. Two DAGs are equal if they belong to the\n"
+      "same graph and have the same entries. Searches, Path.to_dag() and FlowRecord.route return\n"
+      "such values, and from_csr builds one from arrays.")
       .def_static(
           "from_csr",
           [](const std::shared_ptr<Graph>& graph, const py::object& offsets, const py::object& parents,
@@ -92,12 +91,12 @@ void register_predecessor_dag(py::module_& m) {
             return native_call([&] { return std::make_shared<PredecessorDAG>(detail::PredecessorDAGBuilder::of_csr(*graph, ov, pv, wv)); });
           },
           py::arg("graph"), py::arg("parent_offsets"), py::arg("parents"), py::arg("via_edges"),
-          "A wrong type raises TypeError; structural and range defects raise ValueError. Validates, in order,\n"
-          "before any traversal: parent_offsets of\n"
-          "length N + 1, parent_offsets[0] == 0, monotone, parent_offsets[N] == len(parents) ==\n"
-          "len(via_edges); then every parent and via edge in range, every via edge joining (parent, child),\n"
-          "no duplicate (child, via edge), acyclic; within a node the entries in ascending via EdgeId.")
-      .def("graph_uid", &PredecessorDAG::graph_uid, "uid of the graph this DAG belongs to")
+          "Builds a DAG from arrays in the layout described for the class. parent_offsets has N + 1\n"
+          "entries, starts at 0, never decreases and ends at the length of parents and via_edges. Each\n"
+          "edge must lead from its parent to its node, the entries of a node must be in ascending\n"
+          "EdgeId without repeats, and there must be no cycle. Raises TypeError for a wrong type and\n"
+          "ValueError for any other defect.")
+      .def("graph_uid", &PredecessorDAG::graph_uid, "the uid() of the graph that the DAG belongs to")
       .def(
           "parent_offsets",
           [](const PredecessorDAG& d) {
@@ -107,14 +106,15 @@ void register_predecessor_dag(py::module_& m) {
             py::detail::array_proxy(arr.ptr())->flags &= ~py::detail::npy_api::NPY_ARRAY_WRITEABLE_;
             return arr;
           },
-          "int32[N + 1]: the entries of node v are [parent_offsets[v], parent_offsets[v + 1]); a new read-only array per call")
+          "read-only int32[N + 1]: the entries of node v are those from parent_offsets()[v] to\n"
+          "parent_offsets()[v + 1] - 1; each call builds a new array")
       .def(
           "parents", [](const py::object& self) { return readonly_view(self.cast<const PredecessorDAG&>().parents(), self); },
-          "int32 parent NodeId per entry (read-only view)")
+          "read-only int32: the node that each entry comes from")
       .def(
           "via_edges",
           [](const py::object& self) { return readonly_view(self.cast<const PredecessorDAG&>().via_edges(), self); },
-          "int32 via EdgeId per entry (read-only view)")
+          "read-only int32: the EdgeId of each entry")
       .def("__eq__", [](const PredecessorDAG& a, const py::object& b) {
         return py::isinstance<PredecessorDAG>(b) && a == b.cast<const PredecessorDAG&>();
       })

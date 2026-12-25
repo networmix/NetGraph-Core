@@ -162,21 +162,24 @@ void register_flow_policy(py::module_& m) {
   auto& convergence_error = py::register_local_exception<ForwardingConvergenceError>(
       m, "ForwardingConvergenceError", PyExc_RuntimeError);
   convergence_error.attr("__doc__") =
-      "Lossy forwarding stopped at a period-2 cycle or exhausted its round limit.";
+      "Lossy forwarding found no steady state, because edges that drop traffic depend on each other\n"
+      "in a cycle. Nothing was published.";
   [[maybe_unused]] auto flow_policy = py::class_<FlowPolicy, std::unique_ptr<FlowPolicy, DetachedDelete>>(
       m, "FlowPolicy", py::is_final(),
-      "The placement engine for one demand, bound to its ledger at construction. A final Python class.\n"
-      "Native computation releases the GIL; one ledger gate serializes calls and mutable reads. Every call (place,\n"
-      "evaluate, replace, forward) is all-or-nothing: a failed call raises and leaves the ledger and the\n"
-      "policy as they were (with the two limits stated in the package docstring). remove()\n"
-      "takes every flow of the policy back out, clears its program and starts a new epoch (the request\n"
-      "total starts again from 0); replace and forward start one too. A policy dropped without remove()\n"
-      "leaves its records in the ledger as orphans: readable, never changed again, cleared by\n"
-      "FlowLedger.reset(). sources and destinations are one NodeId or a sequence; the two sets must not\n"
-      "overlap. ValueError for invalid endpoints, configurations and requests and for objects of another\n"
-      "graph, ledger or policy; TypeError for a ledger (None included), config, eligibility, cache or\n"
-      "outputs of the wrong class, a node id or a request of a wrong type (a bool, a float node id, a\n"
-      "string) and an unknown keyword.")
+      "One demand on a ledger. Policies on the same ledger share its capacity.\n"
+      "\n"
+      "place adds traffic, replace computes routes again for a whole new offer, and forward sends a\n"
+      "new offer over the installed routes. evaluate shows what replace would do and changes\n"
+      "nothing. remove takes the traffic off the ledger. A call that raises an exception leaves the\n"
+      "ledger and the policy as they were; the package docstring names two limits of this\n"
+      "guarantee.\n"
+      "\n"
+      "The offers of place add up within an epoch, which begins when the policy is created and at\n"
+      "every replace, forward and remove. If a policy is deleted without remove(), its records stay\n"
+      "on the ledger until FlowLedger.reset().\n"
+      "\n"
+      "Calls on one ledger take effect one at a time and release the global interpreter lock while\n"
+      "they compute.")
       .def("__init__", [](py::detail::value_and_holder& instance, const std::shared_ptr<FlowLedger>& ledger,
                        const py::object& sources, const py::object& destinations, const FlowPolicyConfig& config,
                        const std::shared_ptr<Eligibility>& elig, const std::shared_ptr<ShortestPathCache>& cache) {
@@ -217,19 +220,16 @@ void register_flow_policy(py::module_& m) {
            py::arg("ledger"),
            py::arg("sources"), py::arg("destinations"), py::arg("config"), py::arg("eligibility") = nullptr,
            py::arg("cache") = nullptr,
-           "Bind a policy to ledger. eligibility (None: everything allowed) and cache (None: none; only ShortestPaths\n"
-           "routing reads it, another model rejects it) belong to the ledger's graph; the policy keeps the\n"
-           "ledger, eligibility and cache alive (a Pinned policy shares its program and black holes). The roster\n"
-           "(the sources that statically reach an allowed destination, over allowed edges whatever their\n"
-           "capacity, the tunnel models' heads; Pinned: the program's heads that reach an allowed destination over its basis\n"
-           "under eligibility) is fixed here. Everything is validated before the policy binds, in this order: the endpoints, the\n"
-           "graph of eligibility, the program, the support, the cache and the black holes (`foreign Eligibility:\n"
-           "built for another graph`, `program belongs to another graph`, `support belongs to another graph`,\n"
-           "`foreign ShortestPathCache: bound to another graph`, `black_holes belongs to another graph`), the\n"
-           "configuration (FlowPolicyConfig's order, the pooled single-path rule and T2's several-sources rule\n"
-           "included), the tunnel limit (`tunnel limit exceeded:\n"
-           "<H> heads x <N> tunnels > 1073741823`) and a Pinned program's endpoints (`program endpoints do not\n"
-           "match policy endpoints`).")
+           "sources and destinations are node IDs or sequences of them and must not overlap. eligibility\n"
+           "excludes nodes and edges, and cache is a ShortestPathCache that only ShortestPaths accepts.\n"
+           "The policy keeps the ledger, the eligibility and the cache alive.\n"
+           "\n"
+           "The sources that take part are determined here: the allowed ones that have a route to an\n"
+           "allowed destination, whatever the capacity of its links. For Pinned they come from the\n"
+           "program.\n"
+           "\n"
+           "The configuration is checked as well. Raises ValueError for endpoints, settings or objects\n"
+           "of another graph that do not fit, and TypeError for wrong types.")
       .def(
           "place",
           [](const py::object& self, const py::object& offer, const py::object& outputs) {
@@ -240,37 +240,35 @@ void register_flow_policy(py::module_& m) {
             return std::move(obj);
           },
           py::arg("offer"), py::arg("outputs") = py::none(),
-          "Place offer (int units in [0, 2^62), or float('inf')) all or nothing -> PlacementResult. T1 and T2\n"
-          "raise `<DistributedTE or CentralizedTE with tunnel_count> does not support incremental placement`\n"
-          "(also for 0).\n"
-          "Requests add up within an epoch (from construction, the last remove(), replace() or forward());\n"
-          "after float('inf') any finite request is rejected, 0 included. A request of 0 places nothing and\n"
-          "reports the current state. ShortestPaths prepares its program at the epoch's first positive request.\n"
-          "LOSSLESS admits the largest total in [admitted, admitted + offer] that the program carries with no\n"
-          "loss (a refused unit is not offered again); LOSSY forwards the new round-robin (or captured-weight)\n"
-          "injections, each head splitting its increment afresh (earlier drops are not offered again); a\n"
-          "controller re-solves admitted + offer. A LOSSY float('inf') is ShortestPaths's first-hop experiment;\n"
-          "Pinned raises `LOSSY forwarding requires a finite offer`. outputs (OutputOptions; None: none)\n"
-          "requests edge_flows, residual, saturated_boundary_edges, edge_reservations and min_cut. Everything is\n"
-          "validated before any change; a\n"
-          "failed call raises with the ledger and the policy unchanged. A solve of the flow core (CentralizedTE\n"
-          "or ShortestPaths OPTIMIZED) on a network beyond its int32 numbering raises ValueError:\n"
-          "more than INT32_MAX - 2 nodes, or more than 2^30 - 1 edges, sources and destinations together. A\n"
-          "LOSSY forwarding whose losses wait on each other in a cycle raises ForwardingConvergenceError when its rounds\n"
-          "alternate between two states or reach the round limit, RuntimeError when the result's check fails.")
+          "Adds an offer, an integer in [0, 2^62) or float('inf'), to the traffic of the demand and\n"
+          "never reduces its delivery. T1 and T2 do not support it; use replace. An offer of 0 changes\n"
+          "nothing and reports the current state. The first positive offer of an epoch prepares the\n"
+          "routes.\n"
+          "\n"
+          "Under LOSSLESS the call admits as much of the offer as fits on top of what is already\n"
+          "delivered. Units refused earlier are not offered again. A controller solves again for the\n"
+          "sum and can reroute its own traffic. Under LOSSY only the new units are sent, over the\n"
+          "capacity that is left. An infinite LOSSY offer is allowed only for ShortestPaths; there,\n"
+          "each source fills its first links. After an infinite offer, any finite one, even 0, is\n"
+          "refused until the next epoch.\n"
+          "\n"
+          "outputs requests optional fields of the PlacementResult. Raises ValueError for an offer that\n"
+          "is not allowed and for a network beyond the size limits of the flow solver, and\n"
+          "ForwardingConvergenceError if lossy forwarding finds no steady state.")
       .def("remove", [](const py::object& self) { auto& p = policy_value(self); native_call([&] { p.remove(); }); },
-           "revert every flow and hold of the policy, retire the ids, clear the program, open a new epoch")
-      .def("delivered", [](const py::object& self) { auto& p = policy_value(self); return native_call([&] { return p.delivered(); }); }, "the sum of delivered over the policy's live records")
+           "Takes all the traffic and holds of the policy off the ledger, clears its program and begins\n"
+           "a new epoch.")
+      .def("delivered", [](const py::object& self) { auto& p = policy_value(self); return native_call([&] { return p.delivered(); }); }, "the units that the demand delivers now")
       .def(
           "records", [](const py::object& self) { auto& p = policy_value(self); return list_of(native_call([&] { return p.records(); })); },
-          "the policy's live records as snapshots in FlowId order")
+          "the records of this policy as snapshots in FlowId order")
       .def(
           "record",
           [](const py::object& self, const py::object& flow_id) {
             auto& p = policy_value(self); const auto id = flow_id_of(flow_id); return typed_object(native_call([&] { return p.record(id); })); },
           py::arg("flow_id"),
-          "one of the policy's live records by FlowId (ValueError for a FlowId of another ledger or policy, a\n"
-          "retired or an unknown id)")
+          "The record of this policy with this FlowId. Raises ValueError if it belongs to another\n"
+          "ledger or policy or no longer exists.")
       .def(
           "evaluate",
           [](const py::object& self, const py::object& offer, const py::object& design_demand, const py::object& outputs) {
@@ -284,12 +282,9 @@ void register_flow_policy(py::module_& m) {
             return std::move(obj);
           },
           py::arg("offer"), py::kw_only(), py::arg("design_demand") = py::none(), py::arg("outputs") = py::none(),
-          "A full, independent computation and forwarding of offer (int units or float('inf')) from the\n"
-          "policy's own released view (the residual plus its own carried load; T1 sets up on the unreserved\n"
-          "capacity with its own holds released; T2 lays out on the released residual), as replace would do it -> PlacementResult (the computed\n"
-          "plan, the flags replace would set, and requested outputs including program and by_source); publishes\n"
-          "nothing, creates no record, books no hold and leaves the epoch as it was. design_demand as for\n"
-          "replace. LOSSY requires a finite offer.")
+          "Computes what replace(offer, design_demand=...) would return, without changing the ledger or\n"
+          "the policy. The change flags are those that replace would set. Request the computed program\n"
+          "with OutputOptions(program=True).")
       .def(
           "replace",
           [](const py::object& self, const py::object& offer, const py::object& design_demand, const py::object& outputs) {
@@ -303,17 +298,14 @@ void register_flow_policy(py::module_& m) {
             return std::move(obj);
           },
           py::arg("offer"), py::kw_only(), py::arg("design_demand") = py::none(), py::arg("outputs") = py::none(),
-          "Recompute from the policy's own released view and forward the full offer, published atomically ->\n"
-          "PlacementResult: the old records and holds are retired (their ids never live again), new ones\n"
-          "created, and a new epoch starts at this offer (delivery may go down: delivery_delta). ShortestPaths\n"
-          "prepares its routes again on that view; a\n"
-          "controller re-solves; T1 sets its tunnels up again for the design and books their holds; T2 lays its\n"
-          "tunnels out again for the design (planned bandwidth, never held);\n"
-          "Pinned forwards its program. design_demand (T1 and T2: int units, or float('inf'); None: equal to\n"
-          "the offer): T1 needs a finite design (`DistributedTE requires a finite design demand`), T2 takes an unlimited\n"
-          "one (its largest common size); every other model raises `<model> does not accept design_demand`.\n"
-          "In this order: the offer, LOSSY's finite offer, then the design demand (the model, its domain,\n"
-          "finiteness).")
+          "Computes routes again and replaces the traffic of the demand with a whole new offer, on the\n"
+          "capacity that is free without the policy's own traffic. T1 sets up its tunnels again and T2\n"
+          "lays them out again. Pinned forwards its program. Delivery can go down; delivery_delta\n"
+          "reports the change. The call begins a new epoch.\n"
+          "\n"
+          "design_demand is the demand for which T1 and T2 size their tunnels, by default the offer. T1\n"
+          "needs a finite one, and with float('inf') T2 makes its tunnels as large as possible. Other\n"
+          "models refuse it. Raises ValueError as place does.")
       .def(
           "forward",
           [](const py::object& self, const py::object& offer, const py::object& black_holes, const py::object& outputs) {
@@ -329,23 +321,21 @@ void register_flow_policy(py::module_& m) {
             return std::move(obj);
           },
           py::arg("offer"), py::kw_only(), py::arg("black_holes") = py::none(), py::arg("outputs") = py::none(),
-          "Forward a full new offer over the installed program, with no route computation and no setup, on the\n"
-          "released view -> PlacementResult; a new epoch like replace, the program, its plan and T1's holds\n"
-          "kept (no flag; T1's records are recreated with the same edge_reservations). LOSSLESS admits the\n"
-          "program's lossless bound up to the offer; LOSSY sends the offer. black_holes (an Eligibility of the\n"
-          "graph): the nodes and edges it excludes are black holes for this call (stale forwarding: traffic\n"
-          "reaching one is dropped there; a black-holed source loses its share). In this order: Pinned raises\n"
-          "`Pinned forwards with replace`; the offer; LOSSY +inf `LOSSY forwarding requires a finite offer`;\n"
-          "black_holes of another graph `black_holes belongs to another graph`; then, under the gate,\n"
-          "no installed program `forward requires an installed program`.")
+          "Sends a whole new offer over the installed program and replaces the traffic of the demand.\n"
+          "No routes are computed and no tunnels are set up. T1 keeps its holds, and T1 and T2 keep\n"
+          "their plan. The call begins a new epoch.\n"
+          "\n"
+          "black_holes is an Eligibility whose excluded nodes and edges lose the traffic that reaches\n"
+          "them during this call, as after a failure that nothing has reacted to. Raises ValueError if\n"
+          "no program is installed, if a LOSSY offer is infinite, or for Pinned, which uses replace.")
       .def_property_readonly(
 
           "program",
           [](const py::object& self) { auto& p = policy_value(self); return optional_shared(native_call([&] { return p.program(); })); },
-          "the installed ForwardingProgram; None before the first preparation and after remove()")
+          "the installed ForwardingProgram, or None if no routes have been prepared yet or after\n"
+          "remove()")
       .def_property_readonly("config", [](const py::object& self) { auto& p = policy_value(self); return typed_object(p.config()); },
-                             "the configuration as validated at construction, ShortestPaths' absent\n"
-                             "source_allocation and weight_basis resolved to the allocation's defaults");
+                             "the configuration, with the defaults of source_allocation and weight_basis filled in");
 #if NETGRAPH_CORE_PRIVATE_HOOKS
   py::class_<detail::Trace>(m, "_PlacementTrace")
       .def("as_dict", [](const detail::Trace& trace) { return trace_obj(trace); },

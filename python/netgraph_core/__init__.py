@@ -108,7 +108,7 @@ _import_files = (_Path(__file__).absolute(), _Path(_native.__file__).absolute())
 
 
 def import_files() -> tuple[_Path, ...]:
-    """Absolute origin paths of the loaded package and native extension, in that order."""
+    """The absolute paths of the package and of the native extension that Python loaded, in this order."""
     return _import_files
 
 

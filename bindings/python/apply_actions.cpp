@@ -91,48 +91,46 @@ Action action_of(const py::handle& item, std::size_t i) {
 
 void register_apply_actions(py::module_& m) {
   py::enum_<BatchMode>(m, "BatchMode",
-                       "How apply_actions runs its list. ORDERED: each action as its scalar call, in list order, on the\n"
-                       "state the earlier actions left (earlier actions are served first). SIMULTANEOUS: every action forwarded at\n"
-                       "the same time on one view, losses shared on links across the demands.")
+                       "How apply_actions runs its list. ORDERED runs the actions one after another, each on the\n"
+                       "state that the earlier ones left, so the first actions are served first. SIMULTANEOUS\n"
+                       "forwards all of them at the same time, and demands that meet on a full edge share it.")
       .value("ORDERED", BatchMode::Ordered)
       .value("SIMULTANEOUS", BatchMode::Simultaneous);
 
   py::class_<PyPlace>(m, "Place",
-                      "An incremental place(offer) of policy in an apply_actions list (ORDERED only). An immutable value:\n"
-                      "policy (a FlowPolicy, kept alive) and offer (int units or a float, kept as given; another type\n"
-                      "raises TypeError here, a value outside the domain raises the call's ValueError at apply_actions).")
+                      "FlowPolicy.place(offer) as an action for apply_actions, in ORDERED mode only. The value is\n"
+                      "immutable and keeps the policy alive. The offer is checked by apply_actions.")
       .def(py::init([](const py::object& policy, const py::object& offer) {
              return PyPlace {policy_arg(policy), offer_arg(offer)};
            }),
            py::arg("policy"), py::arg("offer"))
       .def_readonly("policy", &PyPlace::policy, "the FlowPolicy")
-      .def_readonly("offer", &PyPlace::offer, "the offer as given (int units or a float)");
+      .def_readonly("offer", &PyPlace::offer, "the offer as given");
 
   py::class_<PyReplace>(m, "Replace",
-                        "A replace(offer, design_demand) of policy in an apply_actions list; SIMULTANEOUS takes it only for\n"
-                        "ShortestPaths EQUAL or WEIGHTED and for Pinned. An immutable value: policy (kept alive), offer and\n"
-                        "design_demand (int units or a float, kept as given; None: absent; another type raises TypeError\n"
-                        "here, a value outside the domain raises the call's ValueError at apply_actions).")
+                        "FlowPolicy.replace(offer, design_demand=...) as an action for apply_actions. SIMULTANEOUS\n"
+                        "mode accepts it for Pinned and for ShortestPaths with EQUAL or WEIGHTED allocation. The\n"
+                        "value is immutable and keeps the policy alive. The offer and the design are checked by\n"
+                        "apply_actions.")
       .def(py::init([](const py::object& policy, const py::object& offer, const py::object& design_demand) {
              return PyReplace {policy_arg(policy), offer_arg(offer), units_as_given(design_demand, "design_demand")};
            }),
            py::arg("policy"), py::arg("offer"), py::kw_only(), py::arg("design_demand") = py::none())
       .def_readonly("policy", &PyReplace::policy, "the FlowPolicy")
-      .def_readonly("offer", &PyReplace::offer, "the offer as given (int units or a float)")
-      .def_readonly("design_demand", &PyReplace::design_demand, "the design demand as given (int units or a float); None: absent");
+      .def_readonly("offer", &PyReplace::offer, "the offer as given")
+      .def_readonly("design_demand", &PyReplace::design_demand, "the design demand as given, or None");
 
   py::class_<PyForward>(m, "Forward",
-                        "A forward(offer, black_holes) of policy over its installed program in an apply_actions list. An\n"
-                        "immutable value: policy and black_holes (an Eligibility of the policy's graph or None) kept alive,\n"
-                        "offer (int units or a float, kept as given; another type raises TypeError here, a value outside\n"
-                        "the domain raises the call's ValueError at apply_actions).")
+                        "FlowPolicy.forward(offer, black_holes=...) as an action for apply_actions. The value is\n"
+                        "immutable and keeps the policy and the black holes alive. The offer is checked by\n"
+                        "apply_actions.")
       .def(py::init([](const py::object& policy, const py::object& offer, const py::object& black_holes) {
              return PyForward {policy_arg(policy), offer_arg(offer), black_holes_arg(black_holes)};
            }),
            py::arg("policy"), py::arg("offer"), py::kw_only(), py::arg("black_holes") = py::none())
       .def_readonly("policy", &PyForward::policy, "the FlowPolicy")
-      .def_readonly("offer", &PyForward::offer, "the offer as given (int units or a float)")
-      .def_readonly("black_holes", &PyForward::black_holes, "the black holes (an Eligibility); None: none");
+      .def_readonly("offer", &PyForward::offer, "the offer as given")
+      .def_readonly("black_holes", &PyForward::black_holes, "the Eligibility whose excluded nodes and edges lose the traffic that reaches them, or None");
 
   m.def(
       "apply_actions",
@@ -178,38 +176,28 @@ void register_apply_actions(py::module_& m) {
       },
       py::arg("ledger"), py::arg("actions"), py::kw_only(), py::arg_v("mode", BatchMode::Ordered, "BatchMode.ORDERED"),
       py::arg("outputs") = py::none(),
-      "Run the actions of several policies of ledger (a sequence of Place, Replace and Forward) as one\n"
-      "transaction -> list[PlacementResult] in input order, each the scalar call's fields for its policy.\n"
-      "The whole list is validated first, then computed, then published once (one exchange\n"
-      "of every policy's records, then their epochs): a failed call raises with the ledger and every\n"
-      "policy unchanged (with the two limits stated in the package docstring). A policy appears\n"
-      "at most once, and every policy belongs to ledger.\n"
-      "Normal shortfalls, lost traffic and down tunnels are still valid results.\n"
-      "mode ORDERED: each action runs in list order on a private working state exactly as its scalar call\n"
-      "would on the state the earlier actions left (their carried load and holds); new records take\n"
-      "FlowIds in list order. Earlier actions are served first: a reservation gives no protection. mode SIMULTANEOUS:\n"
-      "Replace of ShortestPaths EQUAL or WEIGHTED (routes prepared on the view) and of Pinned, Forward of\n"
-      "any policy with an installed program, every one LOSSY with a finite offer, forwarded at the same\n"
-      "time on one view: the residual plus every participant's old carried load (outside owners and orphans\n"
-      "stay; holds are never added). At a link that cannot carry its arrivals the loss is shared by highest\n"
-      "averages over the demands (ties by policy creation order, never by list position), then over each\n"
-      "demand's sources, then its tunnels; each participant's black holes are its own. Permuting the list\n"
-      "changes nothing. outputs (OutputOptions; None: none) as for the scalar calls: residual and\n"
-      "saturated_boundary_edges read the state after that action (ORDERED) or after the whole list\n"
-      "(SIMULTANEOUS, one residual for every entry, each entry's boundary from its own sources and mask).\n"
-      "Checked in this order: the arguments' types (TypeError: `ledger must be a FlowLedger`, `actions must\n"
-      "be a sequence of Place, Replace or Forward (got <type>)`, `actions[<i>] must be a Place, Replace or\n"
-      "Forward (got <type>)`, `mode must be a BatchMode (got <type>)`, `outputs must be an OutputOptions\n"
-      "(got <type>)`); mode's value (`mode: <v> is not a value of BatchMode`); then each action's\n"
-      "argument/immutable checks in list order: `list policy belongs\n"
-      "to another ledger`, `duplicate policy in list`, SIMULTANEOUS's own rules (`SIMULTANEOUS does not\n"
-      "accept Place`, `SIMULTANEOUS Replace requires ShortestPaths EQUAL or WEIGHTED, or Pinned`,\n"
-      "`SIMULTANEOUS requires admission=LOSSY`, `SIMULTANEOUS requires finite offers`), then the scalar\n"
-      "call's argument checks. Ledger usability and every action's mutable state are then checked under\n"
-      "the gate, in list order, before any computation. An empty list checks usability and mode, then\n"
-      "returns []. An error of the computation (a\n"
-      "loss-iteration error, a solver or forwarding size limit, the record identity limit counted for the\n"
-      "whole list) publishes nothing.");
+      "Runs Place, Replace and Forward actions of several policies of one ledger as one operation\n"
+      "and returns a PlacementResult for each, in the order of the list. If the call raises an\n"
+      "exception, the ledger and all the policies are as before. Refused offers, losses and tunnels\n"
+      "that stay down are ordinary results.\n"
+      "\n"
+      "ORDERED runs the actions one after another, each on the state that the earlier ones left.\n"
+      "The first actions are served first, and a hold of a later policy does not protect its\n"
+      "traffic.\n"
+      "\n"
+      "SIMULTANEOUS releases the old traffic of all the policies in the list and forwards the new\n"
+      "offers at the same time. Demands that meet on a full edge divide it by highest averages over\n"
+      "what they bring; ties go to the policy that was created first. The order of the list affects\n"
+      "only the order of the results. The mode accepts Replace for Pinned and for ShortestPaths\n"
+      "with EQUAL or WEIGHTED allocation, and Forward for every model except Pinned if a program is\n"
+      "installed. All policies must be LOSSY and all offers finite.\n"
+      "\n"
+      "outputs applies to every result. With ORDERED, residual and saturated_boundary_edges\n"
+      "describe the state after each action, and with SIMULTANEOUS the state after the whole list.\n"
+      "\n"
+      "Each policy can appear once and must belong to the ledger. The whole list is checked before\n"
+      "anything is computed. Raises TypeError for wrong types and ValueError for everything else\n"
+      "that is refused.");
 }
 
 } // namespace netgraph::core::bindings

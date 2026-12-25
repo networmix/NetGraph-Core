@@ -43,23 +43,18 @@ py::object routing_obj(const Routing& r) {
 void register_policy_config(py::module_& m) {
   py::class_<FlowPolicyConfig>(
       m, "FlowPolicyConfig",
-      "One demand's settings: the routing model, which holds every option it reads (ShortestPaths,\n"
-      "DistributedTE (T1), CentralizedTE, CentralizedTE(tunnel_count=...) (T2) or Pinned), and the admission\n"
-      "(LOSSLESS by default; LOSSY for ShortestPaths EQUAL and WEIGHTED, T1, T2 and Pinned). The\n"
-      "combination is checked when a policy or an evaluator uses the configuration (ValueError), in\n"
-      "this order: the enumeration values; the model matrix (route and source allocation, admission,\n"
-      "the ineffective tie rule, the pooled single-path rule, prefer_headroom, the weight combinations,\n"
-      "and last a ShortestPathCache on a model that does not read it); the tunnel count, an up_to count\n"
-      "for DistributedTE, the ceilings, min_unreserved_bandwidth and edge_weights' length and entries;\n"
-      "the tunnel limit (roster heads times the tunnel count at most 2^30 - 1); a Pinned program's\n"
-      "endpoints.")
+      "The routing model of a demand and its admission rule, LOSSLESS by default.\n"
+      "\n"
+      "The routing is a ShortestPaths, DistributedTE, CentralizedTE or Pinned value, which holds\n"
+      "all the options of its model. A policy or an evaluator checks the combination and raises\n"
+      "ValueError if the settings do not go together.")
       .def(py::init([](const py::object& routing, Admission admission) {
              return FlowPolicyConfig {routing_of(routing), admission};
            }),
            py::kw_only(), py::arg("routing"), py::arg_v("admission", Admission::Lossless, "Admission.LOSSLESS"))
       .def_property_readonly(
           "routing", [](const FlowPolicyConfig& c) { return routing_obj(c.routing); },
-          "the routing model: ShortestPaths, DistributedTE, CentralizedTE or Pinned")
+          "the ShortestPaths, DistributedTE, CentralizedTE or Pinned value")
       .def_property_readonly("admission", field_object(&FlowPolicyConfig::admission), "LOSSLESS or LOSSY")
       .def("__repr__", [](const FlowPolicyConfig& c) {
         std::string admission;
@@ -72,14 +67,8 @@ void register_policy_config(py::module_& m) {
       });
 
   py::class_<OutputOptions>(m, "OutputOptions",
-                            "Optional outputs of a placement (all false by default; absent outputs are None):\n"
-                            "edge_flows (the policy's own allocation per edge after the call), residual and\n"
-                            "saturated_boundary_edges (the ledger's after the call), edge_reservations (the policy's own\n"
-                            "strict holds per edge after the call; zeros for a model without holds), and min_cut (unrestricted\n"
-                            "CentralizedTE with the optimized source allocation, when the call's solve reached the maximum\n"
-                            "flow; [] for an empty roster, place(0) excepted; None for every other model or source allocation,\n"
-                            "for place(0) and for a forward with a nonempty roster). program requests the installed,\n"
-                            "replayed or evaluated forwarding program; by_source requests one row per normalized input source.")
+                            "Selects the result fields that cost extra time or memory. Each option requests the field of\n"
+                            "PlacementResult with the same name, which is None otherwise.")
       .def(py::init([](StrictBool edge_flows, StrictBool residual, StrictBool saturated_boundary_edges, StrictBool edge_reservations,
                        StrictBool min_cut, StrictBool program, StrictBool by_source) {
              OutputOptions o;

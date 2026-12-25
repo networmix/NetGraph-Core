@@ -54,7 +54,12 @@ Tuple<ForwardingDelivery> delivery_tuple(std::vector<ForwardingDelivery> results
 } // namespace
 
 void register_forwarding_replay(py::module_& m) {
-  py::class_<ForwardingReplay>(m, "ForwardingReplay", "An installed program and its fixed physical-source injections.")
+  py::class_<ForwardingReplay>(m, "ForwardingReplay", "A program and the fixed traffic to send over it with replay_forwarding.\n"
+                                                      "\n"
+                                                      "injections lists (source, units) pairs, with each source at most once. Sources that are left\n"
+                                                      "out send nothing. If the program belongs to an artificial source that stands for several\n"
+                                                      "physical ones, synthetic_ingress lists the EdgeIds from it to them, and the injections name\n"
+                                                      "the physical sources.")
       .def(py::init([](const std::shared_ptr<ForwardingProgram>& program, const py::object& injections,
                        const py::object& synthetic_ingress) {
         if (!program) throw py::type_error("program must be a ForwardingProgram");
@@ -67,9 +72,10 @@ void register_forwarding_replay(py::module_& m) {
       });
 
   py::class_<ForwardingDelivery>(m, "ForwardingDelivery",
-      "A replay row's delivered units, losses and carried loads. The aggregate\n"
-      "`source_drops` includes all losses outside edges, including at downstream\n"
-      "routers with no positive next-hop weight.")
+      "What replay_forwarding delivered and lost for one demand. edge_flows and edge_drops are\n"
+      "[(EdgeId, units)], ascending. source_drops counts all the losses outside edges, including\n"
+      "those at a router whose next hops all have weight 0. by_source and by_tunnel show the same\n"
+      "traffic per physical source and per tunnel.")
       .def_property_readonly("delivered", int_reader(&ForwardingDelivery::delivered))
       .def_property_readonly("source_drops", int_reader(&ForwardingDelivery::source_drops))
       .def_property_readonly("edge_flows", [](const ForwardingDelivery& r) { return typed_tuple<Pair>(pairs_tuple(r.edge_flows)); })
@@ -78,7 +84,9 @@ void register_forwarding_replay(py::module_& m) {
       .def_property_readonly("by_tunnel", [](const ForwardingDelivery& r) { return typed_tuple<TunnelFlow>(tuple_of(r.by_tunnel)); });
 
   py::exception<ContendedThroughTailError> contention(m, "ContendedThroughTailError", PyExc_ValueError);
-  contention.attr("__doc__") = "A through-tail replay lost traffic on a shared edge. claims lists all participating ranks.";
+  contention.attr("__doc__") = "A replay of shared LSP sets that cannot attribute a loss: a claim sends traffic through the\n"
+                               "destination of a set to another destination, and several claims compete for an edge on its\n"
+                               "way that drops traffic. edge is that EdgeId, and claims lists the ranks of the claims.";
   py::dict fields;
   fields["edge"] = "int";
   fields["claims"] = "tuple[int, ...]";
@@ -123,11 +131,21 @@ void register_forwarding_replay(py::module_& m) {
       },
       py::arg("graph"), py::arg("replays"), py::kw_only(), py::arg("down") = nullptr,
       py::arg("local_repair") = py::tuple(), py::arg("switchover") = py::tuple(), py::arg("capacities") = py::none(),
-      "Deliver fixed injections through installed programs without recomputation or reservations. Rows share a full link "
-      "by highest averages, with ties in input order. Down is a graph Eligibility. local_repair and switchover list the enabled NodeIds. "
-      "Capacities are available units in EdgeId order (None: graph capacities); zero alone triggers no reaction. "
-      "A captured PriorityPlacement is also accepted. It delivers in claim rank order, splitting shared sets' "
-      "original entitlements once.");
+      "Sends fixed amounts of traffic over installed programs after a failure, without computing\n"
+      "routes, admitting traffic again or changing a ledger. replays is a sequence of\n"
+      "ForwardingReplay values or a PriorityPlacement that was captured with\n"
+      "OutputOptions(program=True). Returns one ForwardingDelivery per replay, or per claim in rank\n"
+      "order.\n"
+      "\n"
+      "down is an Eligibility that excludes the failed nodes and edges. Only the devices you name\n"
+      "react. A router in local_repair stops using its failed next hops as long as another one is\n"
+      "left, and a head in switchover withdraws its tunnels that cross a failed element. Everything\n"
+      "else forwards as before and loses the traffic that reaches the failure.\n"
+      "\n"
+      "capacities gives the available units per EdgeId, at most the capacity of the edge, which is\n"
+      "the default. An edge that is only set to 0 there drops traffic, but no device reacts to it.\n"
+      "Replays that meet on a full edge share it by highest averages, with ties in the order of the\n"
+      "replays.");
 }
 
 } // namespace netgraph::core::bindings

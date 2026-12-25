@@ -287,18 +287,17 @@ void register_units(py::module_& m) {
         return int64_array(result);
       },
       py::arg("x"), py::arg("resolution"),
-      "Physical value(s) to whole units of the resolution q: each input is read as its binary64 value b,\n"
-      "and the result is floor(b/q). Converted back, a result differs from b by an error in (-q, 0].\n"
-      "float32 widens exactly; integers become the nearest double, ties to even, so an integer above 2^53\n"
-      "can change before the rounding (2^53+1 at q=1 gives 2^53).\n"
-      "A scalar or 0-d array gives an int; a sequence or 1-d array gives an int64 array. Negative\n"
-      "zero gives 0. NaN, infinity, negative values, positive values below q, integers too large for NumPy and results\n"
-      "at or above 2^62 units raise ValueError. A bool, string, wrong dtype/rank or type other\n"
-      "than int, float or NumPy numbers raises TypeError; int/float subclasses use stored values.\n"
-      "A masked entry raises TypeError. An invalid vector entry identifies its index.\n"
-      "q must be a power of two in [2^-32, 2^32]: a float, NumPy float or integer (another type\n"
-      "raises TypeError, an integer beyond the float range ValueError).\n"
-      "Round a demand once, then split whole units.");
+      "Converts physical values to whole units of the resolution, rounding down. A scalar gives an\n"
+      "int, and a sequence or a 1-dimensional array gives an int64 array. Convert a demand once and\n"
+      "split the units, because converting its parts separately rounds each of them down.\n"
+      "\n"
+      "Each input is read as a 64-bit float, so integers above 2^53 can change before they are\n"
+      "divided. Raises ValueError for NaN, infinity, negative values, positive values smaller than\n"
+      "one unit and results of 2^62 units or more, and TypeError for a bool, a masked entry or any\n"
+      "type other than int, float and NumPy numbers. For a vector the message names the index of\n"
+      "the entry.\n"
+      "\n"
+      "resolution is a power of two in [2^-32, 2^32].");
 
   m.def(
       "as_float",
@@ -329,20 +328,13 @@ void register_units(py::module_& m) {
         return py::float_(amount_as_float(x, k, resolution));
       },
       py::arg("x"), py::arg("resolution"),
-      "Units to physical value(s): the exact product x*q correctly rounded to binary64, nearest\n"
-      "with ties to even; exact for abs(x) <= 2^53. x is any signed, unbounded integer: an int or NumPy integer gives a\n"
-      "float, an integer vector a float64 array. An int or NumPy integer, a subclass included,\n"
-      "is never read as a sequence. An integer position accepts __index__, never\n"
-      "a bool; other types raise TypeError. q is a power of two in [2^-32, 2^32] (float, NumPy\n"
-      "float or integer). The result is finite iff abs(x*q) < 2^1024 - 2^970; otherwise raise\n"
-      "ValueError('as_float: <x> units times the resolution exceed the largest finite double').\n"
-      "Exact for abs(x) <= 2^53 inclusive. Above 2^53 an integer of binary length L is exact\n"
-      "iff divisible by 2^(L-53); 2^53+1 rounds to 2^53, 2^53+3 to 2^53+4, times q.\n"
-      "to_units(as_float(x,q),q)==x holds for x in [0,2^53] at every q, and for larger x in\n"
-      "[0,2^62) exactly when x is a double. The first failure is 2^53+1; 2^62-1 rounds to\n"
-      "2^62*q and reconversion raises the to_units domain ValueError. A successful to_units\n"
-      "result is always exact here; its error against the promoted binary64 input is in\n"
-      "(-q, 0]. Choose q before Graph construction, then use Graph.resolution().");
+      "Converts units to physical values: the product of x and the resolution, rounded to the\n"
+      "nearest float. x is an integer of either sign and any size, which gives a float, or a vector\n"
+      "of them, which gives a float64 array.\n"
+      "\n"
+      "The result is exact for every count up to 2^53, and for every value that to_units returned.\n"
+      "Raises TypeError for a bool or another type that is not an integer, and ValueError if the\n"
+      "product exceeds the largest finite float.");
 }
 
 } // namespace netgraph::core::bindings

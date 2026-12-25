@@ -64,21 +64,16 @@ std::int32_t workers_of(const py::object& workers, bool edge_failures, bool cach
 
 void register_evaluators(py::module_& m) {
   py::class_<PyEvaluationOptions>(m, "EvaluationOptions",
-                             "The options of every evaluator (evaluate_demand, evaluate_pairs, evaluate_edge_failures): config\n"
-                             "(the configuration), eligibility (the static Eligibility; None: all allowed), cache (the\n"
-                             "ShortestPathCache; None: private per worker), outputs (the optional outputs of each result;\n"
-                             "evaluate_edge_failures: of its baseline), design_demand and\n"
-                             "offer (int units or a float, kept as given; another type raises TypeError). offer: a finite offer\n"
-                             "for every model (None: the uncapped LOSSLESS question, or for ShortestPaths EQUAL/WEIGHTED with\n"
-                             "LOSSY the first-hop experiment; required for DistributedTE, Pinned and, without a finite design,\n"
-                             "CentralizedTE with tunnel_count under LOSSY). design_demand: DistributedTE always, required and\n"
-                             "finite; CentralizedTE with tunnel_count: None means the offer when it is finite, else unlimited;\n"
-                             "every other model leaves it None. The evaluators check both after the configuration, in this order:\n"
-                             "an explicit offer (`offer must be an integer in [0, 2^62)`, +inf included), the design\n"
-                             "(`<model> does not accept design_demand`, `design_demand must be an integer in [0, 2^62) or\n"
-                             "permitted +inf`, `DistributedTE requires a finite design demand`), DistributedTE's missing design\n"
-                             "(`DistributedTE evaluation requires design_demand`), the missing LOSSY offer (`<DistributedTE or\n"
-                             "CentralizedTE or Pinned> LOSSY evaluation requires a finite offer`).")
+                             "The options of evaluate_demand, evaluate_pairs and evaluate_edge_failures.\n"
+                             "\n"
+                             "offer is a finite number of units. Without it, LOSSLESS asks for as much as the routing can\n"
+                             "deliver, and LOSSY ShortestPaths lets each source fill its first links. T1, T2 and Pinned\n"
+                             "need an offer under LOSSY, except that T2 uses a finite design_demand in its place.\n"
+                             "\n"
+                             "design_demand is the demand for which T1 and T2 size their tunnels. T1 always needs a finite\n"
+                             "one. For T2 it is by default the offer, or unlimited without one. Other models refuse it.\n"
+                             "\n"
+                             "Both values are kept as given and checked by the evaluator.")
       .def(py::init([](const FlowPolicyConfig& config, const std::shared_ptr<Eligibility>& elig,
                        const std::shared_ptr<ShortestPathCache>& cache, const py::object& outputs, const py::object& design_demand,
                        const py::object& offer) {
@@ -89,24 +84,24 @@ void register_evaluators(py::module_& m) {
            py::arg("config"), py::kw_only(), py::arg("eligibility") = nullptr, py::arg("cache") = nullptr,
            py::arg("outputs") = py::none(), py::arg("design_demand") = py::none(), py::arg("offer") = py::none())
       .def_property_readonly("config", field_object(&PyEvaluationOptions::config),
-                    "the FlowPolicyConfig of every evaluated policy (evaluate_edge_failures: the baseline and every deletion)")
-      .def_property_readonly("eligibility", shared_field(&PyEvaluationOptions::eligibility), "the static Eligibility; None: everything allowed")
-      .def_property_readonly("cache", shared_field(&PyEvaluationOptions::cache), "the supplied ShortestPathCache; None: a private cache per worker")
+                    "the FlowPolicyConfig that is evaluated")
+      .def_property_readonly("eligibility", shared_field(&PyEvaluationOptions::eligibility), "the Eligibility, or None if everything is allowed")
+      .def_property_readonly("cache", shared_field(&PyEvaluationOptions::cache), "the ShortestPathCache to use, or None; only ShortestPaths accepts one")
       .def_property_readonly("outputs", field_object(&PyEvaluationOptions::outputs),
-                    "the OutputOptions of every result (evaluate_edge_failures: of the baseline)")
+                    "the optional outputs of each result; in a failure study, of the baseline")
       .def_readonly("design_demand", &PyEvaluationOptions::design_demand,
-                    "the tunnel models' design volume as given (int units or a float); None: absent")
-      .def_readonly("offer", &PyEvaluationOptions::offer, "the offer as given (int units or a float); None: absent");
+                    "the design demand as given, or None")
+      .def_readonly("offer", &PyEvaluationOptions::offer, "the offer as given, or None");
 
   py::class_<SensitivityEntry>(m, "SensitivityEntry",
-                                "One candidate edge: edge and delivery_reduction (int units: the baseline's delivery minus the\n"
-                                "delivery without the edge; signed).")
+                                "The effect of removing one edge. delivery_reduction is the delivery of the baseline minus\n"
+                                "the delivery without the edge. It is negative if the network delivers more without it.")
       .def_property_readonly("edge", int_reader(&SensitivityEntry::edge))
       .def_property_readonly("delivery_reduction", int_reader(&SensitivityEntry::delivery_reduction));
 
   py::class_<SensitivityResult>(m, "SensitivityResult",
-                                "baseline (the PlacementResult of evaluate_demand()) and entries (ascending EdgeId; an\n"
-                                "absent edge has reduction 0).")
+                                "The result of evaluate_edge_failures: the baseline as a PlacementResult, and the entries in\n"
+                                "ascending EdgeId. An edge without an entry has reduction 0.")
       .def_property_readonly("baseline", field_object(&SensitivityResult::baseline))
       .def_property_readonly("entries", list_field(&SensitivityResult::entries));
 
@@ -130,19 +125,15 @@ void register_evaluators(py::module_& m) {
         return std::move(obj);
       },
       py::arg("graph"), py::arg("sources"), py::arg("destinations"), py::arg("options"),
-      "Evaluate options.config on a fresh ledger for graph and return a PlacementResult.\n"
-      "Tunnel models use FlowPolicy.evaluate. Other models use FlowPolicy.place.\n"
-      "With a finite offer, LOSSLESS delivers up to that amount and LOSSY accounts for it in full.\n"
-      "An omitted offer requests uncapped LOSSLESS delivery. DistributedTE requires a finite\n"
-      "`design_demand` and also a finite `offer` under LOSSY. For CentralizedTE with `tunnel_count`,\n"
-      "LOSSY can use a finite `design_demand` as its offer. See `EvaluationOptions` for the other cases.\n"
-      "Without an offer, ShortestPaths EQUAL/WEIGHTED under LOSSY runs the first-hop experiment.\n"
-      "Without an offer, CentralizedTE(source_allocation=OPTIMIZED) gives the exact maximum flow (a finite offer below\n"
-      "it stops the solve there, with no cut); with source_allocation=EQUAL, the largest\n"
-      "total whose round-robin source shares are all carried; with WEIGHTED (CentralizedTE without tunnel_count),\n"
-      "the largest total whose highest-averages shares of source_weights are all carried.\n"
-      "A missing key in a frozen cache raises ShortestPathCacheMiss and counts one miss.\n"
-      "A failed call raises; a supplied ShortestPathCache then behaves as the ShortestPathCache docstring states.");
+      "Places one demand on an otherwise empty network and returns its PlacementResult.\n"
+      "EvaluationOptions describes the offer.\n"
+      "\n"
+      "For the maximum flow between two sets of nodes, use\n"
+      "CentralizedTE(source_allocation=OPTIMIZED) without an offer. With EQUAL or WEIGHTED sources\n"
+      "the same controller finds the largest total of which every source can send its share.\n"
+      "\n"
+      "Raises ValueError for options that do not go together and ShortestPathCacheMiss if a frozen\n"
+      "cache has no entry for the search.");
 
   m.def(
       "evaluate_pairs",
@@ -219,22 +210,18 @@ void register_evaluators(py::module_& m) {
       },
       py::arg("graph"), py::arg("pairs"), py::arg("options"), py::arg("per_pair_eligibility") = py::none(),
       py::arg("workers") = py::none(),
-      "evaluate_demand() for each (sources, destinations) pair, results in pair order. Pair i uses\n"
-      "options.eligibility "
-      "intersected with per_pair_eligibility[i] (None entries allowed; a given sequence has one entry per pair,\n"
-      "also when empty). workers >= 1; None uses 1 with a supplied cache or an unset\n"
-      "NGRAPH_CORE_BATCH_THREADS. Otherwise the variable must specify an integer in [1, 4096].\n"
-      "All checks finish before evaluation workers start: the arguments first, then each pair\n"
-      "completely in pair order, so the error of the lowest failing pair is raised. First-pass tunnel\n"
-      "searches run in parallel under one GIL release, before any lease or gate. Pinned is rejected\n"
-      "(`evaluate_pairs does not accept Pinned`: a program has fixed endpoints);\n"
-      "an empty batch returns [].\n"
-      "Caches: a supplied building cache needs workers == 1; a frozen cache is shared by every worker\n"
-      "(pass workers explicitly), and its ShortestPathCacheMiss reaches the caller unchanged (the lowest failing\n"
-      "pair's). An intersection that differs from both operands gets a new Eligibility uid, which a\n"
-      "frozen cache cannot hold: pass the combined per-pair values with eligibility None, or a common value\n"
-      "that contains them.\n"
-      "A failed call raises; a supplied ShortestPathCache then behaves as the ShortestPathCache docstring states.");
+      "Evaluates each (sources, destinations) pair on its own otherwise empty network and returns\n"
+      "the results in the order of the pairs. Pinned is refused, because a program has fixed\n"
+      "endpoints.\n"
+      "\n"
+      "per_pair_eligibility has one Eligibility or None per pair and is combined with\n"
+      "options.eligibility. The combination can be a new value, which a frozen cache does not\n"
+      "contain. With a frozen cache, combine the masks before you fill it and pass them here alone.\n"
+      "\n"
+      "workers is the number of threads. If it is None, the default is 1 with a supplied cache and\n"
+      "otherwise the environment variable NGRAPH_CORE_BATCH_THREADS, an integer from 1 to 4096, or\n"
+      "1. A building cache allows only one worker. If any pair fails, the call raises the error of\n"
+      "the first one that failed and returns no partial result.");
 
   m.def(
       "evaluate_edge_failures",
@@ -257,21 +244,21 @@ void register_evaluators(py::module_& m) {
         return std::move(obj);
       },
       py::arg("graph"), py::arg("sources"), py::arg("destinations"), py::arg("options"), py::arg("workers") = py::none(),
-      "The baseline evaluate_demand() and one SensitivityEntry per candidate edge. Candidates: with unrestricted\n"
-      "CentralizedTE and the optimized source allocation, the edges that carry flow in the baseline (removing any\n"
-      "other edge keeps the baseline feasible, at any offer); otherwise every allowed edge, whatever its capacity (an edge of capacity 0\n"
-      "can carry a route, so deleting it can change the result, and with the equal source allocation a deletion that\n"
-      "removes a source from the roster can raise the total: a negative reduction). delivery_reduction =\n"
-      "baseline.call_delivered minus the call_delivered of a fresh evaluate_demand() without the edge, at the\n"
-      "same offer, design and other options, in signed units, never thresholded; it is not the traffic the\n"
-      "edge carried. ShortestPaths\n"
-      "gives reduction 0 without placing to an edge outside the static shortest-path support reachable from\n"
-      "the roster sources (no route can use it). CentralizedTE with a support solves every deletion afresh; Pinned\n"
-      "replays the same program under each deletion. workers as evaluate_pairs\n"
-      "(NGRAPH_CORE_SENSITIVITY_THREADS). Only ShortestPaths reads the cache, and each placed deletion uses a\n"
-      "new Eligibility uid, so a frozen cache raises ShortestPathCacheMiss there.\n"
-      "A failed deletion fails the call (the lowest failing candidate's exception, no partial result); a\n"
-      "supplied ShortestPathCache then behaves as the ShortestPathCache docstring states.");
+      "Evaluates one demand on an otherwise empty network, and again without each edge that could\n"
+      "matter. delivery_reduction is the baseline's delivery minus the delivery without the edge,\n"
+      "at the same offer and design. It is not the load of the edge, because traffic can move, and\n"
+      "it can be negative.\n"
+      "\n"
+      "For CentralizedTE with OPTIMIZED sources, without a support and a tunnel count, only edges\n"
+      "that carry flow in the baseline have an entry; removing any other changes nothing. For all\n"
+      "other configurations every allowed edge has one, including edges of capacity 0. Pinned\n"
+      "replays its program without the edge, and all other models compute routes again.\n"
+      "\n"
+      "workers is the number of threads. If it is None, the default is 1 with a supplied cache and\n"
+      "otherwise the environment variable NGRAPH_CORE_SENSITIVITY_THREADS, or 1. A frozen cache\n"
+      "raises ShortestPathCacheMiss when routes have to be computed without an edge. If any\n"
+      "evaluation fails, the call raises the error of the lowest EdgeId that failed and returns no\n"
+      "partial result.");
 }
 
 } // namespace netgraph::core::bindings

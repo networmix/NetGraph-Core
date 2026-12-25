@@ -113,15 +113,15 @@ __version__: str
 
 class RouteAllocation:
     """
-    How a demand's traffic is split at every router of its routes (ShortestPaths; also the interior split
-    of supplied PredecessorDAG routes, EQUAL or WEIGHTED).
-    OPTIMIZED: the minimum-cost flow core over the routes (a controller restricted to them), re-solved
-    over the free capacity plus the policy's own allocation (it may move its own earlier placement,
-    never another's). WEIGHTED (WCMP, weighted-cost multipath): every node splits in proportion to
-    weights fixed when the routes are prepared (highest averages (D'Hondt): assign each next unit
-    to the largest weight / (assigned + 1)). WeightBasis determines the weights. EQUAL (ECMP,
-    equal-cost multipath) uses round robin. Both rules break next-hop ties by destination node ID,
-    then by link input position.
+    How a router divides the traffic of a demand among its next hops.
+
+    EQUAL (equal-cost multipath, ECMP) gives one unit to each next hop in turn. WEIGHTED
+    (weighted-cost multipath, WCMP) gives each next unit to the next hop with the largest weight
+    / (assigned + 1), the D'Hondt or highest averages rule, with integer weights chosen by
+    WeightBasis. Both order next hops by destination node ID and then by the position of the
+    link in the input. OPTIMIZED is a controller that sends as much as the routes can carry at
+    the lowest cost. It can move the policy's own earlier traffic but not that of other
+    policies.
 
     Members:
 
@@ -162,9 +162,11 @@ class RouteAllocation:
 
 class Admission:
     """
-    LOSSLESS admits the largest total the routes carry with no loss at all; LOSSY sends the whole
-    finite offer hop by hop and records where it is lost (every model except the optimizing ones:
-    ShortestPaths OPTIMIZED and CentralizedTE without tunnel_count).
+    What happens to traffic that does not fit.
+
+    LOSSLESS admits the largest total that can be forwarded without any loss and leaves the rest
+    outside the network. LOSSY sends the whole offer and reports where it is lost. ShortestPaths
+    with OPTIMIZED allocation and CentralizedTE without a tunnel count accept only LOSSLESS.
 
     Members:
 
@@ -202,11 +204,13 @@ class Admission:
 
 class SourceAllocation:
     """
-    How a demand's traffic enters at its sources, separately from how it is routed. EQUAL: round
-    robin over the roster (ascending NodeId, the first sources one unit more); a source whose share
-    cannot go anywhere keeps it and loses it (LOSSLESS then admits only totals that give it
-    nothing). OPTIMIZED: the controller chooses the injections (one virtual source). WEIGHTED:
-    CentralizedTE without tunnels prescribes highest-averages shares of declared source_weights.
+    How the traffic of a demand is divided among its participating sources, the roster.
+
+    EQUAL gives one unit to each source in turn, in ascending node ID. A source that cannot send
+    its share does not pass it on to the others: LOSSY loses it, and LOSSLESS stops at the
+    largest total that gives this source nothing. OPTIMIZED lets a controller choose how much
+    each source sends. WEIGHTED, for CentralizedTE without a tunnel count, divides the total by
+    highest averages over source_weights.
 
     Members:
 
@@ -247,13 +251,16 @@ class SourceAllocation:
 
 class WeightBasis:
     """
-    Where WEIGHTED member weights come from (ShortestPaths WEIGHTED and supplied PredecessorDAG routes).
-    CAPACITY (the default): each member's static capacity. EXPLICIT: edge_weights, one integer per
-    edge (a positive weight on an edge of capacity 0 becomes 0). RESIDUAL_SNAPSHOT: each member's free
-    capacity read once when the routes are prepared, against one common view, and frozen for the
-    epoch. An EXPLICIT zero weight removes the member from its own router's split. Traffic reaching
-    a router with no positive members is lost there. CAPACITY and RESIDUAL_SNAPSHOT also prune
-    branches left without a destination. The tie rule never chooses weights.
+    Where the weights of a WEIGHTED split come from.
+
+    CAPACITY, the default, uses the capacity of each edge. EXPLICIT uses edge_weights, with one
+    integer per edge, except that an edge of capacity 0 always gets weight 0. RESIDUAL_SNAPSHOT
+    uses the free capacity at the moment the routes are prepared. The weights then stay fixed
+    until the routes are prepared again.
+
+    CAPACITY and RESIDUAL_SNAPSHOT also leave out branches from which every way to the
+    destination has weight 0. An EXPLICIT weight affects only its own router, so traffic can
+    reach a router whose next hops all have weight 0 and is lost there.
 
     Members:
 
@@ -294,15 +301,18 @@ class WeightBasis:
 
 class RouteTieBreak:
     """
-    How to break an ordinary cost tie. DistributedTE ranks marked-edge counts before cost.
-    FEWER_HOPS: fewer hops,
-    then the smaller EdgeId sequence. HIGHER_CAPACITY / HIGHER_AVAILABLE_CAPACITY /
-    HIGHER_HEADROOM: then the larger path bottleneck of static capacity / availability /
-    availability over static capacity (exact; 0 at static capacity 0), then fewer hops, then the
-    EdgeId sequence. Availability: unreserved bandwidth for DistributedTE, the service view for
-    ShortestPaths, the residual for spf and ksp, static capacity without one. The same order
-    keeps one of each (u, v) pair's parallel edges when parallel_edges is False. It never
-    supplies weights and never enables a controller objective.
+    The choice between routes of equal cost.
+
+    FEWER_HOPS prefers fewer hops and then the smaller sequence of EdgeIds. The other rules
+    first prefer the route with the larger bottleneck, which is the smallest score of an edge on
+    the route: the capacity for HIGHER_CAPACITY, the available capacity for
+    HIGHER_AVAILABLE_CAPACITY, and the available capacity divided by the capacity for
+    HIGHER_HEADROOM (0 for an edge of capacity 0).
+
+    The available capacity is the supplied residual for spf and ksp, or the capacity without
+    one; the free capacity including the policy's own traffic for ShortestPaths; and the
+    unreserved bandwidth for DistributedTE. When parallel_edges is False, the same rule decides
+    which of the cheapest edges between two nodes is kept.
 
     Members:
 
@@ -346,9 +356,9 @@ class RouteTieBreak:
 
 class Direction:
     """
-    The orientation of a search: FORWARD from the roots along the edges, or REVERSE toward the roots
-    against the edges (the DAG it returns keeps the edges' own direction, so its walks lead to the
-    roots).
+    The direction of a search: FORWARD follows the edges from the roots, and REVERSE goes
+    against them, toward the roots. The edges of the returned DAG keep their own direction in
+    both cases.
 
     Members:
 
@@ -386,43 +396,47 @@ class Direction:
 
 class Eligibility:
     """
-    Which nodes and edges of one graph may be used: one flag per node and per edge, fixed when built
-    (it does not depend on traffic). Built by Graph.eligibility(excluded_nodes, excluded_edges) and
-    Eligibility.intersect.
+    Which nodes and edges of a graph may be used, for example during a failure or maintenance.
+    The value is immutable and is built by Graph.eligibility or Eligibility.intersect.
     """
 
     def __init__(self, _no_public_constructor: typing.Never, /) -> None: ...
     @staticmethod
     def intersect(a: Eligibility, b: Eligibility) -> Eligibility:
         """
-        The intersection of two values of one graph (ValueError for values of different graphs):
-        an operand itself when the result equals it (a first, then b), otherwise a new value with a
-        fresh uid; equal intersections built separately get distinct uids.
+        The nodes and edges that both values allow. If the result equals one of the operands, that
+        operand is returned; otherwise the result is a new value with a new uid. Raises ValueError
+        if the values belong to different graphs.
         """
 
     def edge_allowed(self) -> numpy.typing.NDArray[numpy.bool_]:
         """
-        bool[E] read-only view (not excluded and both endpoints allowed)
+        read-only bool[E]: whether each edge is allowed, that is, neither it nor one of its
+        endpoints is excluded
         """
 
     def node_allowed(self) -> numpy.typing.NDArray[numpy.bool_]:
         """
-        bool[N] read-only view
+        read-only bool[N]: whether each node is allowed
         """
 
     def uid(self) -> int:
         """
-        0 for the all-allowed value, a fresh uid otherwise
+        0 if everything is allowed, otherwise a number that no other value has
         """
 
 class Graph:
     """
-    Immutable directed multigraph on integer units (parallel edges and self-loops allowed). Edges are
-    given in input order and numbered by sorting on (source, cost, destination), ties kept in input
-    order: that number is the public EdgeId. input_positions()[e] is the input position of edge e.
-    Per-edge values use EdgeId order; incoming_edges() instead lists EdgeIds in incoming-slot order.
-    Costs are positive integers; capacities are int64 units of the explicit resolution q (a power of
-    two in [2^-32, 2^32]); physical capacities enter through to_units.
+    An immutable directed graph with integer capacities and costs. Parallel edges and self-loops
+    are allowed.
+
+    The graph sorts its edges by source, cost, destination and position in the input. The rank
+    of an edge in this order is its EdgeId, which identifies it in masks, paths and results.
+    input_positions() maps EdgeIds back to the input.
+
+    Capacities are whole numbers of units, where one unit is the resolution q, a power of two in
+    [2^-32, 2^32]. Use to_units to convert physical values. Costs are positive integers and do
+    not depend on q.
     """
 
     def __init__(
@@ -442,36 +456,35 @@ class Graph:
         | numpy.typing.NDArray[numpy.integer] = (),
     ) -> None:
         """
-        Validates, in order, and reports the first defect: the resolution (a power of two in
-        [2^-32, 2^32]; a bool is a TypeError), the unit values (every capacity in [0, 2^62)), the array
-        shapes, zero or negative costs, the remaining bounds (endpoints in range, then the capacity
-        and cost sums below 2^62), then headroom_exempt_input_positions (zero-based positions in
-        the input arrays, not EdgeIds; duplicates allowed). The marked edges have zero T2 headroom
-        price but keep their cost, capacity and eligibility. Empty means every edge contributes.
-        A value of a wrong type (a bool or a float for an integer, a
-        non-sequence, an array of another rank or dtype) raises TypeError, a value outside its domain
-        ValueError. Integers are read without narrowing, so the error does not depend on how the
-        input is represented.
+        Builds a graph from arrays with one entry per edge. Capacities are in units, each in [0,
+        2^62), and costs are at least 1. The sum of the capacities and the sum of the costs must be
+        below 2^62. headroom_exempt_input_positions lists positions in the input arrays, not
+        EdgeIds, of edges that T2's headroom objective ignores.
+
+        A wrong type, including a bool or a float in place of an integer, raises TypeError, and a
+        value outside its range raises ValueError. If the input has several defects, the first is
+        reported in this order: resolution, capacities, array shapes, costs below 1, node IDs, sums,
+        headroom_exempt_input_positions.
         """
 
     def edge_capacity_units(self) -> numpy.typing.NDArray[numpy.int64]:
         """
-        int64[E] capacities in units, id order (read-only view)
+        read-only int64[E]: the capacity of each edge in units, in EdgeId order
         """
 
     def edge_costs(self) -> numpy.typing.NDArray[numpy.int64]:
         """
-        int64[E] costs, id order (read-only view)
+        read-only int64[E]: the cost of each edge, in EdgeId order
         """
 
     def edge_destinations(self) -> numpy.typing.NDArray[numpy.int32]:
         """
-        int32[E] destination node per edge (read-only view)
+        read-only int32[E]: the destination node of each edge, in EdgeId order
         """
 
     def edge_sources(self) -> numpy.typing.NDArray[numpy.int32]:
         """
-        int32[E] source node per edge (read-only view)
+        read-only int32[E]: the source node of each edge, in EdgeId order
         """
 
     def eligibility(
@@ -482,61 +495,63 @@ class Graph:
         | numpy.typing.NDArray[numpy.integer] = (),
     ) -> Eligibility:
         """
-        Static eligibility from excluded node ids and EdgeIds (duplicates and unsorted lists
-        accepted, out-of-range ids rejected); an edge is allowed when it is not excluded and
-        both endpoints are allowed. Empty lists mean all allowed (uid 0).
+        An Eligibility that excludes the given nodes and EdgeIds, in any order and with repeats
+        allowed. Excluding a node also excludes the edges that touch it. IDs out of range raise
+        ValueError.
         """
 
     def incoming_edges(self) -> numpy.typing.NDArray[numpy.int32]:
         """
-        int32[E]: the in-edges of v in (cost, source, input) order, as EdgeIds
+        read-only int32[E]: the EdgeIds grouped by destination node; the in-edges of a node are in
+        the order of cost, source and input position
         """
 
     def incoming_offsets(self) -> numpy.typing.NDArray[numpy.int32]:
         """
-        int32[N + 1]: the in-edges of v are incoming_edges()[incoming_offsets()[v] : incoming_offsets()[v + 1]]
+        read-only int32[N + 1]: the in-edges of node v are incoming_edges()[incoming_offsets()[v] :
+        incoming_offsets()[v + 1]]
         """
 
     def input_positions(self) -> numpy.typing.NDArray[numpy.int32]:
         """
-        int32[E]: EdgeId -> input position (read-only view); build the inverse yourself if needed
+        read-only int32[E]: the position of each edge in the input arrays, in EdgeId order
         """
 
     def num_edges(self) -> int:
         """
-        E: EdgeIds are 0 .. E - 1
+        the number of edges E; EdgeIds run from 0 to E - 1
         """
 
     def num_nodes(self) -> int:
         """
-        N: node ids are 0 .. N - 1
+        the number of nodes N; node IDs run from 0 to N - 1
         """
 
     def outgoing_offsets(self) -> numpy.typing.NDArray[numpy.int32]:
         """
-        int32[N + 1]: the out-edges of u are the ids [outgoing_offsets()[u], outgoing_offsets()[u + 1])
+        read-only int32[N + 1]: the out-edges of node u are the EdgeIds from outgoing_offsets()[u]
+        to outgoing_offsets()[u + 1] - 1
         """
 
     def resolution(self) -> float:
         """
-        the resolution q (units of capacity)
+        the resolution q, the physical size of one unit
         """
 
     def uid(self) -> int:
         """
-        process-unique id (never reused)
+        a number that identifies this graph in the process and is never reused
         """
 
 class PredecessorDAG:
     """
-    Immutable route structure of one graph, a predecessor DAG (directed, no cycle): for each node v,
-    the edges that reach v on the route and the node each comes from (its parent). The entries of v
-    are parents()[k], via_edges()[k] for k in [parent_offsets()[v], parent_offsets()[v + 1]), in
-    strictly ascending EdgeId, so two DAGs of the same graph with the same entries have equal arrays
-    and compare equal; DAGs of different graphs never compare equal.
-    parents() and via_edges() are read-only views that keep the DAG alive; parent_offsets() is a new
-    read-only array on each call (the DAG stores only the nodes that have entries). Built by
-    PredecessorDAG.from_csr, Path.to_dag(), the searches and the policies (FlowRecord.route).
+    An immutable set of routes through one graph, stored as a directed acyclic graph (DAG). For
+    each node it lists the edges on which the routes arrive and the nodes they come from.
+
+    The entries of node v are parents()[k] and via_edges()[k] for k from parent_offsets()[v] to
+    parent_offsets()[v + 1] - 1, in ascending EdgeId. Two DAGs are equal if they belong to the
+    same graph and have the same entries. Searches, Path.to_dag() and FlowRecord.route return
+    such values, and from_csr builds one from arrays.
     """
 
     def __init__(self, _no_public_constructor: typing.Never, /) -> None: ...
@@ -551,11 +566,11 @@ class PredecessorDAG:
         | numpy.typing.NDArray[numpy.integer],
     ) -> PredecessorDAG:
         """
-        A wrong type raises TypeError; structural and range defects raise ValueError. Validates, in order,
-        before any traversal: parent_offsets of
-        length N + 1, parent_offsets[0] == 0, monotone, parent_offsets[N] == len(parents) ==
-        len(via_edges); then every parent and via edge in range, every via edge joining (parent, child),
-        no duplicate (child, via edge), acyclic; within a node the entries in ascending via EdgeId.
+        Builds a DAG from arrays in the layout described for the class. parent_offsets has N + 1
+        entries, starts at 0, never decreases and ends at the length of parents and via_edges. Each
+        edge must lead from its parent to its node, the entries of a node must be in ascending
+        EdgeId without repeats, and there must be no cycle. Raises TypeError for a wrong type and
+        ValueError for any other defect.
         """
 
     def __eq__(self, arg0: typing.Any) -> bool: ...
@@ -563,29 +578,30 @@ class PredecessorDAG:
     def __repr__(self) -> str: ...
     def graph_uid(self) -> int:
         """
-        uid of the graph this DAG belongs to
+        the uid() of the graph that the DAG belongs to
         """
 
     def parent_offsets(self) -> numpy.typing.NDArray[numpy.int32]:
         """
-        int32[N + 1]: the entries of node v are [parent_offsets[v], parent_offsets[v + 1]); a new read-only array per call
+        read-only int32[N + 1]: the entries of node v are those from parent_offsets()[v] to
+        parent_offsets()[v + 1] - 1; each call builds a new array
         """
 
     def parents(self) -> numpy.typing.NDArray[numpy.int32]:
         """
-        int32 parent NodeId per entry (read-only view)
+        read-only int32: the node that each entry comes from
         """
 
     def via_edges(self) -> numpy.typing.NDArray[numpy.int32]:
         """
-        int32 via EdgeId per entry (read-only view)
+        read-only int32: the EdgeId of each entry
         """
 
 class Path:
     """
-    Immutable route of one graph, hop by hop: each hop lists one or more parallel edges (members)
-    from the same u to the same v, in the caller's order. cost = the sum over hops of the cost of
-    each hop's cheapest member.
+    An immutable route through one graph that visits no node twice. Each hop is a list of one or
+    more parallel edges between the same two nodes. The cost of the path counts the cheapest
+    edge of each hop.
     """
 
     def __eq__(self, arg0: typing.Any) -> bool: ...
@@ -600,47 +616,43 @@ class Path:
         | numpy.typing.NDArray[numpy.integer],
     ) -> None:
         """
-        A wrong type raises TypeError; structural and range defects raise ValueError. Validates, in order:
-        every member id in range, no duplicate
-        member, a non-empty hop list, every hop non-empty, the members of a hop sharing (u, v),
-        contiguous hops, no repeated node.
+        Builds a path from a list of hops, each a non-empty list of EdgeIds. A path over single
+        edges is [[e1], [e2], ...]. Raises ValueError if an EdgeId is out of range or repeated, the
+        edges of a hop join different nodes, consecutive hops do not connect or a node is visited
+        twice, and TypeError for a wrong type.
         """
 
     def __repr__(self) -> str: ...
     def cost(self) -> int:
         """
-        sum over hops of the minimum member cost
+        the sum over the hops of the cost of the cheapest edge
         """
 
     def destination(self) -> int:
         """
-        the last node of the walk
+        the last node of the path
         """
 
     def hops(self) -> list[list[int]]:
         """
-        the hops as lists of EdgeIds (the caller's member order)
+        the hops as lists of EdgeIds, in the order in which they were given
         """
 
     def source(self) -> int:
         """
-        the first node of the walk
+        the first node of the path
         """
 
     def to_dag(self) -> PredecessorDAG:
         """
-        the equivalent PredecessorDAG (every member of every hop)
+        the PredecessorDAG with all the edges of the path
         """
 
 class FlowRecord:
     """
-    One flow of a ledger, as a snapshot: flow_id (ledger uid, id), policy_id (the policy's id),
-    sources, destinations, admission, entry_id (a T1, T2 or Pinned policy's program entry, else None),
-    route (PredecessorDAG: the flow's route), min_route_cost (its minimum walk cost; None when empty),
-    offered (Lossy only, else None), delivered, edge_flows [(EdgeId, units)] (carried load) and
-    edge_drops [(EdgeId, units)] (cumulative, ascending EdgeId), edge_reservations [(EdgeId, units)]
-    (T1's strict holds, ascending EdgeId). offered and the edge_drops units are exact Python ints (they
-    may exceed 64 bits).
+    A snapshot of the traffic of one source or of one program entry on a ledger. For
+    ShortestPaths and for CentralizedTE without a tunnel count there is one record per
+    participating source, and for T1, T2 and Pinned one per entry of the program.
     """
 
     def __init__(self, _no_public_constructor: typing.Never, /) -> None: ...
@@ -654,99 +666,94 @@ class FlowRecord:
     @property
     def delivered(self) -> int:
         """
-        the units the flow delivers to its destinations (its total)
+        the units delivered to the destinations
         """
 
     @property
     def destinations(self) -> list[int]:
         """
-        the flow's destination node ids, ascending
+        the destination nodes, ascending
         """
 
     @property
     def edge_drops(self) -> list[tuple[int, int]]:
         """
-        Lossy: the units dropped per edge [(EdgeId, units)], summed over calls, positive entries in
-        ascending EdgeId (exact ints); empty for a Lossless flow
+        the units dropped on each edge as [(EdgeId, units)], ascending and summed over the calls of
+        the epoch; empty under LOSSLESS
         """
 
     @property
     def edge_flows(self) -> list[tuple[int, int]]:
         """
-        the flow's allocation [(EdgeId, units)], positive entries in ascending EdgeId
+        the units carried on each edge as [(EdgeId, units)], ascending
         """
 
     @property
     def edge_reservations(self) -> list[tuple[int, int]]:
         """
-        T1: the strict holds of an up tunnel [(EdgeId, units)], its request on every link of its path,
-        ascending EdgeId; empty for every other record (holds never police traffic)
+        the bandwidth that a T1 tunnel holds on each link of its path as [(EdgeId, units)],
+        ascending; empty for other records
         """
 
     @property
     def entry_id(self) -> int | None:
         """
-        the program entry the record carries (T1, T2 and Pinned: the entry identifier); None for the
-        records kept per roster source (ShortestPaths, CentralizedTE)
+        the program entry that the record belongs to for T1, T2 and Pinned; otherwise None
         """
 
     @property
     def flow_id(self) -> tuple[int, int]:
         """
-        (ledger uid, id): ids are assigned in creation order and never reused in the ledger
+        the pair (ledger uid, id); an id is never reused within its ledger
         """
 
     @property
     def min_route_cost(self) -> int | None:
         """
-        the cost of the cheapest walk of the route from the sources to the destinations; None when
-        the route has no such walk
+        the cost of the cheapest path in the route, or None if the route is empty
         """
 
     @property
     def offered(self) -> int | None:
         """
-        Lossy: the units offered to the flow, summed over calls (an exact int, may exceed 64 bits);
-        None for a Lossless flow
+        the units offered under LOSSY, summed over the calls of the epoch; None under LOSSLESS
         """
 
     @property
     def policy_id(self) -> int:
         """
-        the ledger-local id of the policy that created the flow
+        the number of the policy that created the record, unique within the ledger
         """
 
     @property
     def route(self) -> PredecessorDAG:
         """
-        the flow's immutable PredecessorDAG; a pooled record (ShortestPaths Equal or Weighted,
-        a ForwardingProgram.from_dag program, or a Pinned replay of either) builds it when
-        the record is read. Repeated record reads of one state have equal route values
-        in distinct objects
+        the route as a PredecessorDAG; reading the same state again can return a different object
+        with an equal value
         """
 
     @property
     def sources(self) -> list[int]:
         """
-        the flow's source node ids, ascending
+        the source nodes, ascending
         """
 
 class FlowLedger:
     """
-    The integer ledger of one graph, in two projections that are never added: carried traffic (the
-    service baseline; carried() is the sum of every record's edge_flows and residual() = baseline -
-    carried()) and the strict holds of T1 tunnels (the reservation baseline; reserved() is the sum of
-    every record's edge_reservations and unreserved() = reservation baseline - reserved()), all int64[E]
-    snapshots. Traffic may use bandwidth that is held: holds never police. The baselines are replaced
-    only by reset(); the records are the flows placed on it by policies (the ledger has no public
-    placement, removal or reservation). reset() is rejected while a policy is bound (a
-    FlowPolicy built on this ledger still exists).
+    The traffic and the tunnel reservations of all the policies on one graph.
+
+    The two are accounted separately. Carried traffic reduces residual(), the capacity that
+    forwarding uses. The bandwidth held by T1 tunnels reduces unreserved(), which only the setup
+    of tunnels uses. Traffic may therefore use bandwidth that a tunnel holds.
+
+    Policies place and remove the traffic. reset() replaces the baselines and clears what
+    deleted policies left behind. It is refused while a policy is bound to the ledger.
     """
 
     def __copy__(self) -> FlowLedger:
         """
-        a new ledger (new uid) with the same baselines, records and holds, ids kept under the new uid;
-        ValueError while a policy is bound
+        An independent ledger with the same baselines, records and holds and a new uid. Raises
+        ValueError while a policy is bound to the ledger.
         """
 
     def __init__(
@@ -761,38 +768,39 @@ class FlowLedger:
         | None = None,
     ) -> None:
         """
-        service_baseline and reservation_baseline: the baselines as integer units, one entry per edge in
-        [0, the edge's capacity] (a physical baseline goes through to_units first; service_baseline
-        checked first); None: the capacities. A wrong type (not a 1-D sequence of integers, a non-integer
-        entry) raises TypeError, a wrong length or an entry outside its range ValueError.
+        service_baseline and reservation_baseline give the free capacity and the reservable
+        bandwidth at the start, in units per edge between 0 and the capacity of the edge. Without
+        them, both start at the capacities. Use lower values for load from outside the library.
+        Raises TypeError for a wrong type and ValueError for a wrong length or a value out of range.
         """
 
     def carried(self) -> numpy.typing.NDArray[numpy.int64]:
         """
-        int64[E] snapshot: the sum of every record's edge_flows
+        int64[E] copy: the units that all policies carry on each edge
         """
 
     def graph(self) -> Graph:
         """
-        the ledger's graph
+        the graph of the ledger
         """
 
     def record(
         self, flow_id: tuple[typing.SupportsIndex, typing.SupportsIndex]
     ) -> FlowRecord:
         """
-        one record by FlowId (ValueError for a FlowId of another ledger, a retired or an unknown id)
+        The record with this FlowId. Raises ValueError if it belongs to another ledger or no longer
+        exists.
         """
 
     def records(self) -> list[FlowRecord]:
         """
-        live records as snapshots in FlowId order: those of bound policies and orphans (records left by a
-        policy destroyed without remove())
+        All records as snapshots in FlowId order, including those left by policies that were deleted
+        without remove().
         """
 
     def reserved(self) -> numpy.typing.NDArray[numpy.int64]:
         """
-        int64[E] snapshot: strict holds per edge (T1), the sum of every record's edge_reservations
+        int64[E] copy: the units that T1 tunnels hold on each edge
         """
 
     def reset(
@@ -806,13 +814,13 @@ class FlowLedger:
         | None = None,
     ) -> None:
         """
-        New baselines (None: the capacities); orphaned records with their allocations and holds are
-        cleared and their ids retired (ids are never reused). ValueError while a policy is bound.
+        Clears the records and holds that deleted policies left behind and sets new baselines, by
+        default the capacities. Raises ValueError while a policy is bound to the ledger.
         """
 
     def residual(self) -> numpy.typing.NDArray[numpy.int64]:
         """
-        int64[E] snapshot: service_baseline - carried()
+        int64[E] copy: the service baseline minus carried()
         """
 
     def saturated_boundary_edges(
@@ -823,24 +831,28 @@ class FlowLedger:
         eligibility: Eligibility | None = None,
     ) -> list[int]:
         """
-        Saturation report: the eligible edges with capacity >= 1 unit that leave the set of nodes the
-        allowed sources can reach (following eligible edges forward with residual >= 1 unit), in
-        ascending EdgeId. It ignores the destinations, so it is not a source-destination cut.
+        Reports where traffic from the sources meets full edges. The search follows allowed edges
+        with free capacity from the allowed sources and returns the full ones that lead out of the
+        area it reaches, in ascending EdgeId and without edges of capacity 0. It ignores
+        destinations, so the result is not a cut between sources and destinations.
         """
 
     def unreserved(self) -> numpy.typing.NDArray[numpy.int64]:
         """
-        int64[E] snapshot: reservation baseline minus strict holds, per edge
+        int64[E] copy: the reservation baseline minus reserved()
         """
 
 class TunnelStatus:
     """
-    A tunnel's state. UP; INSUFFICIENT_BANDWIDTH and COST_CEILING_EXCEEDED: T1's setup left it down (no path
-    passes the bandwidth filter, or the cheapest exceeds the cost ceiling): no path, weight 0, and it
-    stays down in every forwarding of its program; and in one forwarding only (a by_tunnel row)
-    FAILED: withdrawn by its head's switchover or by a Pinned policy's Eligibility, so it gets
-    nothing; BLACKHOLED: kept in the split, but its path reaches a down or black-holed element,
-    where traffic is dropped at the first break.
+    The state of a tunnel.
+
+    UP: it can carry traffic. INSUFFICIENT_BANDWIDTH and COST_CEILING_EXCEEDED: the setup of a
+    T1 tunnel found no path with enough unreserved bandwidth, or only paths above the cost
+    ceiling. The tunnel has no path and stays down wherever its program is used.
+
+    FAILED and BLACKHOLED appear only in the by_tunnel rows of a failure study. A FAILED tunnel
+    crosses a failed node or edge and has been withdrawn, so it gets no traffic. A BLACKHOLED
+    one is still used, and its traffic is lost at the first failed element.
 
     Members:
 
@@ -887,17 +899,21 @@ class TunnelStatus:
 
 class Tunnel:
     """
-    One tunnel (a path entry) of a ForwardingProgram, read-only. entry_id: the entry identifier (T1 and
-    T2: j*H + i for round j and roster position i, T2's dead heads leaving holes; CentralizedTE and ShortestPaths
-    OPTIMIZED: the path's position in the decomposition order; supplied routes: the route's position in
-    the list), never a position in program.tunnels; head; local_index: its position among the head's entries of both kinds;
-    destination: where its path ends; edges: its EdgeIds in path order; path_cost: the sum of their
-    costs (all three None for a tunnel that is down); status: UP, INSUFFICIENT_BANDWIDTH or
-    COST_CEILING_EXCEEDED; requested_bandwidth and reserved_bandwidth: T1's strict bandwidth (its request,
-    and what it holds on every link of its path: the request when UP, else 0; 0 for the other models);
-    planned_bandwidth: T2's planned bandwidth
-    u (metadata, never held; 0 for the other models); weight: its integer share among the head's
-    entries (T1: 1 up, 0 down; T2: 1; a controller path: its solved amount).
+    One tunnel of a ForwardingProgram (read-only).
+
+    - entry_id identifies the tunnel in its program. The numbers can have gaps, so it is not an
+      index into program.tunnels.
+    - head is its source, and local_index its position among the entries of that source.
+    - destination, edges and path_cost describe its path. They are None for a T1 tunnel that
+      could not be set up.
+    - status is UP, INSUFFICIENT_BANDWIDTH or COST_CEILING_EXCEEDED.
+    - weight is its weight in the split of the head's traffic. For T1 and T2 it is 1, or 0 for a
+      tunnel that is down; for a path of a controller it is the solved amount; and for a
+      supplied route it is the supplied weight.
+    - requested_bandwidth and reserved_bandwidth are what a T1 tunnel asked for and what it
+      holds on every link of its path. They are 0 in other programs.
+    - planned_bandwidth is the size of a T2 tunnel, which is never held. It is 0 in other
+      programs.
     """
 
     def __init__(self, _no_public_constructor: typing.Never, /) -> None: ...
@@ -907,7 +923,7 @@ class Tunnel:
     @property
     def edges(self) -> tuple[int, ...] | None:
         """
-        the path's EdgeIds in path order; None for a tunnel that is down
+        the EdgeIds of the path in order, or None for a tunnel that is down
         """
 
     @property
@@ -931,9 +947,9 @@ class Tunnel:
 
 class RouteDefinition:
     """
-    A supplied route for ForwardingProgram.from_routes: a Path with one edge per hop (a tunnel) or a
-    PredecessorDAG (a split route) starting at `head`; weight is its integer share among the head's routes
-    (0 allowed: it carries nothing). from_routes validates it.
+    A route for ForwardingProgram.from_routes. A Path with one edge per hop becomes a tunnel,
+    and a PredecessorDAG becomes a route that can branch. The head divides its traffic among its
+    routes by their weights; a route of weight 0 carries nothing.
     """
 
     def __init__(
@@ -944,39 +960,43 @@ class RouteDefinition:
         weight: typing.SupportsIndex = 1,
     ) -> None:
         """
-        RouteDefinition(head, route, *, weight=1): head a NodeId, route a Path or a PredecessorDAG (TypeError
-        otherwise), weight an integer (checked in [0, 2^62) by from_routes).
+        head is the source node where the route starts. A route that is neither a Path nor a
+        PredecessorDAG raises TypeError. from_routes checks the values, including the range [0,
+        2^62) of the weight.
         """
 
     def __repr__(self) -> str: ...
     @property
     def head(self) -> int:
         """
-        the route's head (a source of the program)
+        the source node where the route starts
         """
 
     @property
     def route(self) -> Path | PredecessorDAG:
         """
-        the Path (a tunnel) or the PredecessorDAG (a split route)
+        the Path or the PredecessorDAG
         """
 
     @property
     def weight(self) -> int:
         """
-        the route's integer share among the head's routes
+        the weight of the route among the routes of its head
         """
 
 class ForwardingProgram:
     """
-    An immutable value: one demand's routes and integer weights. sources and destinations (the normalized
-    sets); tunnels: the path entries in ascending entry_id (split routes are not listed); source_weights: the
-    captured weights ((source, weight) for every roster source, ascending): optimized controllers' solved
-    supplies, weighted CentralizedTE's declared weights, or None for equal sources (round robin). Each head splits its share by
-    highest averages over its entries' weights; identical routes are never merged. ShortestPaths and CentralizedTE
-    produce one (FlowPolicy.program; PlacementResult.program when requested), and so do T1 and T2 (their tunnels);
-    from_routes builds one from given routes and from_dag one shared hop-by-hop program on a DAG; Pinned
-    forwards one. No public constructor.
+    The routes and integer weights that a policy forwards by, as an immutable value.
+    Pinned(program) uses it again on any ledger of the same graph, for example to study a
+    failure.
+
+    A policy provides its program as FlowPolicy.program, and a result contains one if
+    OutputOptions(program=True) was requested. from_routes and from_dag build programs from your
+    own routes.
+
+    Traffic is divided first among the sources, equally or by source_weights, and then by each
+    source among its entries by highest averages over their weights. Identical routes stay
+    separate entries.
     """
 
     def __init__(self, _no_public_constructor: typing.Never, /) -> None: ...
@@ -1001,15 +1021,15 @@ class ForwardingProgram:
         | None = None,
     ) -> ForwardingProgram:
         """
-        One shared hop-by-hop program on a supplied PredecessorDAG of the graph -> ForwardingProgram: the sources
-        allocated equally and pooled at every shared router exactly as ShortestPaths EQUAL/WEIGHTED (one
-        split context), the DAG trimmed to the walks from each source to its first destinations. A wrong type
-        raises TypeError; structural, range and combination defects raise ValueError, in this order: the endpoint sets; `dag belongs to another graph`; allocation OPTIMIZED
-        (`from_dag allocation must be EQUAL or WEIGHTED`); weight_basis only with allocation=WEIGHTED, EXPLICIT
-        with edge_weights, RESIDUAL_SNAPSHOT with residual; edge_weights' length and entries in [0, 2^62) and
-        residual's (one entry per edge in [0, capacity]). A dag of another type raises TypeError. The roster is
-        the sources that reach a destination in the DAG (possibly none): one split route per roster source,
-        identified by roster position, no tunnel; a replay rebuilds the roster on the DAG.
+        Builds a program in which all the sources share the routes of one DAG. A router adds up the
+        traffic of all the sources that reach it and splits it once, as ShortestPaths does. The
+        total is divided equally among the sources that reach a destination in the DAG; the others
+        do not take part.
+
+        allocation is EQUAL (the default) or WEIGHTED. weight_basis selects the weights of a
+        WEIGHTED split as for ShortestPaths. EXPLICIT needs edge_weights, and RESIDUAL_SNAPSHOT
+        needs residual, the free capacity per edge in units. Raises TypeError for a wrong type and
+        ValueError for any other defect.
         """
 
     @staticmethod
@@ -1033,129 +1053,133 @@ class ForwardingProgram:
         | None = None,
     ) -> ForwardingProgram:
         """
-        Validate and freeze supplied routes -> ForwardingProgram. A wrong type raises TypeError; structural,
-        range and combination defects raise ValueError, in this order: the endpoint sets; `routes must not be empty`; when no route is a PredecessorDAG, any option given
-        (`<allocation, weight_basis, edge_weights or residual> applies only to PredecessorDAG routes`); allocation
-        OPTIMIZED (`from_routes allocation must be EQUAL or WEIGHTED`); weight_basis only with allocation=WEIGHTED,
-        EXPLICIT with edge_weights, RESIDUAL_SNAPSHOT with residual; edge_weights' length and entries in [0,
-        2^62) and residual's (one entry per edge in [0, capacity]); then each route in list order: its
-        route's graph, its head a source, a Path with one edge per hop that starts at the head, ends at a
-        destination and meets none before, a PredecessorDAG with a walk from the head to a destination, its weight
-        in [0, 2^62). Order and duplicates are kept; a route of weight 0 is validated in full. allocation
-        (None: EQUAL) is the interior split of the PredecessorDAG routes; each split route is its own
-        split context (a router splits only that route's share). The roster is the sources with a route.
+        Builds a program from a list of RouteDefinition values. Their order and duplicates are kept,
+        and the position in the list is the entry_id. The total is divided equally among the sources
+        that have a route.
+
+        A path must start at its head and end at the first destination it meets. A PredecessorDAG
+        must lead from its head to a destination, and each one splits its own traffic, even where
+        several of them meet at a router. For these routes, allocation is EQUAL (the default) or
+        WEIGHTED, with weight_basis, edge_weights and residual as for from_dag; the options are
+        refused if every route is a Path.
+
+        Raises TypeError for a wrong type and ValueError for any other defect. The text for a
+        defective route begins with its position, routes[i].
         """
 
     @property
     def destinations(self) -> tuple[int, ...]:
         """
-        the destination set, ascending
+        the destination nodes, ascending
         """
 
     @property
     def source_weights(self) -> tuple[tuple[int, int], ...] | None:
         """
-        the captured source weights ((source, weight), ascending), or None for equal sources
+        the weights of the sources as ((source, weight), ...), ascending, or None if the sources
+        share equally; the program of a controller with OPTIMIZED sources keeps the amounts it
+        solved for
         """
 
     @property
     def sources(self) -> tuple[int, ...]:
         """
-        the source set, ascending
+        the source nodes, ascending
         """
 
     @property
     def tunnels(self) -> tuple[Tunnel, ...]:
         """
-        the program's tunnels (Tunnel), ascending entry_id
+        the tunnels in ascending entry_id; routes that can branch are not listed
         """
 
 class AbsoluteCost:
     """
-    Cost ceiling: an absolute, inclusive path-cost budget (cost >= 0).
+    A cost ceiling: paths that cost at most this amount are accepted.
     """
 
     def __eq__(self, arg0: typing.Any) -> bool: ...
     def __hash__(self) -> int: ...
     def __init__(self, cost: typing.SupportsIndex) -> None:
         """
-        AbsoluteCost(cost): a 64-bit integer budget in cost units (checked >= 0 where it is used)
+        cost is an integer. A negative one is refused where the ceiling is used.
         """
 
     def __repr__(self) -> str: ...
     @property
     def cost(self) -> int:
         """
-        the budget: a path qualifies when its cost is at most this
+        the largest cost that is accepted
         """
 
 class CostStretch:
     """
-    Cost ceiling: a path qualifies when cost * d <= n * base, exactly, where n/d is the factor as
-    one reduced fraction and base the static shortest cost under the Eligibility (T1: the smallest
-    over all roster heads).
+    A cost ceiling relative to the shortest path: paths that cost at most factor times the
+    shortest cost are accepted. The comparison is exact. The shortest cost counts all allowed
+    edges, including full ones and those of capacity 0. For DistributedTE it is the smallest one
+    of all the heads.
     """
 
     def __eq__(self, arg0: typing.Any) -> bool: ...
     def __hash__(self) -> int: ...
     def __init__(self, factor: fractions.Fraction | typing.SupportsIndex) -> None:
         """
-        CostStretch(factor): in this order, a bool (or numpy.bool_) raises TypeError; a fractions.Fraction
-        is taken as it is; an integer, NumPy integer or any __index__ object is n/1 exactly;
-        anything else raises TypeError. Then a reduced numerator outside [-2^63, 2^63) or denominator
-        outside [1, 2^63) raises ValueError. A factor below 1 is valid here and refused where the
-        ceiling is used.
+        factor is an integer or a fractions.Fraction. A float raises TypeError: write Fraction(6, 5)
+        for 1.2. The reduced numerator and denominator must fit in 64 bits. A factor below 1 is
+        refused where the ceiling is used.
         """
 
     def __repr__(self) -> str: ...
     @property
     def factor(self) -> fractions.Fraction:
         """
-        the factor as a fractions.Fraction (built on each access)
+        the factor as a reduced fractions.Fraction
         """
 
 class TunnelCount:
     """
-    The tunnel count of T1 (DistributedTE) and T2, per head: per_head in [1, 10000] (checked when a
-    policy or an evaluator uses it). up_to=True (T2 only; T1 rejects it): one common count k in
-    1..per_head for every head. Maximize the ordinary live-share score, capped at the live heads'
-    design shares. Break ties by fewest marked planned units with last_resort, then smallest count.
-    This does not promise whole-demand lossless delivery.
+    The number of tunnels per head, from 1 to 10000.
+
+    With up_to=True, which only CentralizedTE accepts, the controller chooses one count from 1
+    to per_head for all heads. It takes the count whose tunnels carry the most of the design
+    demand without loss. Among equal counts it prefers the one with the fewest planned units on
+    last-resort edges and then the smallest. The choice does not promise that the whole design
+    demand fits.
     """
 
     def __eq__(self, arg0: typing.Any) -> bool: ...
     def __hash__(self) -> int: ...
     def __init__(self, per_head: typing.SupportsIndex, *, up_to: bool = False) -> None:
         """
-        TunnelCount(per_head, *, up_to=False): a 64-bit integer per_head (a bool, a float or None raises
-        TypeError and an integer outside 64 bits ValueError here; [1, 10000] is checked where it is
-        used) and a bool
+        per_head is an integer. The range [1, 10000] is checked where the count is used.
         """
 
     def __repr__(self) -> str: ...
     @property
     def per_head(self) -> int:
         """
-        the tunnels per head (the largest count for up_to)
+        the number of tunnels per head, or the largest one with up_to
         """
 
     @property
     def up_to(self) -> bool:
         """
-        True (T2 only): maximize the ordinary live-share score over counts from 1 to per_head.
-        Break ties by fewest marked planned units with last_resort, then smallest count.
+        whether the controller may choose a smaller common count
         """
 
 class ShortestPaths:
     """
-    Routing like IGP forwarding (OSPF, IS-IS routers) on each roster source's static shortest-path
-    DAG (read from the ShortestPathCache; the route choice is applied when the program is prepared:
-    a positive place of an epoch without one, or any replace or evaluate), fixed for the epoch;
-    one record per roster source. EQUAL (ECMP, the default) and WEIGHTED
-    (WCMP) pool the sources (source allocation EQUAL): where their routes meet, a router splits
-    their traffic once. OPTIMIZED is a controller on the union of those routes (source allocation
-    OPTIMIZED by default, or EQUAL). An edge of capacity 0 stays in the DAG: EQUAL still sends it
-    its share, which it cannot carry, and WEIGHTED gives it weight 0.
+    Routing over shortest paths, as routers with an interior gateway protocol such as OSPF or
+    IS-IS do it. Each source sends to its nearest destinations.
+
+    EQUAL allocation, the default, is ECMP and WEIGHTED is WCMP. Both divide the total equally
+    among the sources, and a router that several sources reach splits their traffic together.
+    OPTIMIZED is a controller that may use only these shortest routes.
+
+    Capacity does not affect which routes are the shortest. EQUAL sends an edge of capacity 0
+    its share, which is lost or stops admission, and WEIGHTED gives such an edge weight 0. The
+    routes and weights are prepared by the first positive place of an epoch and by every replace
+    and evaluate.
     """
 
     def __init__(
@@ -1172,76 +1196,85 @@ class ShortestPaths:
         parallel_edges: bool = True,
     ) -> None:
         """
-        ShortestPaths(*, allocation=EQUAL, source_allocation=None, weight_basis=None, edge_weights=None,
-        tie_break=FEWER_HOPS, multipath=True, parallel_edges=True): ShortestPaths() is ECMP.
-        source_allocation None resolves to EQUAL for EQUAL and WEIGHTED (the only allowed value) and to
-        OPTIMIZED for OPTIMIZED; weight_basis (WEIGHTED only; None: CAPACITY) and edge_weights (one
-        integer per edge, given exactly when weight_basis=EXPLICIT; one array shared by every policy
-        built from this model). The combination is checked when a policy or an evaluator uses the model
-        (ValueError, in the order of the model matrix). Here, a value of the wrong type (a multipath or parallel_edges that
-        is not a bool, an enumeration of another class, an edge_weights that is not a 1-D sequence of
-        integers or has a bool or a float entry) raises TypeError, and an edge_weights entry beyond
-        int64 ValueError.
+        ShortestPaths() without arguments is ECMP over all shortest paths.
+
+        source_allocation is EQUAL for EQUAL and WEIGHTED allocation. For OPTIMIZED it is OPTIMIZED
+        by default or EQUAL. weight_basis applies to WEIGHTED and is CAPACITY by default;
+        edge_weights, one integer in [0, 2^62) per edge in EdgeId order, is required with EXPLICIT
+        and refused otherwise.
+
+        With multipath=False each source uses one path, and with parallel_edges=False one edge per
+        pair of nodes. tie_break chooses among them. A HIGHER_* rule needs one of the two to be
+        False, and several sources with multipath=False need FEWER_HOPS.
+
+        A wrong type raises TypeError here. The combination is checked, with ValueError, when a
+        policy or an evaluator uses the model.
         """
 
     def __repr__(self) -> str: ...
     @property
     def allocation(self) -> RouteAllocation:
         """
-        the RouteAllocation: EQUAL, WEIGHTED or OPTIMIZED
+        EQUAL, WEIGHTED or OPTIMIZED
         """
 
     @property
     def edge_weights(self) -> tuple[int, ...] | None:
         """
-        the explicit weights (one int per edge, a tuple), or None
+        the EXPLICIT weights as a tuple with one integer per edge, or None
         """
 
     @property
     def multipath(self) -> bool:
         """
-        True: every equal-cost route; False: one canonical path per roster source toward the destination set
+        True: use every route of equal cost; False: use one path per source
         """
 
     @property
     def parallel_edges(self) -> bool:
         """
-        True: every eligible parallel edge; False: one per (u, v) pair by the tie rule
+        True: use all the parallel edges of a route; False: use one per pair of nodes, chosen by
+        cost and tie_break
         """
 
     @property
     def source_allocation(self) -> SourceAllocation | None:
         """
-        the SourceAllocation, or None (a policy's config: resolved to the allocation's default)
+        the source allocation, or None if it was not given; the config of a policy shows the default
         """
 
     @property
     def tie_break(self) -> RouteTieBreak:
         """
-        the RouteTieBreak of equal-cost choices
+        the rule for choosing among routes of equal cost
         """
 
     @property
     def weight_basis(self) -> WeightBasis | None:
         """
-        the WeightBasis, or None (a policy's config: CAPACITY resolved for WEIGHTED)
+        the source of the WEIGHTED weights, or None if it was not given; the config of a policy
+        shows the default
         """
 
 class DistributedTE:
     """
-    T1: every head sets up its own strict tunnels by CSPF, no controller (like RSVP-TE head ends).
-    The design volume D is split equally over the roster heads and each head's share equally over its
-    tunnel_count.per_head tunnels; in round order (round j, heads ascending: entry_id j*H + i) each tunnel
-    keeps the allowed links whose unreserved capacity (the ledger's, minus the holds of every other
-    owner and of this setup's earlier tunnels) is at least max(request, min_unreserved_bandwidth) (a
-    request of 0 with a minimum of 0 has no filter). Among paths within the ceiling, prefer fewer
-    last_resort edges, then lower cost, then use tie_break. A tunnel comes up holding exactly
-    its request on every link (UP), or stays down
-    holding nothing: INSUFFICIENT_BANDWIDTH (no path passes the filter) or COST_CEILING_EXCEEDED (the cheapest exceeds
-    cost_ceiling: AbsoluteCost is inclusive; CostStretch(f) is f times the smallest static shortest cost over
-    all roster heads). Keep the unmarked setup if it admits more under LOSSLESS or delivers more
-    under LOSSY. Traffic enters equally at the heads and splits equally over each head's up
-    tunnels; a head with no tunnel up loses its share. Holds never police traffic.
+    Tunnels that each source sets up for itself, like the head ends of RSVP-TE. This model is
+    called T1.
+
+    The design demand is divided equally among the heads and then among the tunnels of each
+    head, which gives the bandwidth that each tunnel requests. In turns, each head searches a
+    path for its next tunnel over the links that have at least that much unreserved bandwidth,
+    and at least min_unreserved_bandwidth. A tunnel that finds a path within cost_ceiling comes
+    up and holds its request on every link. Otherwise it stays down and holds nothing until the
+    tunnels are set up again.
+
+    The offer is divided equally among the heads and then among the tunnels of each head that
+    are up. A head without one loses its share. A tunnel can carry more than it holds, since
+    holds only affect the setup of tunnels.
+
+    With last_resort, a path with fewer marked edges is preferred to a cheaper one. If the
+    tunnels found without marks admit more under LOSSLESS, or deliver more under LOSSY, they are
+    used instead.
     """
 
     def __init__(
@@ -1255,85 +1288,77 @@ class DistributedTE:
         last_resort: Eligibility | None = None,
     ) -> None:
         """
-        DistributedTE(tunnel_count, *, cost_ceiling=None, min_unreserved_bandwidth=0, tie_break=FEWER_HOPS,
-        parallel_edges=True, last_resort=None): the fields are checked when a policy is built with them (the count in
-        [1, 10000] and exact, the ceiling, min_unreserved_bandwidth in [0, 2^62) units). tie_break and
-        parallel_edges are the CSPF choice, scored on unreserved bandwidth. Here, a
-        min_unreserved_bandwidth outside 64 bits raises ValueError; one of the wrong type, a tunnel_count
-        that is not a TunnelCount, a ceiling of the wrong class, a parallel_edges that is not a bool and an
-        unknown keyword raise TypeError. last_resort is an edge-only Eligibility of the policy's graph;
-        the excluded edges there are ranked last, not removed.
+        tunnel_count is a TunnelCount without up_to. cost_ceiling is an AbsoluteCost, a CostStretch
+        or None. min_unreserved_bandwidth is a number of units in [0, 2^62) that a link must have
+        free to be used; it is never held. tie_break and parallel_edges choose among paths of equal
+        cost by the unreserved bandwidth. last_resort is an Eligibility that excludes only edges;
+        these edges are used last and not forbidden.
+
+        A wrong type raises TypeError here. The values are checked, with ValueError, when a policy
+        or an evaluator uses the model.
         """
 
     def __repr__(self) -> str: ...
     @property
     def cost_ceiling(self) -> AbsoluteCost | CostStretch | None:
         """
-        the inclusive route cost ceiling (AbsoluteCost or CostStretch); None: no ceiling
+        the AbsoluteCost or CostStretch that limits the cost of a path, or None
         """
 
     @property
     def last_resort(self) -> Eligibility | None:
         """
-        the edge-only Eligibility that marks last-resort edges, or None
+        the Eligibility whose excluded edges are used last, or None
         """
 
     @property
     def min_unreserved_bandwidth(self) -> int:
         """
-        units in [0, 2^62): a search minimum only (each attempt keeps the links with at least
-        max(request, this) unreserved units), never a reservation
+        the unreserved units that a link needs to be considered, even if a tunnel requests less;
+        never held
         """
 
     @property
     def parallel_edges(self) -> bool:
         """
-        True: every eligible parallel edge; False: one per (u, v) pair by the tie rule
+        True: consider all parallel edges; False: consider one per pair of nodes, chosen by
+        last-resort mark, cost and tie_break
         """
 
     @property
     def tie_break(self) -> RouteTieBreak:
         """
-        the RouteTieBreak of the CSPF choice
+        the rule for choosing among paths of equal cost
         """
 
     @property
     def tunnel_count(self) -> TunnelCount:
         """
-        the tunnel count per head (a TunnelCount)
+        the number of tunnels per head
         """
 
 class CentralizedTE:
     """
-    Routing: an ideal central controller that sees the whole network, or only a support DAG. It takes
-    no route choice, and its source_allocation is required.
-    Without tunnel_count: a positive place maximizes delivery up to what the policy
-    already delivers plus this call's request (delivered() + offer; what an earlier call could not
-    place is not requested again). Minimize marked edge use before ordinary cost.
-    evaluate and replace solve their whole offer afresh, and forward
-    sends its offer over the installed paths without a solve. A solve runs over the eligible graph,
-    or exactly over `support` (a
-    PredecessorDAG of the policy's graph, trimmed to the walks from the sources to the allowed
-    destinations under the Eligibility; every other edge carries nothing), on the free capacity
-    plus its own allocation: it may move its own traffic, never another's. OPTIMIZED: the controller
-    chooses how much enters at each source. EQUAL: every roster source sends its round-robin share
-    of the largest total whose shares all fit. WEIGHTED: highest-averages shares of the declared
-    source_weights; zero weights receive nothing, and all-zero roster weights end NO_ACTIVE_WEIGHT
-    on a positive live call. The program is the solve cut into paths per source, each a tunnel
-    weighted by its amount; it keeps the declared weights for weighted sources and the solved
-    supplies for optimized ones. A positive call on a network beyond the flow core's int32
-    numbering raises ValueError (see FlowPolicy.place).
-    With tunnel_count=TunnelCount(N) (T2; with support, every step uses only the support's edges
-    allowed by the policy's mask): a controller (like a PCE) lays out, for every live head (one
-    reaching a destination over links with free capacity >= 1; the other heads are dead and lose
-    their share), N single-path tunnels with one common whole-unit planned bandwidth: first as
-    large as possible (U), then capped for a finite design (u). At that size minimize marked
-    edge traversals, then ordinary cost, then the headroom penalty if prefer_headroom=True.
-    TunnelCount(L, up_to=True) selects a common count up to L by the best ordinary live-share
-    score, then fewest marked planned units, then smallest count. If the policy without marks
-    admits more (LOSSLESS) or delivers more (LOSSY), its ordinary layout and count are used.
-    This does not guarantee whole-demand lossless delivery. Traffic splits equally over the
-    heads and over each head's tunnels. Planned bandwidth is never held.
+    A controller that sees the whole network and can use any route, or only the edges of
+    support.
+
+    Without tunnel_count it finds the flow that delivers the most, up to the offer, at the
+    lowest total cost. It can move its own earlier traffic but not that of other policies.
+    source_allocation decides whether it may choose how much each source sends (OPTIMIZED) or
+    has to divide the total equally (EQUAL) or by source_weights (WEIGHTED). A place solves for
+    the amount already delivered plus the new offer. Its program contains one tunnel for each
+    path of the solution.
+
+    With tunnel_count the model is called T2. The controller gives every head the same number of
+    tunnels, all of one common size: the largest whole number of units at which all of them fit,
+    or less if the design demand needs less. It then chooses the paths with the lowest total
+    cost and, with prefer_headroom, the most even use of the links. Traffic is divided equally
+    among the heads and among the tunnels of each head. A head without a path of free capacity
+    gets no tunnels and loses its share. The planned size is never held.
+
+    last_resort marks edges to be used only when needed: the use of marked edges is minimized
+    before cost. If T2 would admit or deliver less because of the marks, it uses the result
+    without them.
     """
 
     def __init__(
@@ -1349,99 +1374,95 @@ class CentralizedTE:
         last_resort: Eligibility | None = None,
     ) -> None:
         """
-        CentralizedTE(*, source_allocation, source_weights=None, support=None, tunnel_count=None, prefer_headroom=False, last_resort=None):
-        source_allocation is required (EQUAL, OPTIMIZED or WEIGHTED; None or a missing argument raises TypeError).
-        WEIGHTED requires source_weights and no tunnel_count: one integer per graph node in [0, 2^62),
-        copied once and exposed as an immutable tuple. Other source allocations refuse source_weights.
-        support a PredecessorDAG of the policy's graph (checked when a policy is built with it: `support
-        belongs to another graph`) or None for every eligible edge; tunnel_count a TunnelCount (T2;
-        the count in [1, 10000] is checked when a policy is built with it) or None; prefer_headroom (T2
-        only; True without tunnel_count raises `prefer_headroom requires tunnel_count` when a policy is
-        built with it): the headroom penalty as T2's objective after route cost. last_resort is an edge-only
-        Eligibility of the policy's graph; minimize use of its excluded edges before ordinary route cost.
+        source_allocation is required. WEIGHTED needs source_weights, one integer in [0, 2^62) per
+        node of the graph, of which only those of the sources are used. T2 with several sources
+        needs EQUAL.
+
+        support is a PredecessorDAG that restricts the controller to its edges. tunnel_count is a
+        TunnelCount and selects T2. prefer_headroom applies only to T2. last_resort is an
+        Eligibility that excludes only edges; these edges are used last and not forbidden.
+
+        A wrong type raises TypeError here. The combination is checked, with ValueError, when a
+        policy or an evaluator uses the model.
         """
 
     def __repr__(self) -> str: ...
     @property
     def last_resort(self) -> Eligibility | None:
         """
-        the edge-only Eligibility that marks last-resort edges, or None
+        the Eligibility whose excluded edges are used last, or None
         """
 
     @property
     def prefer_headroom(self) -> bool:
         """
-        True: T2 minimizes the headroom penalty after route cost (T2 only)
+        whether T2 spreads its tunnels over links of equal cost
         """
 
     @property
     def source_allocation(self) -> SourceAllocation:
         """
-        the SourceAllocation: EQUAL, OPTIMIZED or WEIGHTED
+        EQUAL, OPTIMIZED or WEIGHTED
         """
 
     @property
     def source_weights(self) -> tuple[int, ...] | None:
         """
-        declared node-indexed source weights as an immutable tuple, or None
+        the declared weights as a tuple with one integer per node, or None
         """
 
     @property
     def support(self) -> PredecessorDAG | None:
         """
-        the supplied support (a PredecessorDAG), or None
+        the PredecessorDAG that limits the usable edges, or None
         """
 
     @property
     def tunnel_count(self) -> TunnelCount | None:
         """
-        T2's tunnel count per head (a TunnelCount), or None
+        the number of tunnels per head for T2, or None
         """
 
 class Pinned:
     """
-    Routing: forwarding over a given program, computing nothing (the program's endpoints must be
-    the policy's). The policy's Eligibility repairs failures: a tunnel touching an excluded element is
-    FAILED, a split route loses its excluded members, and the roster is rebuilt from the program's
-    basis (a head that no longer reaches a destination leaves the equal pool). black_holes: the nodes
-    and edges this Eligibility excludes are silent failures; the program is forwarded unchanged and
-    traffic reaching them is dropped there (stale forwarding; None: no black holes). One record per
-    program entry.
+    Forwards over a program that already exists and computes no routes. The policy must have the
+    same sources and destinations as the program.
+
+    The policy's eligibility models a failure that the network has noticed. Tunnels that touch
+    an excluded node or edge are withdrawn, branching routes lose their excluded edges, and a
+    source that can no longer reach a destination leaves its share to the others. black_holes
+    models a failure that nothing has reacted to. The program stays unchanged, and traffic that
+    reaches an excluded element of this mask is lost there.
     """
 
     def __init__(
         self, program: ForwardingProgram, *, black_holes: Eligibility | None = None
     ) -> None:
         """
-        Pinned(program, *, black_holes=None): a ForwardingProgram and an Eligibility of the same graph (both
-        kept by reference; checked when a policy is built with them)
+        program is a ForwardingProgram, and black_holes an Eligibility or None. Both must belong to
+        the graph of the policy, which is checked when a policy or an evaluator uses the model.
         """
 
     def __repr__(self) -> str: ...
     @property
     def black_holes(self) -> Eligibility | None:
         """
-        the black holes (an Eligibility), or None
+        the Eligibility whose excluded nodes and edges lose the traffic that reaches them, or None
         """
 
     @property
     def program(self) -> ForwardingProgram:
         """
-        the forwarded program (shared, immutable)
+        the program that is forwarded
         """
 
 class FlowPolicyConfig:
     """
-    One demand's settings: the routing model, which holds every option it reads (ShortestPaths,
-    DistributedTE (T1), CentralizedTE, CentralizedTE(tunnel_count=...) (T2) or Pinned), and the admission
-    (LOSSLESS by default; LOSSY for ShortestPaths EQUAL and WEIGHTED, T1, T2 and Pinned). The
-    combination is checked when a policy or an evaluator uses the configuration (ValueError), in
-    this order: the enumeration values; the model matrix (route and source allocation, admission,
-    the ineffective tie rule, the pooled single-path rule, prefer_headroom, the weight combinations,
-    and last a ShortestPathCache on a model that does not read it); the tunnel count, an up_to count
-    for DistributedTE, the ceilings, min_unreserved_bandwidth and edge_weights' length and entries;
-    the tunnel limit (roster heads times the tunnel count at most 2^30 - 1); a Pinned program's
-    endpoints.
+    The routing model of a demand and its admission rule, LOSSLESS by default.
+
+    The routing is a ShortestPaths, DistributedTE, CentralizedTE or Pinned value, which holds
+    all the options of its model. A policy or an evaluator checks the combination and raises
+    ValueError if the settings do not go together.
     """
 
     def __init__(
@@ -1460,19 +1481,13 @@ class FlowPolicyConfig:
     @property
     def routing(self) -> ShortestPaths | DistributedTE | CentralizedTE | Pinned:
         """
-        the routing model: ShortestPaths, DistributedTE, CentralizedTE or Pinned
+        the ShortestPaths, DistributedTE, CentralizedTE or Pinned value
         """
 
 class OutputOptions:
     """
-    Optional outputs of a placement (all false by default; absent outputs are None):
-    edge_flows (the policy's own allocation per edge after the call), residual and
-    saturated_boundary_edges (the ledger's after the call), edge_reservations (the policy's own
-    strict holds per edge after the call; zeros for a model without holds), and min_cut (unrestricted
-    CentralizedTE with the optimized source allocation, when the call's solve reached the maximum
-    flow; [] for an empty roster, place(0) excepted; None for every other model or source allocation,
-    for place(0) and for a forward with a nonempty roster). program requests the installed,
-    replayed or evaluated forwarding program; by_source requests one row per normalized input source.
+    Selects the result fields that cost extra time or memory. Each option requests the field of
+    PlacementResult with the same name, which is None otherwise.
     """
 
     def __init__(
@@ -1530,17 +1545,16 @@ class OutputOptions:
 
 class Termination:
     """
-    How a call ended, the first that applies: COMPLETE for a zero request; NO_ROUTE for a positive
-    request with an empty roster (no eligible source statically reaches an allowed destination);
-    NO_ACTIVE_WEIGHT when the program has an entry with a path (an up tunnel, a controller path or
-    a split route) but no head can use one (no positive weight: WEIGHTED over edges of capacity 0
-    only, routes of weight 0, every up tunnel failed); a program whose tunnels are all down is not
-    this case. A live CentralizedTE WEIGHTED call without tunnel_count with a positive offer
-    and a nonempty all-zero source-weight roster is also NO_ACTIVE_WEIGHT, with no tunnels;
-    Pinned replay of that empty program follows the remaining rules. A LOSSY finite request: COMPLETE (delivery and losses account for the whole offer,
-    which does not mean nothing was lost); otherwise COMPLETE when the whole request was delivered,
-    else EXHAUSTED (an infinite request is EXHAUSTED). A controller whose maximum is 0 over existing
-    routes is EXHAUSTED, not NO_ROUTE.
+    How a call ended.
+
+    COMPLETE: the offer was 0, the whole offer was admitted under LOSSLESS, or a finite offer
+    was sent under LOSSY. Under LOSSY some of the traffic may have been lost. NO_ROUTE: no
+    source has a route to a destination. NO_ACTIVE_WEIGHT: the program has routes, but none can
+    take traffic, because the weights that remain are 0 or every tunnel that was up has failed.
+    EXHAUSTED: less than the offer was admitted, or the offer was infinite.
+
+    If several apply, the first counts in this order: an offer of 0, NO_ROUTE, NO_ACTIVE_WEIGHT,
+    then COMPLETE or EXHAUSTED.
 
     Members:
 
@@ -1584,12 +1598,8 @@ class Termination:
 
 class SourceFlow:
     """
-    One normalized input source's forwarding in the epoch (read-only; zero rows included: a
-    masked or unreachable source): source, offered (LOSSY: its injections; None when
-    LOSSLESS), admitted (LOSSLESS: what it delivers; LOSSY: offered), delivered, source_drops
-    (its losses outside edges, including at downstream routers with all explicit weights zero)
-    and total_edge_drops (its losses on links). LOSSY: offered = delivered + source_drops +
-    total_edge_drops. Exact ints.
+    The traffic of one input source in the current epoch. Sources that do not take part have
+    rows of zeros. Under LOSSY, offered = delivered + source_drops + total_edge_drops.
     """
 
     def __init__(self, _no_public_constructor: typing.Never, /) -> None: ...
@@ -1597,47 +1607,45 @@ class SourceFlow:
     @property
     def admitted(self) -> int:
         """
-        LOSSLESS: the units it delivers; LOSSY: offered
+        the units that entered the network: delivered under LOSSLESS, offered under LOSSY
         """
 
     @property
     def delivered(self) -> int:
         """
-        the units it delivers to the destinations
+        the units delivered to the destinations
         """
 
     @property
     def offered(self) -> int | None:
         """
-        LOSSY: the units this source injected; None when LOSSLESS
+        the units that the source sent under LOSSY; None under LOSSLESS
         """
 
     @property
     def source(self) -> int:
         """
-        the source node id
+        the source node
         """
 
     @property
     def source_drops(self) -> int:
         """
-        LOSSY: its offered units lost outside edges; 0 when LOSSLESS
+        the units lost outside edges, at the source or at a router whose next hops all have weight
+        0; 0 under LOSSLESS
         """
 
     @property
     def total_edge_drops(self) -> int:
         """
-        LOSSY: its units dropped on links; 0 when LOSSLESS
+        the units dropped on edges; 0 under LOSSLESS
         """
 
 class TunnelFlow:
     """
-    One program tunnel's forwarding in the epoch (read-only): entry_id (its entry identifier) and
-    head, status (TunnelStatus: UP; INSUFFICIENT_BANDWIDTH or COST_CEILING_EXCEEDED for a tunnel
-    T1's setup left down; FAILED, BLACKHOLED in this forwarding), assigned (its share of the
-    injections: LOSSY the shares sent to it, LOSSLESS what it carries), delivered and
-    total_edge_drops (its losses on links). Exact ints (assigned and total_edge_drops may exceed 64
-    bits).
+    The traffic of one tunnel in the current epoch. It is a second view of the traffic that
+    SourceFlow reports by source, so the two must not be added. What a head loses because it has
+    no usable tunnel appears only in its SourceFlow.
     """
 
     def __init__(self, _no_public_constructor: typing.Never, /) -> None: ...
@@ -1645,54 +1653,47 @@ class TunnelFlow:
     @property
     def assigned(self) -> int:
         """
-        its share of the injections in the epoch (LOSSY: sent to it; LOSSLESS: what it carries)
+        the units that the head sent over the tunnel
         """
 
     @property
     def delivered(self) -> int:
         """
-        the units it delivers
+        the units that the tunnel delivered
         """
 
     @property
     def entry_id(self) -> int:
         """
-        the tunnel's entry identifier
+        the entry_id of the tunnel in its program
         """
 
     @property
     def head(self) -> int:
         """
-        the tunnel's head
+        the source node of the tunnel
         """
 
     @property
     def status(self) -> TunnelStatus:
         """
-        UP, a down tunnel's setup status (INSUFFICIENT_BANDWIDTH, COST_CEILING_EXCEEDED), FAILED or
-        BLACKHOLED in this forwarding
+        the TunnelStatus: UP, the reason why T1 could not set the tunnel up, or FAILED or BLACKHOLED
+        in a failure study
         """
 
     @property
     def total_edge_drops(self) -> int:
         """
-        its units dropped on links
+        the units of the tunnel that were dropped on edges
         """
 
 class TunnelPlan:
     """
-    The tunnel models' setup summary (read-only): tunnels_per_head (T2 up to: the chosen count),
-    design_demand (the design demand D in units), design_by_head ((head, RR(D, H, i)) for every
-    roster head in ascending NodeId, empty for an unlimited design) and total_reserved_bandwidth
-    (T1 holds counted once per up tunnel, 0 for T2). T2 only (None for T1): heads_with_capacity,
-    insufficient_resolution (live heads exist but no whole unit per tunnel fits, U == 0: the
-    program has no tunnels), max_fractional_bandwidth_per_tunnel (the exact fluid optimum s*, a
-    Fraction), max_bandwidth_per_tunnel (U), planned_bandwidth_per_tunnel (u),
-    total_planned_bandwidth (K*u), total_tunnel_cost (the route-cost sum, can exceed 2^64),
-    headroom_penalty (with prefer_headroom only) and max_lossless_offer (the program's lossless
-    maximum on the view it was planned on; a dead head's share blocks it). Exact ints. A plan
-    describes the computation that installed the tunnels: forward returns it unchanged, its
-    bounds not recomputed for the new offer, load or black holes.
+    How T1 or T2 set up its tunnels: the design demand, the shares of the heads and, for T2, the
+    sizes and the capacity they leave. The fields that only T2 has are None for T1.
+
+    The plan describes the network at the time of the setup. forward returns it unchanged, even
+    if capacity has been taken by others since.
     """
 
     def __init__(self, _no_public_constructor: typing.Never, /) -> None: ...
@@ -1700,110 +1701,99 @@ class TunnelPlan:
     @property
     def design_by_head(self) -> tuple[tuple[int, int], ...]:
         """
-        ((head, share), ...): RR(D, H, i) in ascending NodeId order, empty for an unlimited design
+        the design demand of each head as ((head, units), ...), ascending; empty if the design is
+        unlimited
         """
 
     @property
     def design_demand(self) -> int | float:
         """
-        the design volume D in units; float('inf') when unlimited
+        the demand for which the tunnels were sized, or float('inf') if it is unlimited
         """
 
     @property
     def headroom_penalty(self) -> int | None:
         """
-        T2 with prefer_headroom: the sum over nonexempt links' tunnel slots j of floor(2^32 (B - V + j*u) / B)
-        (B: static capacity; V: free capacity); None without prefer_headroom and for T1
+        T2 with prefer_headroom: the sum over all tunnels and links of the used fraction of the link
+        after adding the tunnel, scaled by 2^32 and rounded down for each tunnel, without the
+        headroom-exempt links; otherwise None
         """
 
     @property
     def heads_with_capacity(self) -> tuple[int, ...] | None:
         """
-        T2: the heads that reach a destination over links with free capacity >= 1 (ascending); None for T1
+        T2: the heads that have a path of free capacity to a destination, ascending; the others get
+        no tunnels
         """
 
     @property
     def insufficient_resolution(self) -> bool | None:
         """
-        T2: True when live heads exist but no whole unit per tunnel fits (max_bandwidth_per_tunnel 0,
-        no tunnels)
+        T2: True if some heads have a path of free capacity, but not one whole unit per tunnel fits,
+        so that there are no tunnels
         """
 
     @property
     def max_bandwidth_per_tunnel(self) -> int | None:
         """
-        T2: U, the largest common whole-unit size
+        T2: the largest common size in whole units; 0 if there are no tunnels
         """
 
     @property
     def max_fractional_bandwidth_per_tunnel(self) -> fractions.Fraction | None:
         """
-        T2: the exact fluid optimum s* (a fractions.Fraction; 0 without a live head); None for T1
+        T2: the largest common size as an exact fractions.Fraction; 0 if no head has free capacity
         """
 
     @property
     def max_lossless_offer(self) -> int | None:
         """
-        T2: F, the program's lossless maximum on the view it was planned on (a dead head's share blocks
-        it); forward keeps the plan unchanged
+        T2: the largest offer that the tunnels carry without loss; a head without tunnels limits it,
+        because it cannot carry its share
         """
 
     @property
     def planned_bandwidth_per_tunnel(self) -> int | None:
         """
-        T2: u, every tunnel's planned bandwidth
+        T2: the size at which the tunnels were laid out
         """
 
     @property
     def total_planned_bandwidth(self) -> int | None:
         """
-        T2: K*u over the K tunnels
+        T2: the planned size summed over all tunnels
         """
 
     @property
     def total_reserved_bandwidth(self) -> int:
         """
-        the sum of reserved bandwidth, counted once per up tunnel
+        the bandwidth held by T1 tunnels, each counted once; 0 for T2
         """
 
     @property
     def total_tunnel_cost(self) -> int | None:
         """
-        T2: the sum of cost * tunnel count over the links (exact; can exceed 2^64)
+        T2: the sum of the path costs of all tunnels
         """
 
     @property
     def tunnels_per_head(self) -> int:
         """
-        the tunnels per head (T2 up to: the chosen count)
+        the number of tunnels per head; with up_to, the count that was chosen
         """
 
 class PlacementResult:
     """
-    The result of one call. This call: call_delivered (units delivered by the call; replace, forward
-    and evaluate: the full new delivery), call_undelivered (request - call_delivered; float('inf') for
-    an infinite request), delivery_delta (new minus old delivery, may be negative), call_edge_drops
-    [(EdgeId, units)], call_source_drops, termination, routes_changed, weights_changed and
-    reservations_changed. The
-    demand's state after the call (totals of the epoch): program (the installed ForwardingProgram;
-    evaluate: the computed one; None unless requested, and before the first preparation), plan (the TunnelPlan
-    of a T1 or T2 policy or of the single set bound to a captured priority row; None otherwise),
-    requested (float('inf') after an infinite request), offered (LOSSY: the traffic sent; None when LOSSLESS), admitted, delivered, unadmitted
-    (LOSSLESS: requested - delivered, None after an infinite request; LOSSY: 0), source_drops,
-    edge_drops [(EdgeId, units)], by_source (when requested: one SourceFlow per normalized input source, ascending
-    NodeId), by_tunnel (one TunnelFlow per program tunnel, ascending entry_id; an alternative view, never
-    added to by_source), total_cost (controllers: CentralizedTE and ShortestPaths OPTIMIZED; else None)
-    and marginal_cost_curve (unrestricted CentralizedTE with the optimized source allocation only).
-    LOSSY: offered = source_drops + sum(edge_drops) + delivered. The cumulative source_drops
-    includes all losses outside edges, including at downstream routers with all explicit weights
-    zero. The rows sum to the totals, except under LOSSY for an empty roster and for a forwarding
-    whose remaining captured source weights are all 0
-    (a controller program that sent nothing, or a mask that left only zero-weight heads): the whole
-    offer is then the demand's source drops and every row is zero. program and by_source are None unless
-    their OutputOptions flag is true; live policy programs and records are independent of these flags.
-    Other optional outputs, None unless requested: edge_flows, residual and edge_reservations
-    (int64[E]), saturated_boundary_edges, min_cut (they describe the same
-    state; evaluate: the evaluated one). Amounts that accumulate are exact ints (they may exceed 64 bits).
+    The result of one call, in whole units.
+
+    The fields that begin with call_, delivery_delta, termination and the three change flags
+    describe the call. The others describe the demand after the call, summed over the epoch,
+    which starts again at every replace, forward and remove. For evaluate they describe the
+    demand as it would be.
+
+    Under LOSSLESS, requested = delivered + unadmitted for finite offers. Under LOSSY, offered =
+    delivered + source_drops + the sum of edge_drops. Fields that depend on an OutputOptions
+    flag are None unless requested.
     """
 
     def __init__(self, _no_public_constructor: typing.Never, /) -> None: ...
@@ -1811,201 +1801,205 @@ class PlacementResult:
     @property
     def admitted(self) -> int:
         """
-        LOSSLESS: the total carried; LOSSY: offered
+        the units that entered the network: delivered under LOSSLESS, offered under LOSSY
         """
 
     @property
     def by_source(self) -> tuple[SourceFlow, ...] | None:
         """
-        if requested: one SourceFlow per normalized input source, ascending NodeId (zero rows included); else None
+        on request: one SourceFlow per input source, ascending. The rows add up to the totals with
+        two exceptions under LOSSY. If no source has a route, or all the source weights of a
+        replayed controller program are 0, the whole offer is in source_drops and the rows are zero.
         """
 
     @property
     def by_tunnel(self) -> tuple[TunnelFlow, ...]:
         """
-        one TunnelFlow per program tunnel, ascending entry_id (empty without tunnels)
+        one TunnelFlow per tunnel of the program, in ascending entry_id
         """
 
     @property
     def call_delivered(self) -> int:
         """
-        the units placed (delivered) by this call
+        the units delivered by this call; for replace, forward and evaluate, the whole new delivery
         """
 
     @property
     def call_edge_drops(self) -> list[tuple[int, int]]:
         """
-        this call's drops on links [(EdgeId, units)], ascending EdgeId (empty unless LOSSY)
+        the units that this call lost on edges as [(EdgeId, units)], ascending
         """
 
     @property
     def call_path_refused(self) -> int:
         """
-        priority placement units refused by explicit zero-weight rows even with unlimited service
+        in a priority placement, the units that EXPLICIT weights of 0 would refuse even with
+        unlimited capacity; otherwise 0
         """
 
     @property
     def call_source_drops(self) -> int:
         """
-        this call's offered units lost at sources without a usable route (LOSSY)
+        the units that this call lost outside edges, at a source or at a router whose next hops all
+        have weight 0
         """
 
     @property
     def call_undelivered(self) -> int | float:
         """
-        the request minus call_delivered, in units (an amount, not a status); float('inf') for an infinite
-        request
+        the offer minus call_delivered, or float('inf') for an infinite offer; a later call does not
+        offer it again
         """
 
     @property
     def delivered(self) -> int:
         """
-        the units the demand delivers
+        the units that the demand delivers
         """
 
     @property
     def delivery_delta(self) -> int:
         """
-        the delivery after the call minus before it (call_delivered for a placement; may be negative
-        for a full-offer call)
+        the change in the delivery of the demand, which can be negative except for place
         """
 
     @property
     def edge_drops(self) -> list[tuple[int, int]]:
         """
-        the epoch's drops on links [(EdgeId, units)], ascending EdgeId (empty unless LOSSY)
+        the units lost on edges in the epoch as [(EdgeId, units)], ascending
         """
 
     @property
     def edge_flows(self) -> numpy.typing.NDArray[numpy.int64] | None:
         """
-        if requested: the policy's own allocation per edge after the call (int64[E], EdgeId order),
-        else None
+        on request: int64[E], the units that the policy carries on each edge
         """
 
     @property
     def edge_reservations(self) -> numpy.typing.NDArray[numpy.int64] | None:
         """
-        if requested: the policy's own strict holds per edge after the call (int64[E], EdgeId order; zeros
-        for a model without holds), else None
+        on request: int64[E], the units that the policy holds on each edge; zeros for models that
+        hold nothing
         """
 
     @property
     def marginal_cost_curve(self) -> list[tuple[int, int]] | None:
         """
-        unrestricted CentralizedTE with the optimized source allocation: the marginal cost curve [(cost, units)] of the policy's
-        flow as the call's solve computed it (a positive place: the cumulative flow; evaluate and replace,
-        a zero offer included: the whole offer); place(0) keeps the stored curve (None before the epoch's
-        first solve or forward; after a forward, None for a nonempty roster and [] for an empty one);
-        a forward with a nonempty roster solves nothing and reports None; with an empty roster every
-        call but place(0) reports []. Pairs follow augmentation order. Each cost is the change in ordinary
-        total cost per additional unit, including rerouting of earlier flow. With last_resort it may
-        decrease or be negative. None for other models, a support or prescribed sources.
+        for CentralizedTE with OPTIMIZED sources, without a support and a tunnel count: how much
+        each further unit adds to the total cost, as [(cost, units)], including the cost of
+        rerouting earlier units. With last_resort the cost can fall and even be negative.
+
+        place reports the curve of all the traffic of the policy, and place(0) repeats the last one.
+        forward solves nothing and reports None. If no source has a route, the curve is empty. For
+        all other models it is None.
         """
 
     @property
     def min_cut(self) -> list[int] | None:
         """
-        if requested (OutputOptions(min_cut=True)), unrestricted CentralizedTE with the optimized source allocation, when the solve
-        reached the maximum flow: the minimum cut closest to the sources, every allowed edge leaving
-        the nodes the roster sources reach in the residual network (free capacity plus the policy's
-        own allocation), an edge with nothing free (capacity 0, or fully used by others) included,
-        ascending EdgeId; [] for an empty roster, place(0) excepted. None otherwise (another model,
-        prescribed EQUAL or WEIGHTED sources, a support, a solve stopped below the maximum, place(0),
-        a forward with a nonempty roster)
+        on request, for CentralizedTE with OPTIMIZED sources, without a support and a tunnel count:
+        the EdgeIds of the minimum cut closest to the sources, ascending. Edges that had no free
+        capacity before are included. It is None after place(0). Otherwise it is empty if no source
+        has a route, and None after forward and if the offer stopped the solve below the maximum
+        flow.
         """
 
     @property
     def offered(self) -> int | None:
         """
-        LOSSY: the traffic sent in the epoch (the first-hop injection of an infinite request); None
-        when LOSSLESS
+        the units sent under LOSSY; None under LOSSLESS. After an infinite offer this is the finite
+        amount that the sources sent.
         """
 
     @property
     def plan(self) -> TunnelPlan | None:
         """
-        The TunnelPlan of a T1 or T2 policy, or of the single set bound to a captured priority row. None otherwise.
+        the TunnelPlan for T1 and T2, or None. In a priority placement with captured programs, the
+        plan of the LSP set if the claim uses exactly one.
         """
 
     @property
     def program(self) -> ForwardingProgram | None:
         """
-        if requested: the installed ForwardingProgram after the call (evaluate: the computed one); None otherwise and before the first
-        preparation
+        on request: the program after the call, or the one that evaluate computed; None if no routes
+        have been prepared yet
         """
 
     @property
     def requested(self) -> int | float:
         """
-        the sum of the epoch's requests; float('inf') after an infinite one
+        the sum of the offers, or float('inf') after an infinite one
         """
 
     @property
     def reservations_changed(self) -> bool:
         """
-        True when a tunnel's requested or reserved amount differs from the installed program's, by
-        entry_id (an absent tunnel holds 0): only T1 sets it; forward and Pinned never do
+        whether the bandwidth that a T1 tunnel requests or holds changed; only replace and evaluate
+        of T1 can set it
         """
 
     @property
     def residual(self) -> numpy.typing.NDArray[numpy.int64] | None:
         """
-        if requested: the ledger's residual after the call (int64[E], EdgeId order), else None
+        on request: int64[E], the free capacity of the whole ledger after the call
         """
 
     @property
     def routes_changed(self) -> bool:
         """
-        True when the call's program differs from the installed one in its ordered heads, paths, split
-        tables or duplicates (no program counts as the empty program; two programs without an entry
-        are equal). An offer-only change (forward, Pinned, ShortestPaths increments) and an identical
-        replace set nothing
+        whether the routes of the program changed, including their order and duplicates; the first
+        program always sets it if it has an entry
         """
 
     @property
     def saturated_boundary_edges(self) -> list[int] | None:
         """
-        if requested: the ledger's saturation report after the call
-        (FlowLedger.saturated_boundary_edges of the policy's sources and Eligibility), else None
+        on request: FlowLedger.saturated_boundary_edges for the sources and the eligibility of the
+        policy, after the call
         """
 
     @property
     def source_drops(self) -> int:
         """
-        LOSSY: the offered units lost outside edges; 0 when LOSSLESS
+        the units lost outside edges in the epoch; 0 under LOSSLESS
         """
 
     @property
     def termination(self) -> Termination:
         """
-        the call's outcome (Termination)
+        how the call ended
         """
 
     @property
     def total_cost(self) -> int | None:
         """
-        controllers (CentralizedTE, ShortestPaths OPTIMIZED): the exact sum of cost * flow over the policy's
-        allocation; None for the other models (T1, T2, Pinned)
+        for CentralizedTE without a tunnel count and ShortestPaths with OPTIMIZED allocation: the
+        sum of cost times flow over the edges; otherwise None
         """
 
     @property
     def unadmitted(self) -> int | None:
         """
-        LOSSLESS: requested - delivered, None after an infinite request; LOSSY: 0
+        the units refused under LOSSLESS, or None after an infinite offer; 0 under LOSSY
         """
 
     @property
     def weights_changed(self) -> bool:
         """
-        True when the call's program differs from the installed one in its injection (source weights)
-        or any entry or split-table weight (a controller's re-solve that changes a path's amount; an
-        absent entry weighs 0)
+        whether a weight of a source, route or next hop changed; a missing entry counts as weight 0
         """
 
 class Claim:
     """
-    A resolved claim in a controlled priority.
+    One demand of a priority that place_priority places.
+
+    - sources, destinations and offer, a finite number of units, describe the demand.
+    - routing is a routing model without an admission rule, because a priority is always
+      lossless. T1 and T2 routing belongs in an LspSet.
+    - eligibility excludes nodes and edges for this claim.
+    - lsp_sets maps a source to the ranks of the LspSet values that it may use.
+    - synthetic_ingress lists the EdgeIds that lead from an artificial common source to the
+      physical sources. It works only with LSP sets or a Pinned tunnel program.
     """
 
     def __init__(
@@ -2030,7 +2024,11 @@ class Claim:
 
 class LspSet:
     """
-    One physical set of tunnels shared by its member claims.
+    Tunnels to one destination that several claims of a priority share.
+
+    routing is a DistributedTE or CentralizedTE model with a tunnel count. The tunnels avoid
+    everything that this set or a claim using it excludes. They are planned for the sum of the
+    offers that may use them.
     """
 
     def __init__(
@@ -2048,37 +2046,46 @@ class LspSet:
 
 class PriorityPlacement:
     """
-    A completed controlled priority and its post-state.
+    The result of place_priority: one row per claim, and the capacity that is left for the next
+    priority.
     """
 
     def __init__(self, _no_public_constructor: typing.Never, /) -> None: ...
     @property
     def lsp_plans(self) -> collections.abc.Mapping[int, TunnelPlan]:
         """
-        Read-only tunnel plans by LSP set rank. Empty without program capture.
+        The TunnelPlan of each LSP set by rank (read-only). It is empty unless
+        OutputOptions(program=True) was requested.
         """
 
     @property
     def reservable(self) -> numpy.typing.NDArray[numpy.int64]:
         """
-        Reservable bandwidth remaining after actual holds, in EdgeId order.
+        The reservable bandwidth that remains, in units per EdgeId. Pass it to the call for the next
+        priority.
         """
 
     @property
     def rows(self) -> collections.abc.Mapping[int, PlacementResult]:
         """
-        Read-only claim-ranked rows.
+        The PlacementResult of each claim by rank (read-only).
         """
 
     @property
     def service(self) -> numpy.typing.NDArray[numpy.int64]:
         """
-        Service remaining after actual carried loads, in EdgeId order.
+        The free capacity that remains, in units per EdgeId. Pass it to the call for the next
+        priority.
         """
 
 class ForwardingReplay:
     """
-    An installed program and its fixed physical-source injections.
+    A program and the fixed traffic to send over it with replay_forwarding.
+
+    injections lists (source, units) pairs, with each source at most once. Sources that are left
+    out send nothing. If the program belongs to an artificial source that stands for several
+    physical ones, synthetic_ingress lists the EdgeIds from it to them, and the injections name
+    the physical sources.
     """
 
     def __init__(
@@ -2100,9 +2107,10 @@ class ForwardingReplay:
 
 class ForwardingDelivery:
     """
-    A replay row's delivered units, losses and carried loads. The aggregate
-    `source_drops` includes all losses outside edges, including at downstream
-    routers with no positive next-hop weight.
+    What replay_forwarding delivered and lost for one demand. edge_flows and edge_drops are
+    [(EdgeId, units)], ascending. source_drops counts all the losses outside edges, including
+    those at a router whose next hops all have weight 0. by_source and by_tunnel show the same
+    traffic per physical source and per tunnel.
     """
 
     def __init__(self, _no_public_constructor: typing.Never, /) -> None: ...
@@ -2121,7 +2129,9 @@ class ForwardingDelivery:
 
 class ContendedThroughTailError(ValueError):
     """
-    A through-tail replay lost traffic on a shared edge. claims lists all participating ranks.
+    A replay of shared LSP sets that cannot attribute a loss: a claim sends traffic through the
+    destination of a set to another destination, and several claims compete for an edge on its
+    way that drops traffic. edge is that EdgeId, and claims lists the ranks of the claims.
     """
 
     edge: int
@@ -2129,115 +2139,117 @@ class ContendedThroughTailError(ValueError):
 
 class ShortestPathCacheStats:
     """
-    ShortestPathCache statistics (atomic per field, not a consistent snapshot): hits, misses,
-    entries, bytes (the entries' retained payload), live_values (values alive anywhere).
+    Counters of a ShortestPathCache. Each one is exact, but other threads can change the cache
+    between reading two of them.
     """
 
     def __init__(self, _no_public_constructor: typing.Never, /) -> None: ...
     @property
     def bytes(self) -> int:
         """
-        the retained payload of the entries (their DAGs' stored arrays)
+        the size of the stored arrays
         """
 
     @property
     def entries(self) -> int:
         """
-        the entries held
+        the number of entries
         """
 
     @property
     def hits(self) -> int:
         """
-        lookups answered from an entry (they persist across clear())
+        the number of lookups that found an entry; clear() does not reset it
         """
 
     @property
     def live_values(self) -> int:
         """
-        the cached values alive anywhere, entries included
+        the number of cached DAGs that are still in use anywhere, including those in the cache
         """
 
     @property
     def misses(self) -> int:
         """
-        lookups without an entry: a building cache searched, a frozen one raised ShortestPathCacheMiss
+        the number of lookups that found no entry; clear() does not reset it
         """
 
 class ShortestPathCacheMiss(Exception):
     """
-    A lookup in a frozen ShortestPathCache whose key is absent: a dedicated exception (not a
-    RuntimeError or ValueError); the evaluators propagate it unchanged.
+    A lookup in a frozen ShortestPathCache found no entry. This class is neither a ValueError
+    nor a RuntimeError.
     """
 
 class ShortestPathCache:
     """
-    A cache of static shortest-path DAGs (from costs and the Eligibility only) for one graph, keyed by
-    (the root set, the direction, the Eligibility uid). It stores the full DAG and applies each
-    caller's route choice afterwards, so the route choice is never cached. ShortestPaths policies and the
-    evaluators read it.
-    Building mode (a new cache): one exclusive lease per call; a miss searches and inserts;
-    clear() empties it (the hit and miss counters persist), and values already handed out stay valid.
-    Frozen mode (freeze()): read-only and shareable by every worker; a miss counts one miss and raises
-    ShortestPathCacheMiss; clear() raises ValueError; thaw() waits for active calls, then returns to building.
-    Lifecycle calls take exclusive FIFO admission and cannot be overtaken by later calls.
-    When a public call fails: a building cache passed to it keeps the complete entries and statistics
-    of the lookups that succeeded before the failure (never a partial entry; a kept entry never
-    changes a result); a frozen cache's statistics stay unchanged, except one miss when the call
-    raised ShortestPathCacheMiss. A frozen cache counts its hits only when the call succeeds, Python result
-    included.
+    Keeps the shortest-path DAGs of one graph for reuse by ShortestPaths policies and
+    evaluators. The key of an entry is the set of nodes that the search started from (for
+    routing, the destinations), its direction and the uid of the Eligibility. It does not depend
+    on tie_break, multipath or parallel_edges, so demands with different choices share it.
+
+    A new cache is building: a lookup that finds nothing searches and stores the result, and
+    only one call at a time can use the cache, with a single worker. freeze() makes it
+    read-only, so that many threads can share it, and a missing entry then raises
+    ShortestPathCacheMiss. thaw() returns it to building. Both, and clear(), wait until active
+    calls have finished.
+
+    If a call fails, a building cache keeps the complete entries that were found before. They
+    stay valid. A frozen cache counts a hit only for calls that succeed.
     """
 
     def __init__(self, graph: Graph) -> None:
         """
-        An empty cache in building mode, bound to graph (by its uid).
+        An empty cache for the graph, in building mode.
         """
 
     def clear(self) -> None:
         """
-        empty a building cache; ValueError when frozen
+        Empties a building cache. Raises ValueError if the cache is frozen.
         """
 
     def freeze(self) -> None:
         """
-        wait for active calls and enter frozen mode (no effect when frozen)
+        Waits for active calls and makes the cache read-only.
         """
 
     def graph_uid(self) -> int:
         """
-        uid of the graph this cache is bound to
+        the uid() of the graph that the cache belongs to
         """
 
     def stats(self) -> ShortestPathCacheStats:
         """
-        the current ShortestPathCacheStats (each field read atomically)
+        the current ShortestPathCacheStats
         """
 
     def thaw(self) -> None:
         """
-        wait for active calls and return to building mode (no effect when building)
+        Waits for active calls and returns the cache to building mode.
         """
 
 class ForwardingConvergenceError(RuntimeError):
     """
-    Lossy forwarding stopped at a period-2 cycle or exhausted its round limit.
+    Lossy forwarding found no steady state, because edges that drop traffic depend on each other
+    in a cycle. Nothing was published.
     """
 
 @typing.final
 class FlowPolicy:
     """
-    The placement engine for one demand, bound to its ledger at construction. A final Python class.
-    Native computation releases the GIL; one ledger gate serializes calls and mutable reads. Every call (place,
-    evaluate, replace, forward) is all-or-nothing: a failed call raises and leaves the ledger and the
-    policy as they were (with the two limits stated in the package docstring). remove()
-    takes every flow of the policy back out, clears its program and starts a new epoch (the request
-    total starts again from 0); replace and forward start one too. A policy dropped without remove()
-    leaves its records in the ledger as orphans: readable, never changed again, cleared by
-    FlowLedger.reset(). sources and destinations are one NodeId or a sequence; the two sets must not
-    overlap. ValueError for invalid endpoints, configurations and requests and for objects of another
-    graph, ledger or policy; TypeError for a ledger (None included), config, eligibility, cache or
-    outputs of the wrong class, a node id or a request of a wrong type (a bool, a float node id, a
-    string) and an unknown keyword.
+    One demand on a ledger. Policies on the same ledger share its capacity.
+
+    place adds traffic, replace computes routes again for a whole new offer, and forward sends a
+    new offer over the installed routes. evaluate shows what replace would do and changes
+    nothing. remove takes the traffic off the ledger. A call that raises an exception leaves the
+    ledger and the policy as they were; the package docstring names two limits of this
+    guarantee.
+
+    The offers of place add up within an epoch, which begins when the policy is created and at
+    every replace, forward and remove. If a policy is deleted without remove(), its records stay
+    on the ledger until FlowLedger.reset().
+
+    Calls on one ledger take effect one at a time and release the global interpreter lock while
+    they compute.
     """
 
     def __init__(
@@ -2254,24 +2266,21 @@ class FlowPolicy:
         cache: ShortestPathCache | None = None,
     ) -> None:
         """
-        Bind a policy to ledger. eligibility (None: everything allowed) and cache (None: none; only ShortestPaths
-        routing reads it, another model rejects it) belong to the ledger's graph; the policy keeps the
-        ledger, eligibility and cache alive (a Pinned policy shares its program and black holes). The roster
-        (the sources that statically reach an allowed destination, over allowed edges whatever their
-        capacity, the tunnel models' heads; Pinned: the program's heads that reach an allowed destination over its basis
-        under eligibility) is fixed here. Everything is validated before the policy binds, in this order: the endpoints, the
-        graph of eligibility, the program, the support, the cache and the black holes (`foreign Eligibility:
-        built for another graph`, `program belongs to another graph`, `support belongs to another graph`,
-        `foreign ShortestPathCache: bound to another graph`, `black_holes belongs to another graph`), the
-        configuration (FlowPolicyConfig's order, the pooled single-path rule and T2's several-sources rule
-        included), the tunnel limit (`tunnel limit exceeded:
-        <H> heads x <N> tunnels > 1073741823`) and a Pinned program's endpoints (`program endpoints do not
-        match policy endpoints`).
+        sources and destinations are node IDs or sequences of them and must not overlap. eligibility
+        excludes nodes and edges, and cache is a ShortestPathCache that only ShortestPaths accepts.
+        The policy keeps the ledger, the eligibility and the cache alive.
+
+        The sources that take part are determined here: the allowed ones that have a route to an
+        allowed destination, whatever the capacity of its links. For Pinned they come from the
+        program.
+
+        The configuration is checked as well. Raises ValueError for endpoints, settings or objects
+        of another graph that do not fit, and TypeError for wrong types.
         """
 
     def delivered(self) -> int:
         """
-        the sum of delivered over the policy's live records
+        the units that the demand delivers now
         """
 
     def evaluate(
@@ -2282,12 +2291,9 @@ class FlowPolicy:
         outputs: OutputOptions | None = None,
     ) -> PlacementResult:
         """
-        A full, independent computation and forwarding of offer (int units or float('inf')) from the
-        policy's own released view (the residual plus its own carried load; T1 sets up on the unreserved
-        capacity with its own holds released; T2 lays out on the released residual), as replace would do it -> PlacementResult (the computed
-        plan, the flags replace would set, and requested outputs including program and by_source); publishes
-        nothing, creates no record, books no hold and leaves the epoch as it was. design_demand as for
-        replace. LOSSY requires a finite offer.
+        Computes what replace(offer, design_demand=...) would return, without changing the ledger or
+        the policy. The change flags are those that replace would set. Request the computed program
+        with OutputOptions(program=True).
         """
 
     def forward(
@@ -2298,15 +2304,13 @@ class FlowPolicy:
         outputs: OutputOptions | None = None,
     ) -> PlacementResult:
         """
-        Forward a full new offer over the installed program, with no route computation and no setup, on the
-        released view -> PlacementResult; a new epoch like replace, the program, its plan and T1's holds
-        kept (no flag; T1's records are recreated with the same edge_reservations). LOSSLESS admits the
-        program's lossless bound up to the offer; LOSSY sends the offer. black_holes (an Eligibility of the
-        graph): the nodes and edges it excludes are black holes for this call (stale forwarding: traffic
-        reaching one is dropped there; a black-holed source loses its share). In this order: Pinned raises
-        `Pinned forwards with replace`; the offer; LOSSY +inf `LOSSY forwarding requires a finite offer`;
-        black_holes of another graph `black_holes belongs to another graph`; then, under the gate,
-        no installed program `forward requires an installed program`.
+        Sends a whole new offer over the installed program and replaces the traffic of the demand.
+        No routes are computed and no tunnels are set up. T1 keeps its holds, and T1 and T2 keep
+        their plan. The call begins a new epoch.
+
+        black_holes is an Eligibility whose excluded nodes and edges lose the traffic that reaches
+        them during this call, as after a failure that nothing has reacted to. Raises ValueError if
+        no program is installed, if a LOSSY offer is infinite, or for Pinned, which uses replace.
         """
 
     def place(
@@ -2315,42 +2319,40 @@ class FlowPolicy:
         outputs: OutputOptions | None = None,
     ) -> PlacementResult:
         """
-        Place offer (int units in [0, 2^62), or float('inf')) all or nothing -> PlacementResult. T1 and T2
-        raise `<DistributedTE or CentralizedTE with tunnel_count> does not support incremental placement`
-        (also for 0).
-        Requests add up within an epoch (from construction, the last remove(), replace() or forward());
-        after float('inf') any finite request is rejected, 0 included. A request of 0 places nothing and
-        reports the current state. ShortestPaths prepares its program at the epoch's first positive request.
-        LOSSLESS admits the largest total in [admitted, admitted + offer] that the program carries with no
-        loss (a refused unit is not offered again); LOSSY forwards the new round-robin (or captured-weight)
-        injections, each head splitting its increment afresh (earlier drops are not offered again); a
-        controller re-solves admitted + offer. A LOSSY float('inf') is ShortestPaths's first-hop experiment;
-        Pinned raises `LOSSY forwarding requires a finite offer`. outputs (OutputOptions; None: none)
-        requests edge_flows, residual, saturated_boundary_edges, edge_reservations and min_cut. Everything is
-        validated before any change; a
-        failed call raises with the ledger and the policy unchanged. A solve of the flow core (CentralizedTE
-        or ShortestPaths OPTIMIZED) on a network beyond its int32 numbering raises ValueError:
-        more than INT32_MAX - 2 nodes, or more than 2^30 - 1 edges, sources and destinations together. A
-        LOSSY forwarding whose losses wait on each other in a cycle raises ForwardingConvergenceError when its rounds
-        alternate between two states or reach the round limit, RuntimeError when the result's check fails.
+        Adds an offer, an integer in [0, 2^62) or float('inf'), to the traffic of the demand and
+        never reduces its delivery. T1 and T2 do not support it; use replace. An offer of 0 changes
+        nothing and reports the current state. The first positive offer of an epoch prepares the
+        routes.
+
+        Under LOSSLESS the call admits as much of the offer as fits on top of what is already
+        delivered. Units refused earlier are not offered again. A controller solves again for the
+        sum and can reroute its own traffic. Under LOSSY only the new units are sent, over the
+        capacity that is left. An infinite LOSSY offer is allowed only for ShortestPaths; there,
+        each source fills its first links. After an infinite offer, any finite one, even 0, is
+        refused until the next epoch.
+
+        outputs requests optional fields of the PlacementResult. Raises ValueError for an offer that
+        is not allowed and for a network beyond the size limits of the flow solver, and
+        ForwardingConvergenceError if lossy forwarding finds no steady state.
         """
 
     def record(
         self, flow_id: tuple[typing.SupportsIndex, typing.SupportsIndex]
     ) -> FlowRecord:
         """
-        one of the policy's live records by FlowId (ValueError for a FlowId of another ledger or policy, a
-        retired or an unknown id)
+        The record of this policy with this FlowId. Raises ValueError if it belongs to another
+        ledger or policy or no longer exists.
         """
 
     def records(self) -> list[FlowRecord]:
         """
-        the policy's live records as snapshots in FlowId order
+        the records of this policy as snapshots in FlowId order
         """
 
     def remove(self) -> None:
         """
-        revert every flow and hold of the policy, retire the ids, clear the program, open a new epoch
+        Takes all the traffic and holds of the policy off the ledger, clears its program and begins
+        a new epoch.
         """
 
     def replace(
@@ -2361,37 +2363,34 @@ class FlowPolicy:
         outputs: OutputOptions | None = None,
     ) -> PlacementResult:
         """
-        Recompute from the policy's own released view and forward the full offer, published atomically ->
-        PlacementResult: the old records and holds are retired (their ids never live again), new ones
-        created, and a new epoch starts at this offer (delivery may go down: delivery_delta). ShortestPaths
-        prepares its routes again on that view; a
-        controller re-solves; T1 sets its tunnels up again for the design and books their holds; T2 lays its
-        tunnels out again for the design (planned bandwidth, never held);
-        Pinned forwards its program. design_demand (T1 and T2: int units, or float('inf'); None: equal to
-        the offer): T1 needs a finite design (`DistributedTE requires a finite design demand`), T2 takes an unlimited
-        one (its largest common size); every other model raises `<model> does not accept design_demand`.
-        In this order: the offer, LOSSY's finite offer, then the design demand (the model, its domain,
-        finiteness).
+        Computes routes again and replaces the traffic of the demand with a whole new offer, on the
+        capacity that is free without the policy's own traffic. T1 sets up its tunnels again and T2
+        lays them out again. Pinned forwards its program. Delivery can go down; delivery_delta
+        reports the change. The call begins a new epoch.
+
+        design_demand is the demand for which T1 and T2 size their tunnels, by default the offer. T1
+        needs a finite one, and with float('inf') T2 makes its tunnels as large as possible. Other
+        models refuse it. Raises ValueError as place does.
         """
 
     @property
     def config(self) -> FlowPolicyConfig:
         """
-        the configuration as validated at construction, ShortestPaths' absent
-        source_allocation and weight_basis resolved to the allocation's defaults
+        the configuration, with the defaults of source_allocation and weight_basis filled in
         """
 
     @property
     def program(self) -> ForwardingProgram | None:
         """
-        the installed ForwardingProgram; None before the first preparation and after remove()
+        the installed ForwardingProgram, or None if no routes have been prepared yet or after
+        remove()
         """
 
 class BatchMode:
     """
-    How apply_actions runs its list. ORDERED: each action as its scalar call, in list order, on the
-    state the earlier actions left (earlier actions are served first). SIMULTANEOUS: every action forwarded at
-    the same time on one view, losses shared on links across the demands.
+    How apply_actions runs its list. ORDERED runs the actions one after another, each on the
+    state that the earlier ones left, so the first actions are served first. SIMULTANEOUS
+    forwards all of them at the same time, and demands that meet on a full edge share it.
 
     Members:
 
@@ -2429,9 +2428,8 @@ class BatchMode:
 
 class Place:
     """
-    An incremental place(offer) of policy in an apply_actions list (ORDERED only). An immutable value:
-    policy (a FlowPolicy, kept alive) and offer (int units or a float, kept as given; another type
-    raises TypeError here, a value outside the domain raises the call's ValueError at apply_actions).
+    FlowPolicy.place(offer) as an action for apply_actions, in ORDERED mode only. The value is
+    immutable and keeps the policy alive. The offer is checked by apply_actions.
     """
 
     def __init__(
@@ -2440,7 +2438,7 @@ class Place:
     @property
     def offer(self) -> int | float:
         """
-        the offer as given (int units or a float)
+        the offer as given
         """
 
     @property
@@ -2451,10 +2449,10 @@ class Place:
 
 class Replace:
     """
-    A replace(offer, design_demand) of policy in an apply_actions list; SIMULTANEOUS takes it only for
-    ShortestPaths EQUAL or WEIGHTED and for Pinned. An immutable value: policy (kept alive), offer and
-    design_demand (int units or a float, kept as given; None: absent; another type raises TypeError
-    here, a value outside the domain raises the call's ValueError at apply_actions).
+    FlowPolicy.replace(offer, design_demand=...) as an action for apply_actions. SIMULTANEOUS
+    mode accepts it for Pinned and for ShortestPaths with EQUAL or WEIGHTED allocation. The
+    value is immutable and keeps the policy alive. The offer and the design are checked by
+    apply_actions.
     """
 
     def __init__(
@@ -2467,13 +2465,13 @@ class Replace:
     @property
     def design_demand(self) -> int | float | None:
         """
-        the design demand as given (int units or a float); None: absent
+        the design demand as given, or None
         """
 
     @property
     def offer(self) -> int | float:
         """
-        the offer as given (int units or a float)
+        the offer as given
         """
 
     @property
@@ -2484,10 +2482,9 @@ class Replace:
 
 class Forward:
     """
-    A forward(offer, black_holes) of policy over its installed program in an apply_actions list. An
-    immutable value: policy and black_holes (an Eligibility of the policy's graph or None) kept alive,
-    offer (int units or a float, kept as given; another type raises TypeError here, a value outside
-    the domain raises the call's ValueError at apply_actions).
+    FlowPolicy.forward(offer, black_holes=...) as an action for apply_actions. The value is
+    immutable and keeps the policy and the black holes alive. The offer is checked by
+    apply_actions.
     """
 
     def __init__(
@@ -2500,13 +2497,13 @@ class Forward:
     @property
     def black_holes(self) -> Eligibility | None:
         """
-        the black holes (an Eligibility); None: none
+        the Eligibility whose excluded nodes and edges lose the traffic that reaches them, or None
         """
 
     @property
     def offer(self) -> int | float:
         """
-        the offer as given (int units or a float)
+        the offer as given
         """
 
     @property
@@ -2517,21 +2514,16 @@ class Forward:
 
 class EvaluationOptions:
     """
-    The options of every evaluator (evaluate_demand, evaluate_pairs, evaluate_edge_failures): config
-    (the configuration), eligibility (the static Eligibility; None: all allowed), cache (the
-    ShortestPathCache; None: private per worker), outputs (the optional outputs of each result;
-    evaluate_edge_failures: of its baseline), design_demand and
-    offer (int units or a float, kept as given; another type raises TypeError). offer: a finite offer
-    for every model (None: the uncapped LOSSLESS question, or for ShortestPaths EQUAL/WEIGHTED with
-    LOSSY the first-hop experiment; required for DistributedTE, Pinned and, without a finite design,
-    CentralizedTE with tunnel_count under LOSSY). design_demand: DistributedTE always, required and
-    finite; CentralizedTE with tunnel_count: None means the offer when it is finite, else unlimited;
-    every other model leaves it None. The evaluators check both after the configuration, in this order:
-    an explicit offer (`offer must be an integer in [0, 2^62)`, +inf included), the design
-    (`<model> does not accept design_demand`, `design_demand must be an integer in [0, 2^62) or
-    permitted +inf`, `DistributedTE requires a finite design demand`), DistributedTE's missing design
-    (`DistributedTE evaluation requires design_demand`), the missing LOSSY offer (`<DistributedTE or
-    CentralizedTE or Pinned> LOSSY evaluation requires a finite offer`).
+    The options of evaluate_demand, evaluate_pairs and evaluate_edge_failures.
+
+    offer is a finite number of units. Without it, LOSSLESS asks for as much as the routing can
+    deliver, and LOSSY ShortestPaths lets each source fill its first links. T1, T2 and Pinned
+    need an offer under LOSSY, except that T2 uses a finite design_demand in its place.
+
+    design_demand is the demand for which T1 and T2 size their tunnels. T1 always needs a finite
+    one. For T2 it is by default the offer, or unlimited without one. Other models refuse it.
+
+    Both values are kept as given and checked by the evaluator.
     """
 
     def __init__(
@@ -2547,43 +2539,43 @@ class EvaluationOptions:
     @property
     def cache(self) -> ShortestPathCache | None:
         """
-        the supplied ShortestPathCache; None: a private cache per worker
+        the ShortestPathCache to use, or None; only ShortestPaths accepts one
         """
 
     @property
     def config(self) -> FlowPolicyConfig:
         """
-        the FlowPolicyConfig of every evaluated policy (evaluate_edge_failures: the baseline and every deletion)
+        the FlowPolicyConfig that is evaluated
         """
 
     @property
     def design_demand(self) -> int | float | None:
         """
-        the tunnel models' design volume as given (int units or a float); None: absent
+        the design demand as given, or None
         """
 
     @property
     def eligibility(self) -> Eligibility | None:
         """
-        the static Eligibility; None: everything allowed
+        the Eligibility, or None if everything is allowed
         """
 
     @property
     def offer(self) -> int | float | None:
         """
-        the offer as given (int units or a float); None: absent
+        the offer as given, or None
         """
 
     @property
     def outputs(self) -> OutputOptions:
         """
-        the OutputOptions of every result (evaluate_edge_failures: of the baseline)
+        the optional outputs of each result; in a failure study, of the baseline
         """
 
 class SensitivityEntry:
     """
-    One candidate edge: edge and delivery_reduction (int units: the baseline's delivery minus the
-    delivery without the edge; signed).
+    The effect of removing one edge. delivery_reduction is the delivery of the baseline minus
+    the delivery without the edge. It is negative if the network delivers more without it.
     """
 
     def __init__(self, _no_public_constructor: typing.Never, /) -> None: ...
@@ -2594,8 +2586,8 @@ class SensitivityEntry:
 
 class SensitivityResult:
     """
-    baseline (the PlacementResult of evaluate_demand()) and entries (ascending EdgeId; an
-    absent edge has reduction 0).
+    The result of evaluate_edge_failures: the baseline as a PlacementResult, and the entries in
+    ascending EdgeId. An edge without an entry has reduction 0.
     """
 
     def __init__(self, _no_public_constructor: typing.Never, /) -> None: ...
@@ -2606,16 +2598,15 @@ class SensitivityResult:
 
 class KspOptions:
     """
-    The options of ksp: k (>= 1); tie_break (RouteTieBreak) orders paths of equal cost;
-    parallel_edges = True lists each parallel edge as a separate path, False keeps one per (u, v)
-    pair by the tie rule (no multipath field: k sets the number of paths); cost_ceiling (None,
-    AbsoluteCost(c) with c >= 0, or CostStretch(n/d) with n/d >= 1 times the static shortest
-    cost under the eligibility, compared exactly, residual ignored; inclusive); residual (int64 units per
-    EdgeId, each in [0, edge_capacity_units]: edges with less than 1 unit are skipped, and the values
-    feed the availability; it is the only capacity threshold, and without it an edge of capacity 0 is
-    searched like any other); eligibility (None: everything allowed). A parallel_edges that is not a
-    bool raises TypeError here; the other fields are validated by ksp, in the order its docstring
-    gives.
+    The options of ksp.
+
+    k is the number of paths. cost_ceiling is an AbsoluteCost, a CostStretch or None. With
+    parallel_edges=True, paths over different parallel edges are different paths; with False,
+    one edge per pair of nodes is used. tie_break orders paths of equal cost.
+
+    residual gives the free capacity per edge in EdgeId order, from 0 to the capacity. Edges
+    with 0 are left out, and the HIGHER_* rules use the values. Without it, no edge is left out
+    for its capacity, not even one of capacity 0. ksp checks the values.
     """
 
     def __init__(
@@ -2633,25 +2624,26 @@ class KspOptions:
     @property
     def cost_ceiling(self) -> AbsoluteCost | CostStretch | None:
         """
-        the inclusive cost ceiling as given: None, AbsoluteCost or CostStretch (validated by ksp)
+        the AbsoluteCost or CostStretch that limits the cost of a path, or None
         """
 
     @property
     def eligibility(self) -> Eligibility | None:
         """
-        the static Eligibility; None: everything allowed
+        the Eligibility, or None if everything is allowed
         """
 
     @property
     def k(self) -> typing.SupportsIndex:
         """
-        the number of paths as given (validated by ksp: an integer >= 1)
+        the number of paths, as given
         """
 
     @property
     def parallel_edges(self) -> bool:
         """
-        True: each parallel edge a separate path; False: one per (u, v) pair by the tie rule
+        True: paths over different parallel edges are different paths; False: one edge per pair of
+        nodes is used, chosen by cost and tie_break
         """
 
     @property
@@ -2663,30 +2655,28 @@ class KspOptions:
         | None
     ):
         """
-        the residual units per EdgeId as given (validated by ksp); None: no capacity filter;
-        the tie scores read static capacity
+        the free capacity per EdgeId as given, or None
         """
 
     @property
     def tie_break(self) -> RouteTieBreak:
         """
-        the RouteTieBreak of paths of equal cost
+        the order of paths of equal cost
         """
 
 class SpfOptions:
     """
-    The options of spf: the direction; targets (one NodeId or a sequence; None: a full search)
-    stops the search at the nearest targets (anycast: any nearest target will do); tie_break
-    (RouteTieBreak) orders equal-cost choices; multipath (True: every equal-cost walk as a DAG,
-    False: the one canonical path, targets required); parallel_edges (True: every eligible parallel
-    edge, False: one per (u, v) pair by the tie rule); a HIGHER_* tie_break with multipath and
-    parallel_edges both True is rejected by spf; residual (int64 units per EdgeId, each in [0,
-    edge_capacity_units]) makes the search skip edges with no residual units
-    and supplies the availability: it is the
-    only capacity threshold, and without it an edge of capacity 0 is searched like any other;
-    eligibility (None: everything allowed). A direction outside its enumeration raises ValueError
-    here, a multipath or parallel_edges that is not a bool TypeError; the other fields are validated
-    by spf, in the order its docstring gives.
+    The options of spf.
+
+    targets is a node ID or a sequence of them. With targets, the search stops at the nearest
+    ones; without, it covers every node. multipath=True keeps every route of equal cost, and
+    False, which needs targets, keeps one path. With parallel_edges=False one edge per pair of
+    nodes is used. tie_break chooses among routes of equal cost, and a HIGHER_* rule needs
+    multipath or parallel_edges to be False.
+
+    residual gives the free capacity per edge in EdgeId order, from 0 to the capacity. Edges
+    with 0 are left out, and the HIGHER_* rules use the values. Without it, no edge is left out
+    for its capacity, not even one of capacity 0. spf checks the values.
     """
 
     def __init__(
@@ -2714,19 +2704,20 @@ class SpfOptions:
     @property
     def eligibility(self) -> Eligibility | None:
         """
-        the static Eligibility; None: everything allowed
+        the Eligibility, or None if everything is allowed
         """
 
     @property
     def multipath(self) -> bool:
         """
-        True: every equal-cost walk (a DAG); False: the canonical single path
+        True: keep every route of equal cost; False: keep one path
         """
 
     @property
     def parallel_edges(self) -> bool:
         """
-        True: every eligible parallel edge; False: one per (u, v) pair by the tie rule
+        True: keep all parallel edges; False: keep one per pair of nodes, chosen by cost and
+        tie_break
         """
 
     @property
@@ -2738,8 +2729,7 @@ class SpfOptions:
         | None
     ):
         """
-        the residual units per EdgeId as given (validated by spf); None: no capacity filter;
-        the tie scores read static capacity
+        the free capacity per EdgeId as given, or None
         """
 
     @property
@@ -2752,24 +2742,19 @@ class SpfOptions:
         | None
     ):
         """
-        the targets as given (validated by spf); None: a full search
+        the targets as given, or None for a search of every node
         """
 
     @property
     def tie_break(self) -> RouteTieBreak:
         """
-        the RouteTieBreak of equal-cost choices
+        the rule for choosing among routes of equal cost
         """
 
 class SpfResult:
     """
-    The result of spf: costs (full searches: a read-only int64 array, UNREACHABLE for the nodes not
-    reached; None with targets), dag (PredecessorDAG of the tight edges, the edges on some shortest walk,
-    one per (u, v) pair with parallel_edges = False, each in its own direction; with targets only the
-    walks between the roots and a nearest target, for REVERSE from the target to a root; for
-    multipath = False the canonical single path) and
-    target_cost (with targets: the nearest targets' cost, None when no target is reached; None for a
-    full search).
+    The result of spf: the distances without targets, the distance of the nearest target with
+    them, and in both cases the shortest routes as a PredecessorDAG.
     """
 
     def __init__(self, _no_public_constructor: typing.Never, /) -> None: ...
@@ -2777,21 +2762,22 @@ class SpfResult:
     @property
     def costs(self) -> numpy.typing.NDArray[numpy.int64] | None:
         """
-        full search: each node's distance from the roots for FORWARD, or to the roots for REVERSE
-        (read-only int64[N], UNREACHABLE for nodes not reached); None with targets
+        without targets: read-only int64[N], the distance of each node from the roots, or to the
+        roots for REVERSE, with UNREACHABLE for nodes that were not reached; None with targets
         """
 
     @property
     def dag(self) -> PredecessorDAG:
         """
-        the PredecessorDAG of the result, in the edges' original orientation
+        the shortest routes, with edges in their own direction: to every node without targets, to
+        the nearest targets with them, and the single path for multipath=False
         """
 
     @property
     def target_cost(self) -> int | None:
         """
-        with targets: the cost of the nearest targets, None when no target is reached; None for a
-        full search
+        with targets: the distance of the nearest ones, or None if none was reached; None without
+        targets
         """
 
 def apply_actions(
@@ -2802,38 +2788,28 @@ def apply_actions(
     outputs: OutputOptions | None = None,
 ) -> list[PlacementResult]:
     """
-    Run the actions of several policies of ledger (a sequence of Place, Replace and Forward) as one
-    transaction -> list[PlacementResult] in input order, each the scalar call's fields for its policy.
-    The whole list is validated first, then computed, then published once (one exchange
-    of every policy's records, then their epochs): a failed call raises with the ledger and every
-    policy unchanged (with the two limits stated in the package docstring). A policy appears
-    at most once, and every policy belongs to ledger.
-    Normal shortfalls, lost traffic and down tunnels are still valid results.
-    mode ORDERED: each action runs in list order on a private working state exactly as its scalar call
-    would on the state the earlier actions left (their carried load and holds); new records take
-    FlowIds in list order. Earlier actions are served first: a reservation gives no protection. mode SIMULTANEOUS:
-    Replace of ShortestPaths EQUAL or WEIGHTED (routes prepared on the view) and of Pinned, Forward of
-    any policy with an installed program, every one LOSSY with a finite offer, forwarded at the same
-    time on one view: the residual plus every participant's old carried load (outside owners and orphans
-    stay; holds are never added). At a link that cannot carry its arrivals the loss is shared by highest
-    averages over the demands (ties by policy creation order, never by list position), then over each
-    demand's sources, then its tunnels; each participant's black holes are its own. Permuting the list
-    changes nothing. outputs (OutputOptions; None: none) as for the scalar calls: residual and
-    saturated_boundary_edges read the state after that action (ORDERED) or after the whole list
-    (SIMULTANEOUS, one residual for every entry, each entry's boundary from its own sources and mask).
-    Checked in this order: the arguments' types (TypeError: `ledger must be a FlowLedger`, `actions must
-    be a sequence of Place, Replace or Forward (got <type>)`, `actions[<i>] must be a Place, Replace or
-    Forward (got <type>)`, `mode must be a BatchMode (got <type>)`, `outputs must be an OutputOptions
-    (got <type>)`); mode's value (`mode: <v> is not a value of BatchMode`); then each action's
-    argument/immutable checks in list order: `list policy belongs
-    to another ledger`, `duplicate policy in list`, SIMULTANEOUS's own rules (`SIMULTANEOUS does not
-    accept Place`, `SIMULTANEOUS Replace requires ShortestPaths EQUAL or WEIGHTED, or Pinned`,
-    `SIMULTANEOUS requires admission=LOSSY`, `SIMULTANEOUS requires finite offers`), then the scalar
-    call's argument checks. Ledger usability and every action's mutable state are then checked under
-    the gate, in list order, before any computation. An empty list checks usability and mode, then
-    returns []. An error of the computation (a
-    loss-iteration error, a solver or forwarding size limit, the record identity limit counted for the
-    whole list) publishes nothing.
+    Runs Place, Replace and Forward actions of several policies of one ledger as one operation
+    and returns a PlacementResult for each, in the order of the list. If the call raises an
+    exception, the ledger and all the policies are as before. Refused offers, losses and tunnels
+    that stay down are ordinary results.
+
+    ORDERED runs the actions one after another, each on the state that the earlier ones left.
+    The first actions are served first, and a hold of a later policy does not protect its
+    traffic.
+
+    SIMULTANEOUS releases the old traffic of all the policies in the list and forwards the new
+    offers at the same time. Demands that meet on a full edge divide it by highest averages over
+    what they bring; ties go to the policy that was created first. The order of the list affects
+    only the order of the results. The mode accepts Replace for Pinned and for ShortestPaths
+    with EQUAL or WEIGHTED allocation, and Forward for every model except Pinned if a program is
+    installed. All policies must be LOSSY and all offers finite.
+
+    outputs applies to every result. With ORDERED, residual and saturated_boundary_edges
+    describe the state after each action, and with SIMULTANEOUS the state after the whole list.
+
+    Each policy can appear once and must belong to the ledger. The whole list is checked before
+    anything is computed. Raises TypeError for wrong types and ValueError for everything else
+    that is refused.
     """
 
 @typing.overload
@@ -2843,20 +2819,13 @@ def as_float(
     resolution: int | float | numpy.integer | numpy.floating,
 ) -> numpy.typing.NDArray[numpy.float64]:
     """
-    Units to physical value(s): the exact product x*q correctly rounded to binary64, nearest
-    with ties to even; exact for abs(x) <= 2^53. x is any signed, unbounded integer: an int or NumPy integer gives a
-    float, an integer vector a float64 array. An int or NumPy integer, a subclass included,
-    is never read as a sequence. An integer position accepts __index__, never
-    a bool; other types raise TypeError. q is a power of two in [2^-32, 2^32] (float, NumPy
-    float or integer). The result is finite iff abs(x*q) < 2^1024 - 2^970; otherwise raise
-    ValueError('as_float: <x> units times the resolution exceed the largest finite double').
-    Exact for abs(x) <= 2^53 inclusive. Above 2^53 an integer of binary length L is exact
-    iff divisible by 2^(L-53); 2^53+1 rounds to 2^53, 2^53+3 to 2^53+4, times q.
-    to_units(as_float(x,q),q)==x holds for x in [0,2^53] at every q, and for larger x in
-    [0,2^62) exactly when x is a double. The first failure is 2^53+1; 2^62-1 rounds to
-    2^62*q and reconversion raises the to_units domain ValueError. A successful to_units
-    result is always exact here; its error against the promoted binary64 input is in
-    (-q, 0]. Choose q before Graph construction, then use Graph.resolution().
+    Converts units to physical values: the product of x and the resolution, rounded to the
+    nearest float. x is an integer of either sign and any size, which gives a float, or a vector
+    of them, which gives a float64 array.
+
+    The result is exact for every count up to 2^53, and for every value that to_units returned.
+    Raises TypeError for a bool or another type that is not an integer, and ValueError if the
+    product exceeds the largest finite float.
     """
 
 @typing.overload
@@ -2878,19 +2847,15 @@ def evaluate_demand(
     options: EvaluationOptions,
 ) -> PlacementResult:
     """
-    Evaluate options.config on a fresh ledger for graph and return a PlacementResult.
-    Tunnel models use FlowPolicy.evaluate. Other models use FlowPolicy.place.
-    With a finite offer, LOSSLESS delivers up to that amount and LOSSY accounts for it in full.
-    An omitted offer requests uncapped LOSSLESS delivery. DistributedTE requires a finite
-    `design_demand` and also a finite `offer` under LOSSY. For CentralizedTE with `tunnel_count`,
-    LOSSY can use a finite `design_demand` as its offer. See `EvaluationOptions` for the other cases.
-    Without an offer, ShortestPaths EQUAL/WEIGHTED under LOSSY runs the first-hop experiment.
-    Without an offer, CentralizedTE(source_allocation=OPTIMIZED) gives the exact maximum flow (a finite offer below
-    it stops the solve there, with no cut); with source_allocation=EQUAL, the largest
-    total whose round-robin source shares are all carried; with WEIGHTED (CentralizedTE without tunnel_count),
-    the largest total whose highest-averages shares of source_weights are all carried.
-    A missing key in a frozen cache raises ShortestPathCacheMiss and counts one miss.
-    A failed call raises; a supplied ShortestPathCache then behaves as the ShortestPathCache docstring states.
+    Places one demand on an otherwise empty network and returns its PlacementResult.
+    EvaluationOptions describes the offer.
+
+    For the maximum flow between two sets of nodes, use
+    CentralizedTE(source_allocation=OPTIMIZED) without an offer. With EQUAL or WEIGHTED sources
+    the same controller finds the largest total of which every source can send its share.
+
+    Raises ValueError for options that do not go together and ShortestPathCacheMiss if a frozen
+    cache has no entry for the search.
     """
 
 def evaluate_edge_failures(
@@ -2905,21 +2870,21 @@ def evaluate_edge_failures(
     workers: typing.SupportsIndex | None = None,
 ) -> SensitivityResult:
     """
-    The baseline evaluate_demand() and one SensitivityEntry per candidate edge. Candidates: with unrestricted
-    CentralizedTE and the optimized source allocation, the edges that carry flow in the baseline (removing any
-    other edge keeps the baseline feasible, at any offer); otherwise every allowed edge, whatever its capacity (an edge of capacity 0
-    can carry a route, so deleting it can change the result, and with the equal source allocation a deletion that
-    removes a source from the roster can raise the total: a negative reduction). delivery_reduction =
-    baseline.call_delivered minus the call_delivered of a fresh evaluate_demand() without the edge, at the
-    same offer, design and other options, in signed units, never thresholded; it is not the traffic the
-    edge carried. ShortestPaths
-    gives reduction 0 without placing to an edge outside the static shortest-path support reachable from
-    the roster sources (no route can use it). CentralizedTE with a support solves every deletion afresh; Pinned
-    replays the same program under each deletion. workers as evaluate_pairs
-    (NGRAPH_CORE_SENSITIVITY_THREADS). Only ShortestPaths reads the cache, and each placed deletion uses a
-    new Eligibility uid, so a frozen cache raises ShortestPathCacheMiss there.
-    A failed deletion fails the call (the lowest failing candidate's exception, no partial result); a
-    supplied ShortestPathCache then behaves as the ShortestPathCache docstring states.
+    Evaluates one demand on an otherwise empty network, and again without each edge that could
+    matter. delivery_reduction is the baseline's delivery minus the delivery without the edge,
+    at the same offer and design. It is not the load of the edge, because traffic can move, and
+    it can be negative.
+
+    For CentralizedTE with OPTIMIZED sources, without a support and a tunnel count, only edges
+    that carry flow in the baseline have an entry; removing any other changes nothing. For all
+    other configurations every allowed edge has one, including edges of capacity 0. Pinned
+    replays its program without the edge, and all other models compute routes again.
+
+    workers is the number of threads. If it is None, the default is 1 with a supplied cache and
+    otherwise the environment variable NGRAPH_CORE_SENSITIVITY_THREADS, or 1. A frozen cache
+    raises ShortestPathCacheMiss when routes have to be computed without an edge. If any
+    evaluation fails, the call raises the error of the lowest EdgeId that failed and returns no
+    partial result.
     """
 
 def evaluate_pairs(
@@ -2938,21 +2903,18 @@ def evaluate_pairs(
     workers: typing.SupportsIndex | None = None,
 ) -> list[PlacementResult]:
     """
-    evaluate_demand() for each (sources, destinations) pair, results in pair order. Pair i uses
-    options.eligibility intersected with per_pair_eligibility[i] (None entries allowed; a given sequence has one entry per pair,
-    also when empty). workers >= 1; None uses 1 with a supplied cache or an unset
-    NGRAPH_CORE_BATCH_THREADS. Otherwise the variable must specify an integer in [1, 4096].
-    All checks finish before evaluation workers start: the arguments first, then each pair
-    completely in pair order, so the error of the lowest failing pair is raised. First-pass tunnel
-    searches run in parallel under one GIL release, before any lease or gate. Pinned is rejected
-    (`evaluate_pairs does not accept Pinned`: a program has fixed endpoints);
-    an empty batch returns [].
-    Caches: a supplied building cache needs workers == 1; a frozen cache is shared by every worker
-    (pass workers explicitly), and its ShortestPathCacheMiss reaches the caller unchanged (the lowest failing
-    pair's). An intersection that differs from both operands gets a new Eligibility uid, which a
-    frozen cache cannot hold: pass the combined per-pair values with eligibility None, or a common value
-    that contains them.
-    A failed call raises; a supplied ShortestPathCache then behaves as the ShortestPathCache docstring states.
+    Evaluates each (sources, destinations) pair on its own otherwise empty network and returns
+    the results in the order of the pairs. Pinned is refused, because a program has fixed
+    endpoints.
+
+    per_pair_eligibility has one Eligibility or None per pair and is combined with
+    options.eligibility. The combination can be a new value, which a frozen cache does not
+    contain. With a frozen cache, combine the masks before you fill it and pass them here alone.
+
+    workers is the number of threads. If it is None, the default is 1 with a supplied cache and
+    otherwise the environment variable NGRAPH_CORE_BATCH_THREADS, an integer from 1 to 4096, or
+    1. A building cache allows only one worker. If any pair fails, the call raises the error of
+    the first one that failed and returns no partial result.
     """
 
 def ksp(
@@ -2962,16 +2924,13 @@ def ksp(
     options: KspOptions,
 ) -> list[tuple[int, Path]]:
     """
-    The k shortest simple source -> destination paths over the eligible edges (only those with residual >= 1 when
-    a residual is given; an edge of capacity 0 is searched like any other) -> [(cost, Path)], each hop
-    a single edge. Order: lowest cost; then, under a HIGHER_* tie_break only, the highest bottleneck
-    (the smallest edge score along the path); then fewest hops; then the smallest EdgeId
-    sequence. The result is the first k paths of that order
-    within the inclusive cost ceiling. A wrong type raises TypeError; structural, range and combination
-    defects raise ValueError. Validated in this order before any work: source and
-    destination in range, source == destination, k >= 1, the ceiling, the residual (length, then every
-    entry), a foreign Eligibility. An excluded endpoint, no static route under a CostStretch ceiling, or
-    no path gives [].
+    The k shortest paths from source to destination that visit no node twice, as [(cost, Path)].
+    Each hop is a single edge.
+
+    The paths are ordered by cost, then under a HIGHER_* tie_break by the larger bottleneck,
+    then by fewer hops, then by the smaller sequence of EdgeIds. The list is shorter than k if
+    there are fewer paths within the cost ceiling, and empty if there are none or an endpoint is
+    excluded. Raises TypeError for a wrong type and ValueError for any other invalid argument.
     """
 
 def place_priority(
@@ -2988,7 +2947,17 @@ def place_priority(
     outputs: OutputOptions | None = None,
 ) -> PriorityPlacement:
     """
-    Place one resolved priority by whole-unit Webster turns. Graph-aligned service and reservable budgets default independently to graph capacities. Program capture exposes the installed tunnels and physical-set plans and retains forwarding for replay.
+    Places the claims of one priority fairly, one unit at a time. The next unit goes to the
+    claim with the smallest (2 * received + 1) / (2 * offer), so the claims fill in proportion
+    to their offers until something limits them. Ties go to the lower rank.
+
+    claims and lsp_sets map ranks, which are nonnegative integers, to Claim and LspSet values.
+    service and reservable are the free capacity and the reservable bandwidth per EdgeId, by
+    default the capacities of the graph. The result contains what remains of both; pass them to
+    the call for the next priority.
+
+    With OutputOptions(program=True) the result also keeps the forwarding, so that
+    replay_forwarding can use it to study a failure.
     """
 
 def replay_forwarding(
@@ -3005,7 +2974,21 @@ def replay_forwarding(
     | None = None,
 ) -> tuple[ForwardingDelivery, ...]:
     """
-    Deliver fixed injections through installed programs without recomputation or reservations. Rows share a full link by highest averages, with ties in input order. Down is a graph Eligibility. local_repair and switchover list the enabled NodeIds. Capacities are available units in EdgeId order (None: graph capacities); zero alone triggers no reaction. A captured PriorityPlacement is also accepted. It delivers in claim rank order, splitting shared sets' original entitlements once.
+    Sends fixed amounts of traffic over installed programs after a failure, without computing
+    routes, admitting traffic again or changing a ledger. replays is a sequence of
+    ForwardingReplay values or a PriorityPlacement that was captured with
+    OutputOptions(program=True). Returns one ForwardingDelivery per replay, or per claim in rank
+    order.
+
+    down is an Eligibility that excludes the failed nodes and edges. Only the devices you name
+    react. A router in local_repair stops using its failed next hops as long as another one is
+    left, and a head in switchover withdraws its tunnels that cross a failed element. Everything
+    else forwards as before and loses the traffic that reaches the failure.
+
+    capacities gives the available units per EdgeId, at most the capacity of the edge, which is
+    the default. An edge that is only set to 0 there drops traffic, but no device reacts to it.
+    Replays that meet on a full edge share it by highest averages, with ties in the order of the
+    replays.
     """
 
 def resolve_to_paths(
@@ -3017,13 +3000,14 @@ def resolve_to_paths(
     max_paths: typing.SupportsIndex | None = None,
 ) -> list[Path]:
     """
-    The source -> destination walks of a DAG -> [Path], in increasing (cost, hops, edge-id sequence):
-    a hop costs its cheapest member and is keyed by its lowest member id. split_parallel_edges = False
-    keeps every parallel member of a (u, v) pair in one hop (members ascending); True gives one path
-    per member combination, sorted by that path's own (cost, hops, edge-id sequence). max_paths
-    (>= 1) truncates; None lists every walk.
-    ValueError: a DAG of another graph, source or destination out of range, source == destination,
-    max_paths < 1. An endpoint outside the DAG, or no walk, gives [].
+    Lists the paths from source to destination in a DAG, ordered by cost, number of hops and
+    sequence of EdgeIds.
+
+    By default, parallel edges stay together in one hop, which counts with its cheapest cost and
+    its lowest EdgeId. With split_parallel_edges=True every combination of parallel edges is a
+    separate path. max_paths keeps the first paths of the order. The list is empty if the DAG
+    has no such path. Raises ValueError for a DAG of another graph, endpoints that are out of
+    range or equal, and max_paths below 1.
     """
 
 def spf(
@@ -3034,22 +3018,17 @@ def spf(
     options: SpfOptions,
 ) -> SpfResult:
     """
-    Shortest paths from the roots for FORWARD, or to the roots for REVERSE (one NodeId or a sequence;
-    every root at distance 0), over the eligible edges (only those with positive residual when
-    a residual is given; an edge of capacity 0 is searched like any other) -> SpfResult. Without
-    targets every reachable node gets its distance: costs and the full DAG of tight edges (the edges
-    on some shortest walk; one per (u, v) pair with parallel_edges = False). With targets the search
-    stops at the nearest targets' cost:
-    target_cost and the DAG of the walks between the roots and a nearest target (for REVERSE, from
-    the target to a root, in the edges' own direction);
-    with multipath = False, instead the canonical single path, the walk minimising (cost, -bottleneck
-    under a HIGHER_* tie_break, hops, EdgeId sequence). Validated in this order before any work
-    (ValueError): the roots (non-empty, ids in range), the targets (the same), a node in both sets,
-    multipath = False without targets, a HIGHER_* tie_break with multipath and parallel_edges both
-    True ('spf tie_break requires multipath=False or parallel_edges=False'), the residual (length,
-    then every entry in [0, edge_capacity_units]),
-    a foreign Eligibility. Excluded roots and targets are skipped; all roots
-    excluded gives an empty result.
+    Finds the shortest paths from a set of roots, or to them with Direction.REVERSE. roots is a
+    node ID or a sequence of them, all at distance 0.
+
+    Without targets the result has the distance of every node and all the shortest routes. With
+    targets the search stops at the nearest ones, and the result has their distance and the
+    routes to them. With multipath=False it has a single path: the first by cost, then under a
+    HIGHER_* tie_break by the larger bottleneck, then by fewer hops, then by the smaller
+    sequence of EdgeIds.
+
+    Excluded roots and targets are skipped, and if all the roots are excluded the result is
+    empty. Raises TypeError for a wrong type and ValueError for any other invalid argument.
     """
 
 @typing.overload
@@ -3058,18 +3037,17 @@ def to_units(
     resolution: int | float | numpy.integer | numpy.floating,
 ) -> int:
     """
-    Physical value(s) to whole units of the resolution q: each input is read as its binary64 value b,
-    and the result is floor(b/q). Converted back, a result differs from b by an error in (-q, 0].
-    float32 widens exactly; integers become the nearest double, ties to even, so an integer above 2^53
-    can change before the rounding (2^53+1 at q=1 gives 2^53).
-    A scalar or 0-d array gives an int; a sequence or 1-d array gives an int64 array. Negative
-    zero gives 0. NaN, infinity, negative values, positive values below q, integers too large for NumPy and results
-    at or above 2^62 units raise ValueError. A bool, string, wrong dtype/rank or type other
-    than int, float or NumPy numbers raises TypeError; int/float subclasses use stored values.
-    A masked entry raises TypeError. An invalid vector entry identifies its index.
-    q must be a power of two in [2^-32, 2^32]: a float, NumPy float or integer (another type
-    raises TypeError, an integer beyond the float range ValueError).
-    Round a demand once, then split whole units.
+    Converts physical values to whole units of the resolution, rounding down. A scalar gives an
+    int, and a sequence or a 1-dimensional array gives an int64 array. Convert a demand once and
+    split the units, because converting its parts separately rounds each of them down.
+
+    Each input is read as a 64-bit float, so integers above 2^53 can change before they are
+    divided. Raises ValueError for NaN, infinity, negative values, positive values smaller than
+    one unit and results of 2^62 units or more, and TypeError for a bool, a masked entry or any
+    type other than int, float and NumPy numbers. For a vector the message names the index of
+    the entry.
+
+    resolution is a power of two in [2^-32, 2^32].
     """
 
 @typing.overload
@@ -3086,5 +3064,8 @@ def to_units(
 UNREACHABLE: int = 9223372036854775807
 
 def import_files() -> tuple[pathlib.Path, ...]:
-    """Absolute origin paths of the loaded package and native extension, in that order."""
+    """
+    The absolute paths of the package and of the native extension that Python loaded, in this
+    order.
+    """
     ...

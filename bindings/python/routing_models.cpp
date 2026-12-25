@@ -122,33 +122,32 @@ CostStretch cost_stretch_of(const py::object& factor) {
 } // namespace
 
 void register_routing(py::module_& m) {
-  py::class_<AbsoluteCost>(m, "AbsoluteCost", "Cost ceiling: an absolute, inclusive path-cost budget (cost >= 0).")
+  py::class_<AbsoluteCost>(m, "AbsoluteCost", "A cost ceiling: paths that cost at most this amount are accepted.")
       .def(py::init([](const py::object& cost) {
              return AbsoluteCost {integer_value(cost, std::numeric_limits<Cost>::min(), std::numeric_limits<Cost>::max(),
                                              "AbsoluteCost cost")};
            }),
-           py::arg("cost"), "AbsoluteCost(cost): a 64-bit integer budget in cost units (checked >= 0 where it is used)")
-      .def_property_readonly("cost", int_reader(&AbsoluteCost::cost), "the budget: a path qualifies when its cost is at most this")
+           py::arg("cost"), "cost is an integer. A negative one is refused where the ceiling is used.")
+      .def_property_readonly("cost", int_reader(&AbsoluteCost::cost), "the largest cost that is accepted")
       .def("__eq__", [](const AbsoluteCost& a, const py::object& b) { return py::isinstance<AbsoluteCost>(b) && a == b.cast<AbsoluteCost>(); })
       .def("__hash__", [](const AbsoluteCost& a) { return hash_int(objects_tuple({str_object("AbsoluteCost"), int_object(a.cost)})); })
       .def("__repr__", [](const AbsoluteCost& a) { return "AbsoluteCost(" + std::to_string(a.cost) + ")"; });
 
   py::class_<CostStretch>(m, "CostStretch",
-                      "Cost ceiling: a path qualifies when cost * d <= n * base, exactly, where n/d is the factor as\n"
-                      "one reduced fraction and base the static shortest cost under the Eligibility (T1: the smallest\n"
-                      "over all roster heads).")
+                      "A cost ceiling relative to the shortest path: paths that cost at most factor times the\n"
+                      "shortest cost are accepted. The comparison is exact. The shortest cost counts all allowed\n"
+                      "edges, including full ones and those of capacity 0. For DistributedTE it is the smallest one\n"
+                      "of all the heads.")
       .def(py::init([](const py::object& factor) { return cost_stretch_of(factor); }), py::arg("factor"),
-           "CostStretch(factor): in this order, a bool (or numpy.bool_) raises TypeError; a fractions.Fraction\n"
-           "is taken as it is; an integer, NumPy integer or any __index__ object is n/1 exactly;\n"
-           "anything else raises TypeError. Then a reduced numerator outside [-2^63, 2^63) or denominator\n"
-           "outside [1, 2^63) raises ValueError. A factor below 1 is valid here and refused where the\n"
-           "ceiling is used.")
+           "factor is an integer or a fractions.Fraction. A float raises TypeError: write Fraction(6, 5)\n"
+           "for 1.2. The reduced numerator and denominator must fit in 64 bits. A factor below 1 is\n"
+           "refused where the ceiling is used.")
       .def_property_readonly(
           "factor",
           [](const CostStretch& a) {
             return fraction_object(py::module_::import("fractions").attr("Fraction"), a.numerator(), a.denominator());
           },
-          "the factor as a fractions.Fraction (built on each access)")
+          "the factor as a reduced fractions.Fraction")
       .def("__eq__", [](const CostStretch& a, const py::object& b) { return py::isinstance<CostStretch>(b) && a == b.cast<CostStretch>(); })
       .def("__hash__",
            [](const CostStretch& a) {
@@ -159,23 +158,22 @@ void register_routing(py::module_& m) {
       });
 
   py::class_<TunnelCount>(m, "TunnelCount",
-                      "The tunnel count of T1 (DistributedTE) and T2, per head: per_head in [1, 10000] (checked when a\n"
-                      "policy or an evaluator uses it). up_to=True (T2 only; T1 rejects it): one common count k in\n"
-                      "1..per_head for every head. Maximize the ordinary live-share score, capped at the live heads'\n"
-                      "design shares. Break ties by fewest marked planned units with last_resort, then smallest count.\n"
-                      "This does not promise whole-demand lossless delivery.")
+                      "The number of tunnels per head, from 1 to 10000.\n"
+                      "\n"
+                      "With up_to=True, which only CentralizedTE accepts, the controller chooses one count from 1\n"
+                      "to per_head for all heads. It takes the count whose tunnels carry the most of the design\n"
+                      "demand without loss. Among equal counts it prefers the one with the fewest planned units on\n"
+                      "last-resort edges and then the smallest. The choice does not promise that the whole design\n"
+                      "demand fits.")
       .def(py::init([](const py::object& count, StrictBool up_to) {
              return TunnelCount {integer_value(count, std::numeric_limits<std::int64_t>::min(),
                                             std::numeric_limits<std::int64_t>::max(), "TunnelCount per_head"),
                              up_to};
            }),
            py::arg("per_head"), py::kw_only(), py::arg("up_to") = StrictBool {false},
-           "TunnelCount(per_head, *, up_to=False): a 64-bit integer per_head (a bool, a float or None raises\n"
-           "TypeError and an integer outside 64 bits ValueError here; [1, 10000] is checked where it is\n"
-           "used) and a bool")
-      .def_property_readonly("per_head", int_reader(&TunnelCount::per_head), "the tunnels per head (the largest count for up_to)")
-      .def_readonly("up_to", &TunnelCount::up_to, "True (T2 only): maximize the ordinary live-share score over counts from 1 to per_head.\n"
-                    "Break ties by fewest marked planned units with last_resort, then smallest count.")
+           "per_head is an integer. The range [1, 10000] is checked where the count is used.")
+      .def_property_readonly("per_head", int_reader(&TunnelCount::per_head), "the number of tunnels per head, or the largest one with up_to")
+      .def_readonly("up_to", &TunnelCount::up_to, "whether the controller may choose a smaller common count")
       .def("__eq__", [](const TunnelCount& a, const py::object& b) { return py::isinstance<TunnelCount>(b) && a == b.cast<TunnelCount>(); })
       .def("__hash__", [](const TunnelCount& a) {
         return hash_int(objects_tuple({str_object("TunnelCount"), int_object(a.per_head), py::bool_(a.up_to)}));
@@ -185,14 +183,17 @@ void register_routing(py::module_& m) {
       });
 
   py::class_<ShortestPaths>(m, "ShortestPaths",
-                       "Routing like IGP forwarding (OSPF, IS-IS routers) on each roster source's static shortest-path\n"
-                       "DAG (read from the ShortestPathCache; the route choice is applied when the program is prepared:\n"
-                       "a positive place of an epoch without one, or any replace or evaluate), fixed for the epoch;\n"
-                       "one record per roster source. EQUAL (ECMP, the default) and WEIGHTED\n"
-                       "(WCMP) pool the sources (source allocation EQUAL): where their routes meet, a router splits\n"
-                       "their traffic once. OPTIMIZED is a controller on the union of those routes (source allocation\n"
-                       "OPTIMIZED by default, or EQUAL). An edge of capacity 0 stays in the DAG: EQUAL still sends it\n"
-                       "its share, which it cannot carry, and WEIGHTED gives it weight 0.")
+                       "Routing over shortest paths, as routers with an interior gateway protocol such as OSPF or\n"
+                       "IS-IS do it. Each source sends to its nearest destinations.\n"
+                       "\n"
+                       "EQUAL allocation, the default, is ECMP and WEIGHTED is WCMP. Both divide the total equally\n"
+                       "among the sources, and a router that several sources reach splits their traffic together.\n"
+                       "OPTIMIZED is a controller that may use only these shortest routes.\n"
+                       "\n"
+                       "Capacity does not affect which routes are the shortest. EQUAL sends an edge of capacity 0\n"
+                       "its share, which is lost or stops admission, and WEIGHTED gives such an edge weight 0. The\n"
+                       "routes and weights are prepared by the first positive place of an epoch and by every replace\n"
+                       "and evaluate.")
       .def(py::init([](RouteAllocation allocation, std::optional<SourceAllocation> source_allocation,
                        std::optional<WeightBasis> weight_basis, const py::object& edge_weights, RouteTieBreak tie_break,
                        StrictBool multipath, StrictBool parallel_edges) {
@@ -210,33 +211,38 @@ void register_routing(py::module_& m) {
            py::arg("source_allocation") = py::none(), py::arg("weight_basis") = py::none(),
            py::arg("edge_weights") = py::none(), py::arg_v("tie_break", RouteTieBreak::FewerHops, "RouteTieBreak.FEWER_HOPS"),
            py::arg("multipath") = StrictBool {true}, py::arg("parallel_edges") = StrictBool {true},
-           "ShortestPaths(*, allocation=EQUAL, source_allocation=None, weight_basis=None, edge_weights=None,\n"
-           "tie_break=FEWER_HOPS, multipath=True, parallel_edges=True): ShortestPaths() is ECMP.\n"
-           "source_allocation None resolves to EQUAL for EQUAL and WEIGHTED (the only allowed value) and to\n"
-           "OPTIMIZED for OPTIMIZED; weight_basis (WEIGHTED only; None: CAPACITY) and edge_weights (one\n"
-           "integer per edge, given exactly when weight_basis=EXPLICIT; one array shared by every policy\n"
-           "built from this model). The combination is checked when a policy or an evaluator uses the model\n"
-           "(ValueError, in the order of the model matrix). Here, a value of the wrong type (a multipath or parallel_edges that\n"
-           "is not a bool, an enumeration of another class, an edge_weights that is not a 1-D sequence of\n"
-           "integers or has a bool or a float entry) raises TypeError, and an edge_weights entry beyond\n"
-           "int64 ValueError.")
-      .def_property_readonly("allocation", field_object(&ShortestPaths::allocation), "the RouteAllocation: EQUAL, WEIGHTED or OPTIMIZED")
+           "ShortestPaths() without arguments is ECMP over all shortest paths.\n"
+           "\n"
+           "source_allocation is EQUAL for EQUAL and WEIGHTED allocation. For OPTIMIZED it is OPTIMIZED\n"
+           "by default or EQUAL. weight_basis applies to WEIGHTED and is CAPACITY by default;\n"
+           "edge_weights, one integer in [0, 2^62) per edge in EdgeId order, is required with EXPLICIT\n"
+           "and refused otherwise.\n"
+           "\n"
+           "With multipath=False each source uses one path, and with parallel_edges=False one edge per\n"
+           "pair of nodes. tie_break chooses among them. A HIGHER_* rule needs one of the two to be\n"
+           "False, and several sources with multipath=False need FEWER_HOPS.\n"
+           "\n"
+           "A wrong type raises TypeError here. The combination is checked, with ValueError, when a\n"
+           "policy or an evaluator uses the model.")
+      .def_property_readonly("allocation", field_object(&ShortestPaths::allocation), "EQUAL, WEIGHTED or OPTIMIZED")
       .def_property_readonly("source_allocation", optional_field(&ShortestPaths::source_allocation),
-                    "the SourceAllocation, or None (a policy's config: resolved to the allocation's default)")
+                    "the source allocation, or None if it was not given; the config of a policy shows the default")
       .def_property_readonly("weight_basis", optional_field(&ShortestPaths::weight_basis),
-                    "the WeightBasis, or None (a policy's config: CAPACITY resolved for WEIGHTED)")
+                    "the source of the WEIGHTED weights, or None if it was not given; the config of a policy\n"
+                    "shows the default")
       .def_property_readonly(
           "edge_weights",
           [](const ShortestPaths& sp) -> py::object {
             if (!sp.edge_weights) return py::none();
             return amounts_tuple(*sp.edge_weights);
           },
-          "the explicit weights (one int per edge, a tuple), or None")
-      .def_property_readonly("tie_break", field_object(&ShortestPaths::tie_break), "the RouteTieBreak of equal-cost choices")
+          "the EXPLICIT weights as a tuple with one integer per edge, or None")
+      .def_property_readonly("tie_break", field_object(&ShortestPaths::tie_break), "the rule for choosing among routes of equal cost")
       .def_readonly("multipath", &ShortestPaths::multipath,
-                    "True: every equal-cost route; False: one canonical path per roster source toward the destination set")
+                    "True: use every route of equal cost; False: use one path per source")
       .def_readonly("parallel_edges", &ShortestPaths::parallel_edges,
-                    "True: every eligible parallel edge; False: one per (u, v) pair by the tie rule")
+                    "True: use all the parallel edges of a route; False: use one per pair of nodes, chosen by\n"
+                    "cost and tie_break")
       .def("__repr__", [](const ShortestPaths& sp) {
         return "ShortestPaths(allocation=" + std::string(allocation_repr(sp.allocation)) + ", source_allocation=" +
                (sp.source_allocation ? source_allocation_repr(*sp.source_allocation) : "None") +
@@ -248,19 +254,23 @@ void register_routing(py::module_& m) {
 
   py::class_<DistributedTE>(
       m, "DistributedTE",
-      "T1: every head sets up its own strict tunnels by CSPF, no controller (like RSVP-TE head ends).\n"
-      "The design volume D is split equally over the roster heads and each head's share equally over its\n"
-      "tunnel_count.per_head tunnels; in round order (round j, heads ascending: entry_id j*H + i) each tunnel\n"
-      "keeps the allowed links whose unreserved capacity (the ledger's, minus the holds of every other\n"
-      "owner and of this setup's earlier tunnels) is at least max(request, min_unreserved_bandwidth) (a\n"
-      "request of 0 with a minimum of 0 has no filter). Among paths within the ceiling, prefer fewer\n"
-      "last_resort edges, then lower cost, then use tie_break. A tunnel comes up holding exactly\n"
-      "its request on every link (UP), or stays down\n"
-      "holding nothing: INSUFFICIENT_BANDWIDTH (no path passes the filter) or COST_CEILING_EXCEEDED (the cheapest exceeds\n"
-      "cost_ceiling: AbsoluteCost is inclusive; CostStretch(f) is f times the smallest static shortest cost over\n"
-      "all roster heads). Keep the unmarked setup if it admits more under LOSSLESS or delivers more\n"
-      "under LOSSY. Traffic enters equally at the heads and splits equally over each head's up\n"
-      "tunnels; a head with no tunnel up loses its share. Holds never police traffic.")
+      "Tunnels that each source sets up for itself, like the head ends of RSVP-TE. This model is\n"
+      "called T1.\n"
+      "\n"
+      "The design demand is divided equally among the heads and then among the tunnels of each\n"
+      "head, which gives the bandwidth that each tunnel requests. In turns, each head searches a\n"
+      "path for its next tunnel over the links that have at least that much unreserved bandwidth,\n"
+      "and at least min_unreserved_bandwidth. A tunnel that finds a path within cost_ceiling comes\n"
+      "up and holds its request on every link. Otherwise it stays down and holds nothing until the\n"
+      "tunnels are set up again.\n"
+      "\n"
+      "The offer is divided equally among the heads and then among the tunnels of each head that\n"
+      "are up. A head without one loses its share. A tunnel can carry more than it holds, since\n"
+      "holds only affect the setup of tunnels.\n"
+      "\n"
+      "With last_resort, a path with fewer marked edges is preferred to a cheaper one. If the\n"
+      "tunnels found without marks admit more under LOSSLESS, or deliver more under LOSSY, they are\n"
+      "used instead.")
       .def(py::init([](const TunnelCount& tunnels, const py::object& cost_ceiling, const py::object& min_unreserved,
                        RouteTieBreak tie_break, StrictBool parallel_edges, const py::object& last_resort) {
              DistributedTE ca;
@@ -277,32 +287,33 @@ void register_routing(py::module_& m) {
            py::arg("min_unreserved_bandwidth") = 0,
            py::arg_v("tie_break", RouteTieBreak::FewerHops, "RouteTieBreak.FEWER_HOPS"),
            py::arg("parallel_edges") = StrictBool {true}, py::arg("last_resort") = py::none(),
-           "DistributedTE(tunnel_count, *, cost_ceiling=None, min_unreserved_bandwidth=0, tie_break=FEWER_HOPS,\n"
-           "parallel_edges=True, last_resort=None): the fields are checked when a policy is built with them (the count in\n"
-           "[1, 10000] and exact, the ceiling, min_unreserved_bandwidth in [0, 2^62) units). tie_break and\n"
-           "parallel_edges are the CSPF choice, scored on unreserved bandwidth. Here, a\n"
-           "min_unreserved_bandwidth outside 64 bits raises ValueError; one of the wrong type, a tunnel_count\n"
-           "that is not a TunnelCount, a ceiling of the wrong class, a parallel_edges that is not a bool and an\n"
-           "unknown keyword raise TypeError. last_resort is an edge-only Eligibility of the policy's graph;\n"
-           "the excluded edges there are ranked last, not removed.")
+           "tunnel_count is a TunnelCount without up_to. cost_ceiling is an AbsoluteCost, a CostStretch\n"
+           "or None. min_unreserved_bandwidth is a number of units in [0, 2^62) that a link must have\n"
+           "free to be used; it is never held. tie_break and parallel_edges choose among paths of equal\n"
+           "cost by the unreserved bandwidth. last_resort is an Eligibility that excludes only edges;\n"
+           "these edges are used last and not forbidden.\n"
+           "\n"
+           "A wrong type raises TypeError here. The values are checked, with ValueError, when a policy\n"
+           "or an evaluator uses the model.")
       .def_property_readonly("last_resort", [](const DistributedTE& ca) { return optional_shared(ca.last_resort); },
-                             "the edge-only Eligibility that marks last-resort edges, or None")
+                             "the Eligibility whose excluded edges are used last, or None")
       .def_property_readonly(
           "tunnel_count", [](const DistributedTE& ca) { return typed_object(ca.tunnel_count); },
-          "the tunnel count per head (a TunnelCount)")
+          "the number of tunnels per head")
       .def_property_readonly(
           "cost_ceiling",
           [](const DistributedTE& ca) -> py::object {
             if (!ca.cost_ceiling.has_value()) return py::none();
             return std::visit([](const auto& x) { return object_of(x); }, *ca.cost_ceiling);
           },
-          "the inclusive route cost ceiling (AbsoluteCost or CostStretch); None: no ceiling")
+          "the AbsoluteCost or CostStretch that limits the cost of a path, or None")
       .def_property_readonly("min_unreserved_bandwidth", int_reader(&DistributedTE::min_unreserved_bandwidth),
-                    "units in [0, 2^62): a search minimum only (each attempt keeps the links with at least\n"
-                    "max(request, this) unreserved units), never a reservation")
-      .def_property_readonly("tie_break", field_object(&DistributedTE::tie_break), "the RouteTieBreak of the CSPF choice")
+                    "the unreserved units that a link needs to be considered, even if a tunnel requests less;\n"
+                    "never held")
+      .def_property_readonly("tie_break", field_object(&DistributedTE::tie_break), "the rule for choosing among paths of equal cost")
       .def_readonly("parallel_edges", &DistributedTE::parallel_edges,
-                    "True: every eligible parallel edge; False: one per (u, v) pair by the tie rule")
+                    "True: consider all parallel edges; False: consider one per pair of nodes, chosen by\n"
+                    "last-resort mark, cost and tie_break")
       .def("__repr__", [](const DistributedTE& ca) {
         std::string ceiling = "None";
         if (ca.cost_ceiling.has_value()) {
@@ -316,35 +327,26 @@ void register_routing(py::module_& m) {
       });
 
   py::class_<CentralizedTE>(m, "CentralizedTE",
-                     "Routing: an ideal central controller that sees the whole network, or only a support DAG. It takes\n"
-                     "no route choice, and its source_allocation is required.\n"
-                     "Without tunnel_count: a positive place maximizes delivery up to what the policy\n"
-                     "already delivers plus this call's request (delivered() + offer; what an earlier call could not\n"
-                     "place is not requested again). Minimize marked edge use before ordinary cost.\n"
-                     "evaluate and replace solve their whole offer afresh, and forward\n"
-                     "sends its offer over the installed paths without a solve. A solve runs over the eligible graph,\n"
-                     "or exactly over `support` (a\n"
-                     "PredecessorDAG of the policy's graph, trimmed to the walks from the sources to the allowed\n"
-                     "destinations under the Eligibility; every other edge carries nothing), on the free capacity\n"
-                     "plus its own allocation: it may move its own traffic, never another's. OPTIMIZED: the controller\n"
-                     "chooses how much enters at each source. EQUAL: every roster source sends its round-robin share\n"
-                     "of the largest total whose shares all fit. WEIGHTED: highest-averages shares of the declared\n"
-                     "source_weights; zero weights receive nothing, and all-zero roster weights end NO_ACTIVE_WEIGHT\n"
-                     "on a positive live call. The program is the solve cut into paths per source, each a tunnel\n"
-                     "weighted by its amount; it keeps the declared weights for weighted sources and the solved\n"
-                     "supplies for optimized ones. A positive call on a network beyond the flow core's int32\n"
-                     "numbering raises ValueError (see FlowPolicy.place).\n"
-                     "With tunnel_count=TunnelCount(N) (T2; with support, every step uses only the support's edges\n"
-                     "allowed by the policy's mask): a controller (like a PCE) lays out, for every live head (one\n"
-                     "reaching a destination over links with free capacity >= 1; the other heads are dead and lose\n"
-                     "their share), N single-path tunnels with one common whole-unit planned bandwidth: first as\n"
-                     "large as possible (U), then capped for a finite design (u). At that size minimize marked\n"
-                     "edge traversals, then ordinary cost, then the headroom penalty if prefer_headroom=True.\n"
-                     "TunnelCount(L, up_to=True) selects a common count up to L by the best ordinary live-share\n"
-                     "score, then fewest marked planned units, then smallest count. If the policy without marks\n"
-                     "admits more (LOSSLESS) or delivers more (LOSSY), its ordinary layout and count are used.\n"
-                     "This does not guarantee whole-demand lossless delivery. Traffic splits equally over the\n"
-                     "heads and over each head's tunnels. Planned bandwidth is never held.")
+                     "A controller that sees the whole network and can use any route, or only the edges of\n"
+                     "support.\n"
+                     "\n"
+                     "Without tunnel_count it finds the flow that delivers the most, up to the offer, at the\n"
+                     "lowest total cost. It can move its own earlier traffic but not that of other policies.\n"
+                     "source_allocation decides whether it may choose how much each source sends (OPTIMIZED) or\n"
+                     "has to divide the total equally (EQUAL) or by source_weights (WEIGHTED). A place solves for\n"
+                     "the amount already delivered plus the new offer. Its program contains one tunnel for each\n"
+                     "path of the solution.\n"
+                     "\n"
+                     "With tunnel_count the model is called T2. The controller gives every head the same number of\n"
+                     "tunnels, all of one common size: the largest whole number of units at which all of them fit,\n"
+                     "or less if the design demand needs less. It then chooses the paths with the lowest total\n"
+                     "cost and, with prefer_headroom, the most even use of the links. Traffic is divided equally\n"
+                     "among the heads and among the tunnels of each head. A head without a path of free capacity\n"
+                     "gets no tunnels and loses its share. The planned size is never held.\n"
+                     "\n"
+                     "last_resort marks edges to be used only when needed: the use of marked edges is minimized\n"
+                     "before cost. If T2 would admit or deliver less because of the marks, it uses the result\n"
+                     "without them.")
       .def(py::init([](SourceAllocation source_allocation, const py::object& source_weights, const py::object& support, const py::object& tunnels,
                        StrictBool prefer_headroom, const py::object& last_resort) {
              CentralizedTE gl(source_allocation);
@@ -364,34 +366,34 @@ void register_routing(py::module_& m) {
            py::kw_only(), py::arg("source_allocation"), py::arg("source_weights") = py::none(), py::arg("support") = py::none(),
            py::arg("tunnel_count") = py::none(), py::arg("prefer_headroom") = StrictBool {false},
            py::arg("last_resort") = py::none(),
-           "CentralizedTE(*, source_allocation, source_weights=None, support=None, tunnel_count=None, prefer_headroom=False, last_resort=None):\n"
-           "source_allocation is required (EQUAL, OPTIMIZED or WEIGHTED; None or a missing argument raises TypeError).\n"
-           "WEIGHTED requires source_weights and no tunnel_count: one integer per graph node in [0, 2^62),\n"
-           "copied once and exposed as an immutable tuple. Other source allocations refuse source_weights.\n"
-           "support a PredecessorDAG of the policy's graph (checked when a policy is built with it: `support\n"
-           "belongs to another graph`) or None for every eligible edge; tunnel_count a TunnelCount (T2;\n"
-           "the count in [1, 10000] is checked when a policy is built with it) or None; prefer_headroom (T2\n"
-           "only; True without tunnel_count raises `prefer_headroom requires tunnel_count` when a policy is\n"
-           "built with it): the headroom penalty as T2's objective after route cost. last_resort is an edge-only\n"
-           "Eligibility of the policy's graph; minimize use of its excluded edges before ordinary route cost.")
+           "source_allocation is required. WEIGHTED needs source_weights, one integer in [0, 2^62) per\n"
+           "node of the graph, of which only those of the sources are used. T2 with several sources\n"
+           "needs EQUAL.\n"
+           "\n"
+           "support is a PredecessorDAG that restricts the controller to its edges. tunnel_count is a\n"
+           "TunnelCount and selects T2. prefer_headroom applies only to T2. last_resort is an\n"
+           "Eligibility that excludes only edges; these edges are used last and not forbidden.\n"
+           "\n"
+           "A wrong type raises TypeError here. The combination is checked, with ValueError, when a\n"
+           "policy or an evaluator uses the model.")
       .def_property_readonly("last_resort", [](const CentralizedTE& gl) { return optional_shared(gl.last_resort); },
-                             "the edge-only Eligibility that marks last-resort edges, or None")
-      .def_property_readonly("source_allocation", field_object(&CentralizedTE::source_allocation), "the SourceAllocation: EQUAL, OPTIMIZED or WEIGHTED")
+                             "the Eligibility whose excluded edges are used last, or None")
+      .def_property_readonly("source_allocation", field_object(&CentralizedTE::source_allocation), "EQUAL, OPTIMIZED or WEIGHTED")
       .def_property_readonly("source_weights", [](const CentralizedTE& gl) -> py::object {
         if (!gl.source_weights) return py::none();
         return amounts_tuple(*gl.source_weights);
-      }, "declared node-indexed source weights as an immutable tuple, or None")
+      }, "the declared weights as a tuple with one integer per node, or None")
       .def_property_readonly(
           "support",
           [](const CentralizedTE& gl) {
             return optional_shared(gl.support);
           },
-          "the supplied support (a PredecessorDAG), or None")
+          "the PredecessorDAG that limits the usable edges, or None")
       .def_property_readonly(
           "tunnel_count", [](const CentralizedTE& gl) { return optional_of(gl.tunnel_count); },
-          "T2's tunnel count per head (a TunnelCount), or None")
+          "the number of tunnels per head for T2, or None")
       .def_readonly("prefer_headroom", &CentralizedTE::prefer_headroom,
-                    "True: T2 minimizes the headroom penalty after route cost (T2 only)")
+                    "whether T2 spreads its tunnels over links of equal cost")
       .def("__repr__", [](const CentralizedTE& gl) {
         // The source allocation and every other field that is set.
         std::string out;
@@ -408,13 +410,14 @@ void register_routing(py::module_& m) {
       });
 
   py::class_<Pinned>(m, "Pinned",
-                     "Routing: forwarding over a given program, computing nothing (the program's endpoints must be\n"
-                     "the policy's). The policy's Eligibility repairs failures: a tunnel touching an excluded element is\n"
-                     "FAILED, a split route loses its excluded members, and the roster is rebuilt from the program's\n"
-                     "basis (a head that no longer reaches a destination leaves the equal pool). black_holes: the nodes\n"
-                     "and edges this Eligibility excludes are silent failures; the program is forwarded unchanged and\n"
-                     "traffic reaching them is dropped there (stale forwarding; None: no black holes). One record per\n"
-                     "program entry.")
+                     "Forwards over a program that already exists and computes no routes. The policy must have the\n"
+                     "same sources and destinations as the program.\n"
+                     "\n"
+                     "The policy's eligibility models a failure that the network has noticed. Tunnels that touch\n"
+                     "an excluded node or edge are withdrawn, branching routes lose their excluded edges, and a\n"
+                     "source that can no longer reach a destination leaves its share to the others. black_holes\n"
+                     "models a failure that nothing has reacted to. The program stays unchanged, and traffic that\n"
+                     "reaches an excluded element of this mask is lost there.")
       .def(py::init([](const std::shared_ptr<ForwardingProgram>& program, const std::shared_ptr<Eligibility>& black_holes) {
              if (!program) throw py::type_error("Pinned program must be a ForwardingProgram");
              Pinned p;
@@ -423,17 +426,17 @@ void register_routing(py::module_& m) {
              return p;
            }),
            py::arg("program"), py::kw_only(), py::arg("black_holes") = nullptr,
-           "Pinned(program, *, black_holes=None): a ForwardingProgram and an Eligibility of the same graph (both\n"
-           "kept by reference; checked when a policy is built with them)")
+           "program is a ForwardingProgram, and black_holes an Eligibility or None. Both must belong to\n"
+           "the graph of the policy, which is checked when a policy or an evaluator uses the model.")
       .def_property_readonly(
           "program", [](const Pinned& p) { return typed_shared(p.program); },
-          "the forwarded program (shared, immutable)")
+          "the program that is forwarded")
       .def_property_readonly(
           "black_holes",
           [](const Pinned& p) {
             return optional_shared(p.black_holes);
           },
-          "the black holes (an Eligibility), or None")
+          "the Eligibility whose excluded nodes and edges lose the traffic that reaches them, or None")
       .def("__repr__", [](const Pinned& p) {
         return "Pinned(tunnels=" + std::to_string(p.program->tunnels().size()) + ")";
       });

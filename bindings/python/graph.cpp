@@ -132,77 +132,83 @@ std::shared_ptr<Graph> make_graph(const py::object& num_nodes, const py::object&
 void register_graph(py::module_& m) {
   py::class_<Graph, std::shared_ptr<Graph>>(
       m, "Graph",
-      "Immutable directed multigraph on integer units (parallel edges and self-loops allowed). Edges are\n"
-      "given in input order and numbered by sorting on (source, cost, destination), ties kept in input\n"
-      "order: that number is the public EdgeId. input_positions()[e] is the input position of edge e.\n"
-      "Per-edge values use EdgeId order; incoming_edges() instead lists EdgeIds in incoming-slot order.\n"
-      "Costs are positive integers; capacities are int64 units of the explicit resolution q (a power of\n"
-      "two in [2^-32, 2^32]); physical capacities enter through to_units.")
+      "An immutable directed graph with integer capacities and costs. Parallel edges and self-loops\n"
+      "are allowed.\n"
+      "\n"
+      "The graph sorts its edges by source, cost, destination and position in the input. The rank\n"
+      "of an edge in this order is its EdgeId, which identifies it in masks, paths and results.\n"
+      "input_positions() maps EdgeIds back to the input.\n"
+      "\n"
+      "Capacities are whole numbers of units, where one unit is the resolution q, a power of two in\n"
+      "[2^-32, 2^32]. Use to_units to convert physical values. Costs are positive integers and do\n"
+      "not depend on q.")
       .def(py::init(&make_graph), py::arg("num_nodes"), py::arg("edge_sources"), py::arg("edge_destinations"),
            py::arg("edge_capacity_units"), py::arg("edge_costs"), py::arg("resolution"), py::kw_only(),
            py::arg("headroom_exempt_input_positions") = py::tuple(),
-           "Validates, in order, and reports the first defect: the resolution (a power of two in\n"
-           "[2^-32, 2^32]; a bool is a TypeError), the unit values (every capacity in [0, 2^62)), the array\n"
-           "shapes, zero or negative costs, the remaining bounds (endpoints in range, then the capacity\n"
-           "and cost sums below 2^62), then headroom_exempt_input_positions (zero-based positions in\n"
-           "the input arrays, not EdgeIds; duplicates allowed). The marked edges have zero T2 headroom\n"
-           "price but keep their cost, capacity and eligibility. Empty means every edge contributes.\n"
-           "A value of a wrong type (a bool or a float for an integer, a\n"
-           "non-sequence, an array of another rank or dtype) raises TypeError, a value outside its domain\n"
-           "ValueError. Integers are read without narrowing, so the error does not depend on how the\n"
-           "input is represented.")
-      .def("uid", &Graph::uid, "process-unique id (never reused)")
-      .def("resolution", &Graph::resolution, "the resolution q (units of capacity)")
-      .def("num_nodes", &Graph::num_nodes, "N: node ids are 0 .. N - 1")
-      .def("num_edges", &Graph::num_edges, "E: EdgeIds are 0 .. E - 1")
+           "Builds a graph from arrays with one entry per edge. Capacities are in units, each in [0,\n"
+           "2^62), and costs are at least 1. The sum of the capacities and the sum of the costs must be\n"
+           "below 2^62. headroom_exempt_input_positions lists positions in the input arrays, not\n"
+           "EdgeIds, of edges that T2's headroom objective ignores.\n"
+           "\n"
+           "A wrong type, including a bool or a float in place of an integer, raises TypeError, and a\n"
+           "value outside its range raises ValueError. If the input has several defects, the first is\n"
+           "reported in this order: resolution, capacities, array shapes, costs below 1, node IDs, sums,\n"
+           "headroom_exempt_input_positions.")
+      .def("uid", &Graph::uid, "a number that identifies this graph in the process and is never reused")
+      .def("resolution", &Graph::resolution, "the resolution q, the physical size of one unit")
+      .def("num_nodes", &Graph::num_nodes, "the number of nodes N; node IDs run from 0 to N - 1")
+      .def("num_edges", &Graph::num_edges, "the number of edges E; EdgeIds run from 0 to E - 1")
       .def(
           "edge_capacity_units", [](const py::object& self) {
             const auto& g = self.cast<const Graph&>();
             return readonly_view(g.edge_capacity_units(), self);
           },
-          "int64[E] capacities in units, id order (read-only view)")
+          "read-only int64[E]: the capacity of each edge in units, in EdgeId order")
       .def(
           "edge_costs", [](const py::object& self) {
             const auto& g = self.cast<const Graph&>();
             return readonly_view(g.edge_costs(), self);
           },
-          "int64[E] costs, id order (read-only view)")
+          "read-only int64[E]: the cost of each edge, in EdgeId order")
       .def(
           "edge_sources", [](const py::object& self) {
             const auto& g = self.cast<const Graph&>();
             return readonly_view(g.edge_sources(), self);
           },
-          "int32[E] source node per edge (read-only view)")
+          "read-only int32[E]: the source node of each edge, in EdgeId order")
       .def(
           "edge_destinations", [](const py::object& self) {
             const auto& g = self.cast<const Graph&>();
             return readonly_view(g.edge_destinations(), self);
           },
-          "int32[E] destination node per edge (read-only view)")
+          "read-only int32[E]: the destination node of each edge, in EdgeId order")
       .def(
           "input_positions", [](const py::object& self) {
             const auto& g = self.cast<const Graph&>();
             return readonly_view(g.input_positions(), self);
           },
-          "int32[E]: EdgeId -> input position (read-only view); build the inverse yourself if needed")
+          "read-only int32[E]: the position of each edge in the input arrays, in EdgeId order")
       .def(
           "outgoing_offsets", [](const py::object& self) {
             const auto& g = self.cast<const Graph&>();
             return readonly_view(g.outgoing_offsets(), self);
           },
-          "int32[N + 1]: the out-edges of u are the ids [outgoing_offsets()[u], outgoing_offsets()[u + 1])")
+          "read-only int32[N + 1]: the out-edges of node u are the EdgeIds from outgoing_offsets()[u]\n"
+          "to outgoing_offsets()[u + 1] - 1")
       .def(
           "incoming_offsets", [](const py::object& self) {
             const auto& g = self.cast<const Graph&>();
             return readonly_view(g.incoming_offsets(), self);
           },
-          "int32[N + 1]: the in-edges of v are incoming_edges()[incoming_offsets()[v] : incoming_offsets()[v + 1]]")
+          "read-only int32[N + 1]: the in-edges of node v are incoming_edges()[incoming_offsets()[v] :\n"
+          "incoming_offsets()[v + 1]]")
       .def(
           "incoming_edges", [](const py::object& self) {
             const auto& g = self.cast<const Graph&>();
             return readonly_view(g.incoming_edges(), self);
           },
-          "int32[E]: the in-edges of v in (cost, source, input) order, as EdgeIds")
+          "read-only int32[E]: the EdgeIds grouped by destination node; the in-edges of a node are in\n"
+          "the order of cost, source and input position")
       .def(
           "eligibility",
           [](const Graph& g, const py::object& excluded_nodes, const py::object& excluded_edges) {
@@ -226,9 +232,9 @@ void register_graph(py::module_& m) {
             return native_call([&] { return std::make_shared<Eligibility>(g.eligibility(nodes, edges)); });
           },
           py::arg("excluded_nodes") = py::tuple(), py::arg("excluded_edges") = py::tuple(),
-          "Static eligibility from excluded node ids and EdgeIds (duplicates and unsorted lists\n"
-          "accepted, out-of-range ids rejected); an edge is allowed when it is not excluded and\n"
-          "both endpoints are allowed. Empty lists mean all allowed (uid 0).");
+          "An Eligibility that excludes the given nodes and EdgeIds, in any order and with repeats\n"
+          "allowed. Excluding a node also excludes the edges that touch it. IDs out of range raise\n"
+          "ValueError.");
 }
 
 } // namespace netgraph::core::bindings

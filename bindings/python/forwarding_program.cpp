@@ -59,12 +59,15 @@ std::vector<Amount> checked_edge_weights(const CheckedIntegerVector& weights, st
 
 void register_program(py::module_& m) {
   py::enum_<TunnelStatus>(m, "TunnelStatus",
-                          "A tunnel's state. UP; INSUFFICIENT_BANDWIDTH and COST_CEILING_EXCEEDED: T1's setup left it down (no path\n"
-                          "passes the bandwidth filter, or the cheapest exceeds the cost ceiling): no path, weight 0, and it\n"
-                          "stays down in every forwarding of its program; and in one forwarding only (a by_tunnel row)\n"
-                          "FAILED: withdrawn by its head's switchover or by a Pinned policy's Eligibility, so it gets\n"
-                          "nothing; BLACKHOLED: kept in the split, but its path reaches a down or black-holed element,\n"
-                          "where traffic is dropped at the first break.")
+                          "The state of a tunnel.\n"
+                          "\n"
+                          "UP: it can carry traffic. INSUFFICIENT_BANDWIDTH and COST_CEILING_EXCEEDED: the setup of a\n"
+                          "T1 tunnel found no path with enough unreserved bandwidth, or only paths above the cost\n"
+                          "ceiling. The tunnel has no path and stays down wherever its program is used.\n"
+                          "\n"
+                          "FAILED and BLACKHOLED appear only in the by_tunnel rows of a failure study. A FAILED tunnel\n"
+                          "crosses a failed node or edge and has been withdrawn, so it gets no traffic. A BLACKHOLED\n"
+                          "one is still used, and its traffic is lost at the first failed element.")
       .value("UP", TunnelStatus::Up)
       .value("INSUFFICIENT_BANDWIDTH", TunnelStatus::InsufficientBandwidth)
       .value("COST_CEILING_EXCEEDED", TunnelStatus::CostCeilingExceeded)
@@ -72,17 +75,21 @@ void register_program(py::module_& m) {
       .value("BLACKHOLED", TunnelStatus::Blackholed);
 
   py::class_<Tunnel>(m, "Tunnel",
-                     "One tunnel (a path entry) of a ForwardingProgram, read-only. entry_id: the entry identifier (T1 and\n"
-                     "T2: j*H + i for round j and roster position i, T2's dead heads leaving holes; CentralizedTE and ShortestPaths\n"
-                     "OPTIMIZED: the path's position in the decomposition order; supplied routes: the route's position in\n"
-                     "the list), never a position in program.tunnels; head; local_index: its position among the head's entries of both kinds;\n"
-                     "destination: where its path ends; edges: its EdgeIds in path order; path_cost: the sum of their\n"
-                     "costs (all three None for a tunnel that is down); status: UP, INSUFFICIENT_BANDWIDTH or\n"
-                     "COST_CEILING_EXCEEDED; requested_bandwidth and reserved_bandwidth: T1's strict bandwidth (its request,\n"
-                     "and what it holds on every link of its path: the request when UP, else 0; 0 for the other models);\n"
-                     "planned_bandwidth: T2's planned bandwidth\n"
-                     "u (metadata, never held; 0 for the other models); weight: its integer share among the head's\n"
-                     "entries (T1: 1 up, 0 down; T2: 1; a controller path: its solved amount).")
+                     "One tunnel of a ForwardingProgram (read-only).\n"
+                     "\n"
+                     "- entry_id identifies the tunnel in its program. The numbers can have gaps, so it is not an\n"
+                     "  index into program.tunnels.\n"
+                     "- head is its source, and local_index its position among the entries of that source.\n"
+                     "- destination, edges and path_cost describe its path. They are None for a T1 tunnel that\n"
+                     "  could not be set up.\n"
+                     "- status is UP, INSUFFICIENT_BANDWIDTH or COST_CEILING_EXCEEDED.\n"
+                     "- weight is its weight in the split of the head's traffic. For T1 and T2 it is 1, or 0 for a\n"
+                     "  tunnel that is down; for a path of a controller it is the solved amount; and for a\n"
+                     "  supplied route it is the supplied weight.\n"
+                     "- requested_bandwidth and reserved_bandwidth are what a T1 tunnel asked for and what it\n"
+                     "  holds on every link of its path. They are 0 in other programs.\n"
+                     "- planned_bandwidth is the size of a T2 tunnel, which is never held. It is 0 in other\n"
+                     "  programs.")
       .def_property_readonly("entry_id", int_reader(&Tunnel::entry_id))
       .def_property_readonly("head", int_reader(&Tunnel::head))
       .def_property_readonly("local_index", int_reader(&Tunnel::local_index))
@@ -93,7 +100,7 @@ void register_program(py::module_& m) {
           [](const Tunnel& t) -> py::object {
             return t.edges.has_value() ? py::object(ints_tuple(*t.edges)) : py::object(py::none());
           },
-          "the path's EdgeIds in path order; None for a tunnel that is down")
+          "the EdgeIds of the path in order, or None for a tunnel that is down")
       .def_property_readonly("path_cost", optional_int_reader(&Tunnel::path_cost))
       .def_property_readonly("status", [](const Tunnel& t) { return typed_object(t.status); })
       .def_property_readonly("requested_bandwidth", int_reader(&Tunnel::requested_bandwidth))
@@ -106,9 +113,9 @@ void register_program(py::module_& m) {
       });
 
   py::class_<RouteDefinition>(m, "RouteDefinition",
-                    "A supplied route for ForwardingProgram.from_routes: a Path with one edge per hop (a tunnel) or a\n"
-                    "PredecessorDAG (a split route) starting at `head`; weight is its integer share among the head's routes\n"
-                    "(0 allowed: it carries nothing). from_routes validates it.")
+                    "A route for ForwardingProgram.from_routes. A Path with one edge per hop becomes a tunnel,\n"
+                    "and a PredecessorDAG becomes a route that can branch. The head divides its traffic among its\n"
+                    "routes by their weights; a route of weight 0 carries nothing.")
       .def(py::init([](const py::object& head, const py::object& route, const py::object& weight) {
              RouteDefinition r;
              r.head = static_cast<NodeId>(
@@ -125,32 +132,36 @@ void register_program(py::module_& m) {
              return r;
            }),
            py::arg("head"), py::arg("route"), py::kw_only(), py::arg("weight") = 1,
-           "RouteDefinition(head, route, *, weight=1): head a NodeId, route a Path or a PredecessorDAG (TypeError\n"
-           "otherwise), weight an integer (checked in [0, 2^62) by from_routes).")
-      .def_property_readonly("head", int_reader(&RouteDefinition::head), "the route's head (a source of the program)")
-      .def_property_readonly("route", &route_obj, "the Path (a tunnel) or the PredecessorDAG (a split route)")
-      .def_property_readonly("weight", int_reader(&RouteDefinition::weight), "the route's integer share among the head's routes")
+           "head is the source node where the route starts. A route that is neither a Path nor a\n"
+           "PredecessorDAG raises TypeError. from_routes checks the values, including the range [0,\n"
+           "2^62) of the weight.")
+      .def_property_readonly("head", int_reader(&RouteDefinition::head), "the source node where the route starts")
+      .def_property_readonly("route", &route_obj, "the Path or the PredecessorDAG")
+      .def_property_readonly("weight", int_reader(&RouteDefinition::weight), "the weight of the route among the routes of its head")
       .def("__repr__", [](const RouteDefinition& r) {
         return "RouteDefinition(head=" + std::to_string(r.head) + ", weight=" + std::to_string(r.weight) + ")";
       });
 
   py::class_<ForwardingProgram, std::shared_ptr<ForwardingProgram>>(
       m, "ForwardingProgram",
-      "An immutable value: one demand's routes and integer weights. sources and destinations (the normalized\n"
-      "sets); tunnels: the path entries in ascending entry_id (split routes are not listed); source_weights: the\n"
-      "captured weights ((source, weight) for every roster source, ascending): optimized controllers' solved\n"
-      "supplies, weighted CentralizedTE's declared weights, or None for equal sources (round robin). Each head splits its share by\n"
-      "highest averages over its entries' weights; identical routes are never merged. ShortestPaths and CentralizedTE\n"
-      "produce one (FlowPolicy.program; PlacementResult.program when requested), and so do T1 and T2 (their tunnels);\n"
-      "from_routes builds one from given routes and from_dag one shared hop-by-hop program on a DAG; Pinned\n"
-      "forwards one. No public constructor.")
+      "The routes and integer weights that a policy forwards by, as an immutable value.\n"
+      "Pinned(program) uses it again on any ledger of the same graph, for example to study a\n"
+      "failure.\n"
+      "\n"
+      "A policy provides its program as FlowPolicy.program, and a result contains one if\n"
+      "OutputOptions(program=True) was requested. from_routes and from_dag build programs from your\n"
+      "own routes.\n"
+      "\n"
+      "Traffic is divided first among the sources, equally or by source_weights, and then by each\n"
+      "source among its entries by highest averages over their weights. Identical routes stay\n"
+      "separate entries.")
       .def_property_readonly(
 
-          "sources", [](const ForwardingProgram& p) { return ints_tuple(p.sources()); }, "the source set, ascending")
+          "sources", [](const ForwardingProgram& p) { return ints_tuple(p.sources()); }, "the source nodes, ascending")
       .def_property_readonly(
 
           "destinations", [](const ForwardingProgram& p) { return ints_tuple(p.destinations()); },
-          "the destination set, ascending")
+          "the destination nodes, ascending")
       .def_property_readonly(
 
           "tunnels",
@@ -158,7 +169,7 @@ void register_program(py::module_& m) {
             const auto t = p.tunnels();
             return tuple_of(std::vector<Tunnel>(t.begin(), t.end()));
           },
-          "the program's tunnels (Tunnel), ascending entry_id")
+          "the tunnels in ascending entry_id; routes that can branch are not listed")
       .def_property_readonly(
 
           "source_weights",
@@ -167,7 +178,9 @@ void register_program(py::module_& m) {
             if (!w.has_value()) return py::none();
             return pairs_tuple(*w);
           },
-          "the captured source weights ((source, weight), ascending), or None for equal sources")
+          "the weights of the sources as ((source, weight), ...), ascending, or None if the sources\n"
+          "share equally; the program of a controller with OPTIMIZED sources keeps the amounts it\n"
+          "solved for")
       .def_static(
           "from_routes",
           [](const std::shared_ptr<Graph>& graph, const py::object& sources, const py::object& destinations,
@@ -206,17 +219,18 @@ void register_program(py::module_& m) {
           py::arg("graph"), py::arg("sources"), py::arg("destinations"), py::arg("routes"), py::kw_only(),
           py::arg("allocation") = py::none(), py::arg("weight_basis") = py::none(), py::arg("edge_weights") = py::none(),
           py::arg("residual") = py::none(),
-          "Validate and freeze supplied routes -> ForwardingProgram. A wrong type raises TypeError; structural,\n"
-          "range and combination defects raise ValueError, in this order: the endpoint sets; `routes must not be empty`; when no route is a PredecessorDAG, any option given\n"
-          "(`<allocation, weight_basis, edge_weights or residual> applies only to PredecessorDAG routes`); allocation\n"
-          "OPTIMIZED (`from_routes allocation must be EQUAL or WEIGHTED`); weight_basis only with allocation=WEIGHTED,\n"
-          "EXPLICIT with edge_weights, RESIDUAL_SNAPSHOT with residual; edge_weights' length and entries in [0,\n"
-          "2^62) and residual's (one entry per edge in [0, capacity]); then each route in list order: its\n"
-          "route's graph, its head a source, a Path with one edge per hop that starts at the head, ends at a\n"
-          "destination and meets none before, a PredecessorDAG with a walk from the head to a destination, its weight\n"
-          "in [0, 2^62). Order and duplicates are kept; a route of weight 0 is validated in full. allocation\n"
-          "(None: EQUAL) is the interior split of the PredecessorDAG routes; each split route is its own\n"
-          "split context (a router splits only that route's share). The roster is the sources with a route.")
+          "Builds a program from a list of RouteDefinition values. Their order and duplicates are kept,\n"
+          "and the position in the list is the entry_id. The total is divided equally among the sources\n"
+          "that have a route.\n"
+          "\n"
+          "A path must start at its head and end at the first destination it meets. A PredecessorDAG\n"
+          "must lead from its head to a destination, and each one splits its own traffic, even where\n"
+          "several of them meet at a router. For these routes, allocation is EQUAL (the default) or\n"
+          "WEIGHTED, with weight_basis, edge_weights and residual as for from_dag; the options are\n"
+          "refused if every route is a Path.\n"
+          "\n"
+          "Raises TypeError for a wrong type and ValueError for any other defect. The text for a\n"
+          "defective route begins with its position, routes[i].")
       .def_static(
           "from_dag",
           [](const std::shared_ptr<Graph>& graph, const py::object& sources, const py::object& destinations,
@@ -248,15 +262,15 @@ void register_program(py::module_& m) {
           py::arg("graph"), py::arg("sources"), py::arg("destinations"), py::arg("dag"), py::kw_only(),
           py::arg("allocation") = py::none(), py::arg("weight_basis") = py::none(), py::arg("edge_weights") = py::none(),
           py::arg("residual") = py::none(),
-          "One shared hop-by-hop program on a supplied PredecessorDAG of the graph -> ForwardingProgram: the sources\n"
-          "allocated equally and pooled at every shared router exactly as ShortestPaths EQUAL/WEIGHTED (one\n"
-          "split context), the DAG trimmed to the walks from each source to its first destinations. A wrong type\n"
-          "raises TypeError; structural, range and combination defects raise ValueError, in this order: the endpoint sets; `dag belongs to another graph`; allocation OPTIMIZED\n"
-          "(`from_dag allocation must be EQUAL or WEIGHTED`); weight_basis only with allocation=WEIGHTED, EXPLICIT\n"
-          "with edge_weights, RESIDUAL_SNAPSHOT with residual; edge_weights' length and entries in [0, 2^62) and\n"
-          "residual's (one entry per edge in [0, capacity]). A dag of another type raises TypeError. The roster is\n"
-          "the sources that reach a destination in the DAG (possibly none): one split route per roster source,\n"
-          "identified by roster position, no tunnel; a replay rebuilds the roster on the DAG.");
+          "Builds a program in which all the sources share the routes of one DAG. A router adds up the\n"
+          "traffic of all the sources that reach it and splits it once, as ShortestPaths does. The\n"
+          "total is divided equally among the sources that reach a destination in the DAG; the others\n"
+          "do not take part.\n"
+          "\n"
+          "allocation is EQUAL (the default) or WEIGHTED. weight_basis selects the weights of a\n"
+          "WEIGHTED split as for ShortestPaths. EXPLICIT needs edge_weights, and RESIDUAL_SNAPSHOT\n"
+          "needs residual, the free capacity per edge in units. Raises TypeError for a wrong type and\n"
+          "ValueError for any other defect.");
 }
 
 } // namespace netgraph::core::bindings

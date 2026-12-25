@@ -22,14 +22,14 @@ namespace netgraph::core::bindings {
 void register_flow_ledger(py::module_& m) {
   [[maybe_unused]] auto ledger_class = py::class_<FlowLedger, std::shared_ptr<FlowLedger>>(
       m, "FlowLedger",
-      "The integer ledger of one graph, in two projections that are never added: carried traffic (the\n"
-      "service baseline; carried() is the sum of every record's edge_flows and residual() = baseline -\n"
-      "carried()) and the strict holds of T1 tunnels (the reservation baseline; reserved() is the sum of\n"
-      "every record's edge_reservations and unreserved() = reservation baseline - reserved()), all int64[E]\n"
-      "snapshots. Traffic may use bandwidth that is held: holds never police. The baselines are replaced\n"
-      "only by reset(); the records are the flows placed on it by policies (the ledger has no public\n"
-      "placement, removal or reservation). reset() is rejected while a policy is bound (a\n"
-      "FlowPolicy built on this ledger still exists).")
+      "The traffic and the tunnel reservations of all the policies on one graph.\n"
+      "\n"
+      "The two are accounted separately. Carried traffic reduces residual(), the capacity that\n"
+      "forwarding uses. The bandwidth held by T1 tunnels reduces unreserved(), which only the setup\n"
+      "of tunnels uses. Traffic may therefore use bandwidth that a tunnel holds.\n"
+      "\n"
+      "Policies place and remove the traffic. reset() replaces the baselines and clears what\n"
+      "deleted policies left behind. It is refused while a policy is bound to the ledger.")
       .def(py::init([](const std::shared_ptr<Graph>& graph, const py::object& service_baseline, const py::object& reservation_baseline) {
              if (!graph) throw py::type_error("graph must be a Graph");
              const auto caps = graph->edge_capacity_units();
@@ -40,34 +40,35 @@ void register_flow_ledger(py::module_& m) {
              return native_call([&] { return std::make_shared<FlowLedger>(graph, r, u); });
            }),
            py::arg("graph"), py::arg("service_baseline") = py::none(), py::kw_only(), py::arg("reservation_baseline") = py::none(),
-           "service_baseline and reservation_baseline: the baselines as integer units, one entry per edge in\n"
-           "[0, the edge's capacity] (a physical baseline goes through to_units first; service_baseline\n"
-           "checked first); None: the capacities. A wrong type (not a 1-D sequence of integers, a non-integer\n"
-           "entry) raises TypeError, a wrong length or an entry outside its range ValueError.")
+           "service_baseline and reservation_baseline give the free capacity and the reservable\n"
+           "bandwidth at the start, in units per edge between 0 and the capacity of the edge. Without\n"
+           "them, both start at the capacities. Use lower values for load from outside the library.\n"
+           "Raises TypeError for a wrong type and ValueError for a wrong length or a value out of range.")
       .def(
           "graph", [](const FlowLedger& fg) { auto graph = native_call([&] { return std::shared_ptr<const Graph>(fg.graph()); }); return typed_shared(std::move(graph)); },
-          "the ledger's graph")
+          "the graph of the ledger")
       .def(
           "residual", [](const FlowLedger& fg) { return int64_array(native_call([&] { return fg.residual(); })); },
-          "int64[E] snapshot: service_baseline - carried()")
+          "int64[E] copy: the service baseline minus carried()")
       .def(
           "carried", [](const FlowLedger& fg) { return int64_array(native_call([&] { return fg.carried(); })); },
-          "int64[E] snapshot: the sum of every record's edge_flows")
+          "int64[E] copy: the units that all policies carry on each edge")
       .def(
           "reserved", [](const FlowLedger& fg) { return int64_array(native_call([&] { return fg.reserved(); })); },
-          "int64[E] snapshot: strict holds per edge (T1), the sum of every record's edge_reservations")
+          "int64[E] copy: the units that T1 tunnels hold on each edge")
       .def(
           "unreserved", [](const FlowLedger& fg) { return int64_array(native_call([&] { return fg.unreserved(); })); },
-          "int64[E] snapshot: reservation baseline minus strict holds, per edge")
+          "int64[E] copy: the reservation baseline minus reserved()")
       .def(
           "records", [](const FlowLedger& fg) { return list_of(native_call([&] { return fg.records(); })); },
-          "live records as snapshots in FlowId order: those of bound policies and orphans (records left by a\n"
-          "policy destroyed without remove())")
+          "All records as snapshots in FlowId order, including those left by policies that were deleted\n"
+          "without remove().")
       .def(
           "record",
           [](const FlowLedger& fg, const py::object& flow_id) { const auto id = flow_id_of(flow_id); return typed_object(native_call([&] { return fg.record(id); })); },
           py::arg("flow_id"),
-          "one record by FlowId (ValueError for a FlowId of another ledger, a retired or an unknown id)")
+          "The record with this FlowId. Raises ValueError if it belongs to another ledger or no longer\n"
+          "exists.")
       .def(
           "saturated_boundary_edges",
           [](const FlowLedger& fg, const py::object& sources, const std::shared_ptr<Eligibility>& elig) {
@@ -76,9 +77,10 @@ void register_flow_ledger(py::module_& m) {
             return native_call([&] { return fg.saturated_boundary_edges(s, elig.get()); });
           },
           py::arg("sources"), py::arg("eligibility") = nullptr,
-          "Saturation report: the eligible edges with capacity >= 1 unit that leave the set of nodes the\n"
-          "allowed sources can reach (following eligible edges forward with residual >= 1 unit), in\n"
-          "ascending EdgeId. It ignores the destinations, so it is not a source-destination cut.")
+          "Reports where traffic from the sources meets full edges. The search follows allowed edges\n"
+          "with free capacity from the allowed sources and returns the full ones that lead out of the\n"
+          "area it reaches, in ascending EdgeId and without edges of capacity 0. It ignores\n"
+          "destinations, so the result is not a cut between sources and destinations.")
       .def(
           "reset",
           [](FlowLedger& fg, const py::object& service_baseline, const py::object& reservation_baseline) {
@@ -91,12 +93,12 @@ void register_flow_ledger(py::module_& m) {
             native_call([&] { fg.reset(r, u); });
           },
           py::arg("service_baseline") = py::none(), py::kw_only(), py::arg("reservation_baseline") = py::none(),
-          "New baselines (None: the capacities); orphaned records with their allocations and holds are\n"
-          "cleared and their ids retired (ids are never reused). ValueError while a policy is bound.")
+          "Clears the records and holds that deleted policies left behind and sets new baselines, by\n"
+          "default the capacities. Raises ValueError while a policy is bound to the ledger.")
       .def(
           "__copy__", [](const FlowLedger& fg) { return native_call([&] { return std::make_shared<FlowLedger>(fg); }); },
-          "a new ledger (new uid) with the same baselines, records and holds, ids kept under the new uid;\n"
-          "ValueError while a policy is bound");
+          "An independent ledger with the same baselines, records and holds and a new uid. Raises\n"
+          "ValueError while a policy is bound to the ledger.");
 #if NETGRAPH_CORE_PRIVATE_HOOKS
   ledger_class
       .def(

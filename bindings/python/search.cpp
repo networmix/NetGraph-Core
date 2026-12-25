@@ -63,18 +63,17 @@ void register_search(py::module_& m) {
 
   py::class_<PySpfOptions>(
       m, "SpfOptions",
-      "The options of spf: the direction; targets (one NodeId or a sequence; None: a full search)\n"
-      "stops the search at the nearest targets (anycast: any nearest target will do); tie_break\n"
-      "(RouteTieBreak) orders equal-cost choices; multipath (True: every equal-cost walk as a DAG,\n"
-      "False: the one canonical path, targets required); parallel_edges (True: every eligible parallel\n"
-      "edge, False: one per (u, v) pair by the tie rule); a HIGHER_* tie_break with multipath and\n"
-      "parallel_edges both True is rejected by spf; residual (int64 units per EdgeId, each in [0,\n"
-      "edge_capacity_units]) makes the search skip edges with no residual units\n"
-      "and supplies the availability: it is the\n"
-      "only capacity threshold, and without it an edge of capacity 0 is searched like any other;\n"
-      "eligibility (None: everything allowed). A direction outside its enumeration raises ValueError\n"
-      "here, a multipath or parallel_edges that is not a bool TypeError; the other fields are validated\n"
-      "by spf, in the order its docstring gives.")
+      "The options of spf.\n"
+      "\n"
+      "targets is a node ID or a sequence of them. With targets, the search stops at the nearest\n"
+      "ones; without, it covers every node. multipath=True keeps every route of equal cost, and\n"
+      "False, which needs targets, keeps one path. With parallel_edges=False one edge per pair of\n"
+      "nodes is used. tie_break chooses among routes of equal cost, and a HIGHER_* rule needs\n"
+      "multipath or parallel_edges to be False.\n"
+      "\n"
+      "residual gives the free capacity per edge in EdgeId order, from 0 to the capacity. Edges\n"
+      "with 0 are left out, and the HIGHER_* rules use the values. Without it, no edge is left out\n"
+      "for its capacity, not even one of capacity 0. spf checks the values.")
       .def(py::init([](Direction direction, const py::object& targets, RouteTieBreak tie_break, StrictBool multipath,
                        StrictBool parallel_edges, const py::object& residual,
                        const std::shared_ptr<Eligibility>& eligibility) {
@@ -86,36 +85,32 @@ void register_search(py::module_& m) {
            py::arg("multipath") = StrictBool {true}, py::arg("parallel_edges") = StrictBool {true},
            py::arg("residual") = py::none(), py::arg("eligibility") = nullptr)
       .def_property_readonly("direction", field_object(&PySpfOptions::direction), "FORWARD or REVERSE")
-      .def_property_readonly("tie_break", field_object(&PySpfOptions::tie_break), "the RouteTieBreak of equal-cost choices")
+      .def_property_readonly("tie_break", field_object(&PySpfOptions::tie_break), "the rule for choosing among routes of equal cost")
       .def_readonly("multipath", &PySpfOptions::multipath,
-                    "True: every equal-cost walk (a DAG); False: the canonical single path")
+                    "True: keep every route of equal cost; False: keep one path")
       .def_readonly("parallel_edges", &PySpfOptions::parallel_edges,
-                    "True: every eligible parallel edge; False: one per (u, v) pair by the tie rule")
-      .def_readonly("targets", &PySpfOptions::targets, "the targets as given (validated by spf); None: a full search")
+                    "True: keep all parallel edges; False: keep one per pair of nodes, chosen by cost and\n"
+                    "tie_break")
+      .def_readonly("targets", &PySpfOptions::targets, "the targets as given, or None for a search of every node")
       .def_readonly("residual", &PySpfOptions::residual,
-                    "the residual units per EdgeId as given (validated by spf); None: no capacity filter;\n"
-                    "the tie scores read static capacity")
-      .def_property_readonly("eligibility", shared_field(&PySpfOptions::eligibility), "the static Eligibility; None: everything allowed");
+                    "the free capacity per EdgeId as given, or None")
+      .def_property_readonly("eligibility", shared_field(&PySpfOptions::eligibility), "the Eligibility, or None if everything is allowed");
 
   py::class_<PySpfResult>(m, "SpfResult",
-                          "The result of spf: costs (full searches: a read-only int64 array, UNREACHABLE for the nodes not\n"
-                          "reached; None with targets), dag (PredecessorDAG of the tight edges, the edges on some shortest walk,\n"
-                          "one per (u, v) pair with parallel_edges = False, each in its own direction; with targets only the\n"
-                          "walks between the roots and a nearest target, for REVERSE from the target to a root; for\n"
-                          "multipath = False the canonical single path) and\n"
-                          "target_cost (with targets: the nearest targets' cost, None when no target is reached; None for a\n"
-                          "full search).")
+                          "The result of spf: the distances without targets, the distance of the nearest target with\n"
+                          "them, and in both cases the shortest routes as a PredecessorDAG.")
       .def_property_readonly(
           "costs", [](const PySpfResult& r) { return r.costs ? r.costs : py::object(py::none()); },
-          "full search: each node's distance from the roots for FORWARD, or to the roots for REVERSE\n"
-          "(read-only int64[N], UNREACHABLE for nodes not reached); None with targets")
+          "without targets: read-only int64[N], the distance of each node from the roots, or to the\n"
+          "roots for REVERSE, with UNREACHABLE for nodes that were not reached; None with targets")
       .def_property_readonly(
           "dag", [](const PySpfResult& r) { return r.dag; },
-          "the PredecessorDAG of the result, in the edges' original orientation")
+          "the shortest routes, with edges in their own direction: to every node without targets, to\n"
+          "the nearest targets with them, and the single path for multipath=False")
       .def_property_readonly(
           "target_cost", [](const PySpfResult& r) { return r.target_cost ? r.target_cost : py::object(py::none()); },
-          "with targets: the cost of the nearest targets, None when no target is reached; None for a\n"
-          "full search")
+          "with targets: the distance of the nearest ones, or None if none was reached; None without\n"
+          "targets")
       .def("__repr__", [](const PySpfResult& r) {
         std::string tc = r.target_cost && !r.target_cost.is_none() ? std::string(py::str(r.target_cost)) : "None";
         return "SpfResult(costs=" + std::string(r.costs ? "array" : "None") +
@@ -174,22 +169,17 @@ void register_search(py::module_& m) {
         return std::move(obj);
       },
       py::arg("graph"), py::arg("roots"), py::arg("options"),
-      "Shortest paths from the roots for FORWARD, or to the roots for REVERSE (one NodeId or a sequence;\n"
-      "every root at distance 0), over the eligible edges (only those with positive residual when\n"
-      "a residual is given; an edge of capacity 0 is searched like any other) -> SpfResult. Without\n"
-      "targets every reachable node gets its distance: costs and the full DAG of tight edges (the edges\n"
-      "on some shortest walk; one per (u, v) pair with parallel_edges = False). With targets the search\n"
-      "stops at the nearest targets' cost:\n"
-      "target_cost and the DAG of the walks between the roots and a nearest target (for REVERSE, from\n"
-      "the target to a root, in the edges' own direction);\n"
-      "with multipath = False, instead the canonical single path, the walk minimising (cost, -bottleneck\n"
-      "under a HIGHER_* tie_break, hops, EdgeId sequence). Validated in this order before any work\n"
-      "(ValueError): the roots (non-empty, ids in range), the targets (the same), a node in both sets,\n"
-      "multipath = False without targets, a HIGHER_* tie_break with multipath and parallel_edges both\n"
-      "True ('spf tie_break requires multipath=False or parallel_edges=False'), the residual (length,\n"
-      "then every entry in [0, edge_capacity_units]),\n"
-      "a foreign Eligibility. Excluded roots and targets are skipped; all roots\n"
-      "excluded gives an empty result.");
+      "Finds the shortest paths from a set of roots, or to them with Direction.REVERSE. roots is a\n"
+      "node ID or a sequence of them, all at distance 0.\n"
+      "\n"
+      "Without targets the result has the distance of every node and all the shortest routes. With\n"
+      "targets the search stops at the nearest ones, and the result has their distance and the\n"
+      "routes to them. With multipath=False it has a single path: the first by cost, then under a\n"
+      "HIGHER_* tie_break by the larger bottleneck, then by fewer hops, then by the smaller\n"
+      "sequence of EdgeIds.\n"
+      "\n"
+      "Excluded roots and targets are skipped, and if all the roots are excluded the result is\n"
+      "empty. Raises TypeError for a wrong type and ValueError for any other invalid argument.");
 }
 
 } // namespace netgraph::core::bindings

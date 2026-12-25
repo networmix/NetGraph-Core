@@ -14,67 +14,77 @@ namespace netgraph::core::bindings {
 
 void register_options(py::module_& m) {
   py::enum_<RouteAllocation>(m, "RouteAllocation",
-                           "How a demand's traffic is split at every router of its routes (ShortestPaths; also the interior split\n"
-                           "of supplied PredecessorDAG routes, EQUAL or WEIGHTED).\n"
-                           "OPTIMIZED: the minimum-cost flow core over the routes (a controller restricted to them), re-solved\n"
-                           "over the free capacity plus the policy's own allocation (it may move its own earlier placement,\n"
-                           "never another's). WEIGHTED (WCMP, weighted-cost multipath): every node splits in proportion to\n"
-                           "weights fixed when the routes are prepared (highest averages (D'Hondt): assign each next unit\n"
-                           "to the largest weight / (assigned + 1)). WeightBasis determines the weights. EQUAL (ECMP,\n"
-                           "equal-cost multipath) uses round robin. Both rules break next-hop ties by destination node ID,\n"
-                           "then by link input position.")
+                           "How a router divides the traffic of a demand among its next hops.\n"
+                           "\n"
+                           "EQUAL (equal-cost multipath, ECMP) gives one unit to each next hop in turn. WEIGHTED\n"
+                           "(weighted-cost multipath, WCMP) gives each next unit to the next hop with the largest weight\n"
+                           "/ (assigned + 1), the D'Hondt or highest averages rule, with integer weights chosen by\n"
+                           "WeightBasis. Both order next hops by destination node ID and then by the position of the\n"
+                           "link in the input. OPTIMIZED is a controller that sends as much as the routes can carry at\n"
+                           "the lowest cost. It can move the policy's own earlier traffic but not that of other\n"
+                           "policies.")
       .value("EQUAL", RouteAllocation::Equal)
       .value("WEIGHTED", RouteAllocation::Weighted)
       .value("OPTIMIZED", RouteAllocation::Optimized);
 
   py::enum_<Admission>(m, "Admission",
-                       "LOSSLESS admits the largest total the routes carry with no loss at all; LOSSY sends the whole\n"
-                       "finite offer hop by hop and records where it is lost (every model except the optimizing ones:\n"
-                       "ShortestPaths OPTIMIZED and CentralizedTE without tunnel_count).")
+                       "What happens to traffic that does not fit.\n"
+                       "\n"
+                       "LOSSLESS admits the largest total that can be forwarded without any loss and leaves the rest\n"
+                       "outside the network. LOSSY sends the whole offer and reports where it is lost. ShortestPaths\n"
+                       "with OPTIMIZED allocation and CentralizedTE without a tunnel count accept only LOSSLESS.")
       .value("LOSSLESS", Admission::Lossless)
       .value("LOSSY", Admission::Lossy);
 
   py::enum_<SourceAllocation>(m, "SourceAllocation",
-                    "How a demand's traffic enters at its sources, separately from how it is routed. EQUAL: round\n"
-                    "robin over the roster (ascending NodeId, the first sources one unit more); a source whose share\n"
-                    "cannot go anywhere keeps it and loses it (LOSSLESS then admits only totals that give it\n"
-                    "nothing). OPTIMIZED: the controller chooses the injections (one virtual source). WEIGHTED:\n"
-                    "CentralizedTE without tunnels prescribes highest-averages shares of declared source_weights.")
+                    "How the traffic of a demand is divided among its participating sources, the roster.\n"
+                    "\n"
+                    "EQUAL gives one unit to each source in turn, in ascending node ID. A source that cannot send\n"
+                    "its share does not pass it on to the others: LOSSY loses it, and LOSSLESS stops at the\n"
+                    "largest total that gives this source nothing. OPTIMIZED lets a controller choose how much\n"
+                    "each source sends. WEIGHTED, for CentralizedTE without a tunnel count, divides the total by\n"
+                    "highest averages over source_weights.")
       .value("EQUAL", SourceAllocation::Equal)
       .value("OPTIMIZED", SourceAllocation::Optimized)
       .value("WEIGHTED", SourceAllocation::Weighted);
 
   py::enum_<WeightBasis>(m, "WeightBasis",
-                         "Where WEIGHTED member weights come from (ShortestPaths WEIGHTED and supplied PredecessorDAG routes).\n"
-                         "CAPACITY (the default): each member's static capacity. EXPLICIT: edge_weights, one integer per\n"
-                         "edge (a positive weight on an edge of capacity 0 becomes 0). RESIDUAL_SNAPSHOT: each member's free\n"
-                         "capacity read once when the routes are prepared, against one common view, and frozen for the\n"
-                         "epoch. An EXPLICIT zero weight removes the member from its own router's split. Traffic reaching\n"
-                         "a router with no positive members is lost there. CAPACITY and RESIDUAL_SNAPSHOT also prune\n"
-                         "branches left without a destination. The tie rule never chooses weights.")
+                         "Where the weights of a WEIGHTED split come from.\n"
+                         "\n"
+                         "CAPACITY, the default, uses the capacity of each edge. EXPLICIT uses edge_weights, with one\n"
+                         "integer per edge, except that an edge of capacity 0 always gets weight 0. RESIDUAL_SNAPSHOT\n"
+                         "uses the free capacity at the moment the routes are prepared. The weights then stay fixed\n"
+                         "until the routes are prepared again.\n"
+                         "\n"
+                         "CAPACITY and RESIDUAL_SNAPSHOT also leave out branches from which every way to the\n"
+                         "destination has weight 0. An EXPLICIT weight affects only its own router, so traffic can\n"
+                         "reach a router whose next hops all have weight 0 and is lost there.")
       .value("CAPACITY", WeightBasis::Capacity)
       .value("EXPLICIT", WeightBasis::Explicit)
       .value("RESIDUAL_SNAPSHOT", WeightBasis::ResidualSnapshot);
 
   py::enum_<RouteTieBreak>(m, "RouteTieBreak",
-                           "How to break an ordinary cost tie. DistributedTE ranks marked-edge counts before cost.\n"
-                           "FEWER_HOPS: fewer hops,\n"
-                           "then the smaller EdgeId sequence. HIGHER_CAPACITY / HIGHER_AVAILABLE_CAPACITY /\n"
-                           "HIGHER_HEADROOM: then the larger path bottleneck of static capacity / availability /\n"
-                           "availability over static capacity (exact; 0 at static capacity 0), then fewer hops, then the\n"
-                           "EdgeId sequence. Availability: unreserved bandwidth for DistributedTE, the service view for\n"
-                           "ShortestPaths, the residual for spf and ksp, static capacity without one. The same order\n"
-                           "keeps one of each (u, v) pair's parallel edges when parallel_edges is False. It never\n"
-                           "supplies weights and never enables a controller objective.")
+                           "The choice between routes of equal cost.\n"
+                           "\n"
+                           "FEWER_HOPS prefers fewer hops and then the smaller sequence of EdgeIds. The other rules\n"
+                           "first prefer the route with the larger bottleneck, which is the smallest score of an edge on\n"
+                           "the route: the capacity for HIGHER_CAPACITY, the available capacity for\n"
+                           "HIGHER_AVAILABLE_CAPACITY, and the available capacity divided by the capacity for\n"
+                           "HIGHER_HEADROOM (0 for an edge of capacity 0).\n"
+                           "\n"
+                           "The available capacity is the supplied residual for spf and ksp, or the capacity without\n"
+                           "one; the free capacity including the policy's own traffic for ShortestPaths; and the\n"
+                           "unreserved bandwidth for DistributedTE. When parallel_edges is False, the same rule decides\n"
+                           "which of the cheapest edges between two nodes is kept.")
       .value("FEWER_HOPS", RouteTieBreak::FewerHops)
       .value("HIGHER_CAPACITY", RouteTieBreak::HigherCapacity)
       .value("HIGHER_AVAILABLE_CAPACITY", RouteTieBreak::HigherAvailableCapacity)
       .value("HIGHER_HEADROOM", RouteTieBreak::HigherHeadroom);
 
   py::enum_<Direction>(m, "Direction",
-                       "The orientation of a search: FORWARD from the roots along the edges, or REVERSE toward the roots\n"
-                       "against the edges (the DAG it returns keeps the edges' own direction, so its walks lead to the\n"
-                       "roots).")
+                       "The direction of a search: FORWARD follows the edges from the roots, and REVERSE goes\n"
+                       "against them, toward the roots. The edges of the returned DAG keep their own direction in\n"
+                       "both cases.")
       .value("FORWARD", Direction::Forward)
       .value("REVERSE", Direction::Reverse);
 
