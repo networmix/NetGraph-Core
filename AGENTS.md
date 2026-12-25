@@ -1,25 +1,27 @@
 # Development
 
-- Setup: `bash .superset/workspace.sh setup`. Each worktree gets its own venv;
-  setup does not replace the Git hooks shared by worktrees.
-- Superset **Run**: `bash .superset/workspace.sh check` rebuilds the Python
-  extension, then runs lint, types, the C++ tests with and without the private
-  hooks, and the Python tests. Editable Python imports alone do not rebuild
-  changed C++.
-- For C++ changes, also run `make sanitize-test` (ASan/UBSan) and
-  `make tsan-test` (ThreadSanitizer); errors must fail.
-- For downstream changes, run NetGraph's `dev/check_core_integration.sh` with
-  this worktree's absolute path. Test the chosen build, not the published wheel.
+- Set up a worktree with `bash .superset/workspace.sh setup`. It gets its own virtual environment, and
+  the Git hooks that all worktrees share stay as they are.
+- Before you finish a change, run `bash .superset/workspace.sh check`. It rebuilds the Python extension
+  and runs lint, types, the C++ tests with and without the private hooks, and the Python tests.
+  Importing the editable package does not rebuild changed C++ code.
+- After a change to C++ code, also run `make sanitize-test` (ASan and UBSan) and `make tsan-test`
+  (ThreadSanitizer). Any error they report must be fixed.
+- If a change affects NetGraph, run NetGraph's `dev/check_core_integration.sh` with the absolute path of
+  this worktree, so that it tests this build and not the published wheel.
 
-Confirm defects with a reproducer. Max-flow tests need feasibility, conservation
-and optimality/cut checks with nonuniform costs, excluded nodes and edges, and
-cost ceilings (AbsoluteCost, CostStretch).
-A binding signature or docstring change needs the regenerated type stub
-(`bash dev/stubs/run.sh generate`; `make stubs-check` checks drift, package
-contents and typed clients). Performance claims need correctness checks and
-A/B/A on one quiet machine (`dev/perf/README.md`; `make perf-tool-test` after
-changing that tool; CI runs it on one macOS job, as a library change can break
-it). Local checks do not replace CI.
+Confirm a defect with a reproducer before you fix it. Tests of maximum flow have to check that the flow
+is feasible, conserved and optimal, the last with a cut, on graphs with different costs, excluded nodes
+and edges, and cost ceilings (`AbsoluteCost`, `CostStretch`).
 
-Planned and deferred work lives in `docs/roadmap.md`; a change that delivers or changes an item updates its
-row in the same commit.
+After you change the signature or docstring of a binding, regenerate the type stub with
+`bash dev/stubs/run.sh generate`. `make stubs-check` compares it with the module and checks the package
+contents and typed clients.
+
+A claim about performance needs correct results first and then an A/B/A comparison on one quiet machine,
+as described in `dev/perf/README.md`. After changing that tool, run `make perf-tool-test`. CI also runs
+it, in one macOS job, because a change to the library can break the tool. Local checks do not replace
+CI.
+
+Planned and deferred work is listed in `docs/roadmap.md`. A change that delivers or changes an item
+updates its row in the same commit.

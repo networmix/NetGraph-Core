@@ -1,106 +1,101 @@
 # Contributing to NetGraph-Core
 
-This document provides guidelines for setting up your development environment and submitting contributions.
+This guide explains how to set up a development environment, which checks to run before you submit a
+change, and how releases are made.
 
-## Development Setup
+## Development setup
 
-NetGraph-Core is a hybrid C++/Python project. You will need:
+NetGraph-Core is a C++ library with Python bindings, so you need tools for both languages:
 
-- Python 3.11+
-- Bash and Make for the commands below
-- A C++20 compiler and standard library with support for ranges and `std::span`
-- CMake 3.23+
-- Ninja (the C++ test runner uses it; `make dev` installs CMake and Ninja into the venv)
+- Python 3.11 or newer
+- a C++20 compiler and standard library that support ranges and `std::span`
+- Bash and Make for the commands on this page
 
-### 1. Clone the repository
+CMake 3.23 or newer and Ninja are needed as well. `make dev` installs both into the virtual
+environment.
 
 ```bash
 git clone https://github.com/networmix/NetGraph-Core.git
 cd NetGraph-Core
-```
-
-### 2. Create a virtual environment and install dependencies
-
-We use a `Makefile` to simplify development tasks.
-
-```bash
 make dev
 source venv/bin/activate
 ```
 
-`make dev` creates `./venv` if needed, installs the development dependencies
-and installs pre-commit hooks. In a linked worktree, use `bash .superset/workspace.sh setup`
-to install the package and dependencies without replacing shared Git hooks.
+`make dev` creates `./venv` if it does not exist, builds the package in editable mode, installs the
+development dependencies and sets up the pre-commit hooks.
 
-## Workflow
+In a linked Git worktree, run `bash .superset/workspace.sh setup` instead. It gives the worktree its
+own environment and leaves the Git hooks, which all worktrees share, as they are.
 
-### Running Tests
+## Running the checks
 
-`make check` rebuilds the editable extension and runs `make check-ci`. This checks
-Ruff formatting and lint, Pyright, the [policy fixtures](https://github.com/networmix/NetGraph-Core/blob/main/tests/reference/policy/README.md)
-and the pytest guard. It runs the C++ tests with and without the private test hooks,
-then the Python tests. These checks leave source files unchanged.
+Run this before you submit a change:
 
 ```bash
 make check
 ```
 
-Run specific test suites:
+It rebuilds the extension and then runs `make check-ci`, which CI runs too: formatting and lint with
+Ruff, types with Pyright, the
+[policy fixtures](https://github.com/networmix/NetGraph-Core/blob/main/tests/reference/policy/README.md),
+the C++ tests with and without the private test hooks, and the Python tests. The checks do not change
+source files. Python imports the editable package directly from the checkout, but a change to C++ code
+takes effect only after a rebuild.
+
+You can also run single suites:
 
 ```bash
-make cpp-test       # C++ tests (GoogleTest), private hooks on
-make cpp-test-off   # C++ tests without the hooks (the shipped configuration)
+make cpp-test       # C++ tests (GoogleTest) with the private hooks
+make cpp-test-off   # C++ tests without the hooks, as the library is shipped
 make test           # Python tests (pytest)
-make sanitize-test  # C++ tests under ASan/UBSan (required for C++ changes)
-make tsan-test      # C++ tests under ThreadSanitizer (required for C++ changes)
-make cov            # Coverage of the C++ and Python suites (its own venv and builds)
+make sanitize-test  # C++ tests with ASan and UBSan
+make tsan-test      # C++ tests with ThreadSanitizer
+make cov            # coverage of both suites, in its own environment and builds
 ```
 
-### Code Style
+After a change to C++ code, run `make sanitize-test` and `make tsan-test` too, since `make check` does
+not include them.
 
-- **Python**: We use `ruff` for linting and formatting, and `pyright` for static type checking.
-- **C++**: We follow standard C++20 practices.
-
-Apply fixes (these edit files):
+To fix formatting and simple lint errors, use the commands that edit files:
 
 ```bash
-make format   # ruff formatting
-make hooks    # every pre-commit hook, including ruff --fix and whitespace fixers
+make format   # Ruff formatting
+make hooks    # all pre-commit hooks, including Ruff fixes and whitespace
 ```
 
-The commit hook and `make hooks` run Pyright as `make lint` does, from the `make dev` venv: it
-needs the built extension to resolve the package's imports.
+The hooks run Pyright from the environment that `make dev` created, because Pyright needs the built
+extension to resolve the imports of the package.
 
-### Type Stub
+## Type stub
 
-`python/netgraph_core/__init__.pyi` is generated from the compiled module. After changing a
-binding's signature or docstring or the package docstring, run `bash dev/stubs/run.sh generate` and commit the stub;
-`make stubs-check` (also in CI) fails when the stub drifts or the typed client checks fail.
+`python/netgraph_core/__init__.pyi` is generated from the compiled module. After you change the
+signature or docstring of a binding, or the docstring of the package, regenerate it with
+`bash dev/stubs/run.sh generate` and commit the result. `make stubs-check`, which also runs in CI, fails
+if the stub is out of date or if the typed example clients no longer pass their checks.
 
-### Behaviour Documentation
+## Documentation of behaviour
 
-[docs/semantics.md](docs/semantics.md) is the maintained statement of what the library computes.
-A change to observable behaviour (a result, an order, an outcome, an error, a default) updates it
-in the same change, and its examples must still print what the document shows:
-`tests/py/test_docs_examples.py` runs them, and README's quick start, in the Python tests.
+[docs/semantics.md](docs/semantics.md) defines what the library computes. If you change something a
+caller can observe, such as a result, an order, an error or a default, update that page in the same
+change. The Python tests run its examples and the quick start of the README and compare what they
+print with the text.
 
-## Release Process
+## Releases
 
-Releases are automated via GitHub Actions when a new tag is pushed.
+GitHub Actions builds and publishes a release when a version tag is pushed.
 
-1. Move the pending notes into a new `## [X.Y.Z] - YYYY-MM-DD` section in `CHANGELOG.md`,
-   dated the day you tag. Mark anything that breaks consumers as **BREAKING**.
-2. Bump `version` in `pyproject.toml` to the same `X.Y.Z`. Release CI compares the tag
-   with this value and refuses to publish on a mismatch.
-3. Commit and push the release changes. Wait for the tests to pass before tagging.
-4. Create and push a matching tag:
+1. Move the pending notes in `CHANGELOG.md` into a new section `## [X.Y.Z] - YYYY-MM-DD` with the date
+   of the tag. Mark every change that breaks callers as **BREAKING**.
+2. Set `version` in `pyproject.toml` to the same `X.Y.Z`. The release workflow refuses to publish if
+   the tag and this value differ.
+3. Commit and push these changes, and wait until the tests have passed.
+4. Create and push the tag:
 
    ```bash
    git tag vX.Y.Z
    git push origin vX.Y.Z
    ```
 
-5. The CI pipeline builds wheels and the sdist, tests them, and publishes to PyPI via
-   Trusted Publishing. `make publish` / `make publish-test` upload whatever is in your
-   local `dist/` and are for Test PyPI or emergencies only -- real releases go through
-   the tag.
+The workflow builds the wheels and the source archive, tests them and publishes them to PyPI.
+`make publish-test` and `make publish` upload the contents of your local `dist/` to Test PyPI and PyPI.
+Use `make publish` only in an emergency, because it bypasses the tests of the release workflow.
