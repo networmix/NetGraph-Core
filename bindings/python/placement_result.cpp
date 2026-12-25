@@ -194,8 +194,8 @@ void register_placement_result(py::module_& m) {
           "call_edge_drops", [](const PlacementResult& r) { return pairs_list(r.call_edge_drops); },
           "the units that this call lost on edges as [(EdgeId, units)], ascending")
       .def_property_readonly("call_source_drops", int_reader(&PlacementResult::call_source_drops),
-                    "the units that this call lost outside edges, at a source or at a router whose next hops all\n"
-                    "have weight 0")
+                    "the units that this call lost at a source without a usable route; losses at a router whose\n"
+                    "next hops all have weight 0 appear only in source_drops")
       .def_property_readonly("call_path_refused", int_reader(&PlacementResult::call_path_refused),
                     "in a priority placement, the units that EXPLICIT weights of 0 would refuse even with\n"
                     "unlimited capacity; otherwise 0")
