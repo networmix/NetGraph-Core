@@ -66,6 +66,14 @@
 #include "netgraph/core/detail/ledger_entry.hpp"
 
 // A single vtable and type_info for exception matching across the core and its binding.
+netgraph::core::ForwardingConvergenceError::ForwardingConvergenceError(
+    ForwardingConvergenceReason reason, std::vector<EdgeId> edges)
+    : std::runtime_error(
+          reason == ForwardingConvergenceReason::PeriodTwo
+              ? "lossy forwarding iteration entered a period-2 cycle"
+              : "lossy forwarding iteration did not reach a fixed point within the round limit"),
+      reason(reason), edges(std::move(edges)) {}
+
 netgraph::core::ForwardingConvergenceError::~ForwardingConvergenceError() = default;
 netgraph::core::ContendedThroughTailError::~ContendedThroughTailError() = default;
 
@@ -1914,11 +1922,11 @@ void LossyForwardingEvaluator::iterate(std::int32_t scc) {
     for (std::size_t i = 0; i < occs.size(); ++i) carry(occs[i], x[i]);
     for (auto r : routers) split(r);
   };
-  auto refuse = [&](const char* what) {
+  auto refuse = [&](ForwardingConvergenceReason reason) {
     iterating_ = false;
     std::vector<EdgeId> edges;
     for (auto b : barriers) edges.push_back(net_.edges[static_cast<std::size_t>(barrier_link_[static_cast<std::size_t>(b)])]);
-    throw ForwardingConvergenceError(what, std::move(edges));
+    throw ForwardingConvergenceError(reason, std::move(edges));
   };
   iterating_ = true;
   bool solved = false;
@@ -1939,11 +1947,11 @@ void LossyForwardingEvaluator::iterate(std::int32_t scc) {
       solved = true;
       break;
     }
-    if (round >= 2 && next == before) refuse("lossy forwarding iteration entered a period-2 cycle");
+    if (round >= 2 && next == before) refuse(ForwardingConvergenceReason::PeriodTwo);
     before.swap(x);
     x.swap(next);
   }
-  if (!solved) refuse("lossy forwarding iteration did not reach a fixed point within the round limit");
+  if (!solved) refuse(ForwardingConvergenceReason::RoundLimit);
 #if NETGRAPH_CORE_PRIVATE_HOOKS
   if (thread_lossy_counters().shift) {
     // The second planted fault of the check's test: one unit moved between two occurrences of one

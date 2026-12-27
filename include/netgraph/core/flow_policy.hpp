@@ -30,14 +30,15 @@ struct PolicyAccess;
 class FrozenCacheHitTally;
 } // namespace detail
 
+enum class ForwardingConvergenceReason { PeriodTwo, RoundLimit };
+
 // Lossy forwarding found no steady state, because edges that drop traffic depend on each other in
 // a cycle. The call changed nothing. edges holds the edges of that cycle, ascending.
 class ForwardingConvergenceError : public std::runtime_error {
 public:
-  ForwardingConvergenceError(const char* what, std::vector<EdgeId> edges)
-      : std::runtime_error(what), edges(std::move(edges)) {}
-
+  ForwardingConvergenceError(ForwardingConvergenceReason reason, std::vector<EdgeId> edges);
   ~ForwardingConvergenceError() override;
+  ForwardingConvergenceReason reason;
   std::vector<EdgeId> edges;
 };
 

@@ -163,7 +163,7 @@ CONTRACT_API = {
         "unreserved": [[]],
     },
     "ContendedThroughTailError": {"edge": "attribute", "claims": "attribute"},
-    "ForwardingConvergenceError": {"edges": "attribute"},
+    "ForwardingConvergenceError": {"edges": "attribute", "reason": "attribute"},
     "FlowPolicy": {
         "__init__": [
             [

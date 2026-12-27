@@ -163,9 +163,12 @@ void register_flow_policy(py::module_& m) {
   py::exception<ForwardingConvergenceError> convergence(m, "ForwardingConvergenceError", PyExc_RuntimeError);
   convergence.attr("__doc__") =
       "Lossy forwarding found no steady state, because edges that drop traffic depend on each other\n"
-      "in a cycle. edges lists the EdgeIds of that cycle, ascending. Nothing was published.";
+      "in a cycle. edges lists the EdgeIds of that cycle, ascending. Nothing was published.\n"
+      "reason is 'period-2' for an alternating cycle or 'round-limit' when the budget ran out.";
   py::dict convergence_fields;
   convergence_fields["edges"] = "tuple[int, ...]";
+  convergence_fields["reason"] =
+      py::module_::import("typing").attr("Literal")[py::make_tuple("period-2", "round-limit")];
   convergence.attr("__annotations__") = convergence_fields;
   convergence_error = convergence.release();
   py::register_local_exception_translator([](std::exception_ptr raised) {
@@ -174,6 +177,8 @@ void register_flow_policy(py::module_& m) {
     } catch (const ForwardingConvergenceError& ex) {
       auto error = convergence_error(ex.what());
       error.attr("edges") = ints_tuple(ex.edges);
+      error.attr("reason") =
+          ex.reason == ForwardingConvergenceReason::PeriodTwo ? "period-2" : "round-limit";
       PyErr_SetObject(convergence_error.ptr(), error.ptr());
     }
   });

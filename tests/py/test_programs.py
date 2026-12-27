@@ -1474,6 +1474,7 @@ def test_forwarding_convergence_error_for_period_two():
     ) as error:
         p.replace(3)
     assert error.value.edges == (0, 3)
+    assert error.value.reason == "period-2"
     assert (
         ledger.residual().tolist(),
         len(p.records()),
@@ -1509,6 +1510,7 @@ def test_forwarding_convergence_error_at_round_limit():
     ) as error:
         policy.replace(3)
     assert len(error.value.edges) == 3
+    assert error.value.reason == "round-limit"
     assert [int(lim.edge_capacity_units()[e]) for e in error.value.edges] == [1, 2, 1]
     with pytest.raises(ValueError) as invalid:
         policy.replace(-1)
