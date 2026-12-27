@@ -276,12 +276,19 @@ bool forward_mesh(const Graph& graph, std::span<const Row> rows, std::span<const
     const auto* marks = set.marks();
     auto& head_groups = groups[i];
     std::vector<Amount> totals(head_groups.size(), 0), seen(totals);
+    // The units of all claims at a head form one sequence in the order of the claims, and unit x
+    // takes the live LSP at position x mod n. For each head, the first contributor of every claim
+    // and the units of the claims before it.
+    std::vector<std::vector<std::pair<std::size_t, Amount>>> starts(head_groups.size());
     for (std::size_t h = 0; h < head_groups.size(); ++h) {
-      for (const auto& member : head_groups[h]) totals[h] += member.remaining;
+      const auto& members = head_groups[h];
+      for (std::size_t j = 0; j < members.size(); ++j) {
+        if (j == 0 || members[j - 1].row != members[j].row) starts[h].emplace_back(j, totals[h]);
+        totals[h] += members[j].remaining;
+      }
+      starts[h].emplace_back(members.size(), totals[h]);
       if (totals[h] > 0 && set.live[h] == 0) return false;
     }
-    std::vector<Amount> from_rows, shares;
-    std::vector<std::size_t> first;
     std::vector<std::size_t> projection_index(rows.size());
     std::vector<detail::TunnelSetupResult> actual;
     if (captured) {
@@ -294,7 +301,9 @@ bool forward_mesh(const Graph& graph, std::span<const Row> rows, std::span<const
       const auto h = static_cast<std::size_t>(slot.roster_index);
       const bool live = slot.status == TunnelStatus::Up;
       const NodeId head = pe.reachable_sources[h];
-      const Amount load = live ? detail::round_robin_share(totals[h], set.live[h], seen[h]++) : 0;
+      const Amount position = live ? seen[h]++ : 0;
+      const auto taken = [&](Amount units) { return detail::round_robin_share(units, set.live[h], position); };
+      const Amount load = live ? taken(totals[h]) : 0;
       if (frozen) {
         frozen->physical_source = head;
         actual[qi].requested_bandwidth = t1 != nullptr ? load : 0;
@@ -334,22 +343,12 @@ bool forward_mesh(const Graph& graph, std::span<const Row> rows, std::span<const
           detail::mul_u64(static_cast<std::uint64_t>(load), static_cast<std::uint64_t>(slot.path_cost)));
       if (load == 0) continue;
       auto& members = head_groups[h];
-      from_rows.clear();
-      first.clear();
-      for (std::size_t j = 0; j < members.size(); ++j) {
-        if (j == 0 || members[j - 1].row != members[j].row) {
-          first.push_back(j);
-          from_rows.push_back(0);
-        }
-        from_rows.back() += members[j].remaining;
-      }
-      first.push_back(members.size());
-      shares.resize(from_rows.size());
-      detail::highest_averages(load, from_rows, shares);
-      for (std::size_t j = 0; j < shares.size(); ++j) {
-        const Amount n = shares[j];
+      for (std::size_t j = 0; j + 1 < starts[h].size(); ++j) {
+        const auto [first, before] = starts[h][j];
+        const auto [last, through] = starts[h][j + 1];
+        const Amount n = taken(through) - taken(before);
         if (n == 0) continue;
-        const auto index = members[first[j]].row;
+        const auto index = members[first].row;
         const auto& row = rows[index];
         const auto& claim = *row.claim;
         const bool synthetic = !slot.edges.empty() &&
@@ -362,7 +361,7 @@ bool forward_mesh(const Graph& graph, std::span<const Row> rows, std::span<const
         if (!binds(claim, source, set.id)) return false;
         if (claim.eligibility && std::ranges::any_of(slot.edges, [&](EdgeId e) { return !claim.eligibility->allows_edge(e); })) return false;
         Amount unassigned = n;
-        for (auto k = first[j]; k < first[j + 1] && unassigned != 0; ++k) {
+        for (auto k = first; k < last && unassigned != 0; ++k) {
           auto& member = members[k];
           if (row.source_rule != SourceAllocation::Optimized && member.source != source_pos) continue;
           const auto used = std::min(unassigned, member.remaining);

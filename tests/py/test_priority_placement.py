@@ -245,6 +245,57 @@ def test_shared_lsp_replay_uses_idle_original_slot(reserving):
     assert p.reservable.tolist() == reserved
 
 
+@pytest.mark.parametrize("reserving", [True, False])
+@pytest.mark.parametrize("offers", [(1, 3), (3, 1), (2, 5, 4), (0, 3, 1, 1)])
+def test_claims_share_a_set_in_one_sequence_of_units(reserving, offers):
+    """Unit x of all claims together takes tunnel x mod n of the n that are left."""
+    width = 3
+    room = -(-sum(offers) // width)
+    g, ids = graph(2, [(0, 1, room, 1 + k) for k in range(width)])
+    count = core.TunnelCount(width)
+    route = (
+        core.DistributedTE(count, min_unreserved_bandwidth=room)
+        if reserving
+        else core.CentralizedTE(
+            source_allocation=core.SourceAllocation.EQUAL, tunnel_count=count
+        )
+    )
+    claims = {
+        rank: core.Claim(0, 1, offer, core.ShortestPaths(), lsp_sets={0: [0]})
+        for rank, offer in enumerate(offers)
+    }
+    p = core.place_priority(
+        g,
+        claims,
+        lsp_sets={0: core.LspSet(0, 1, route)},
+        outputs=core.OutputOptions(program=True),
+    )
+
+    def expected(tunnels):
+        owners = [rank for rank, offer in enumerate(offers) for _ in range(offer)]
+        rows = [[0] * width for _ in offers]
+        for unit, rank in enumerate(owners):
+            rows[rank][tunnels[unit % len(tunnels)]] += 1
+        return rows
+
+    def units(row):
+        return [int(t.assigned) for t in row.by_tunnel]
+
+    assert [t.edges for t in p.rows[0].program.tunnels] == [(e,) for e in ids]
+    assert [r.admitted for r in p.rows.values()] == list(offers)
+    assert [units(r) for r in p.rows.values()] == expected([0, 1, 2])
+    assert [units(r) for r in core.replay_forwarding(g, p)] == expected([0, 1, 2])
+    for gone, left in ((0, [1, 2]), (1, [0, 2]), (2, [0, 1])):
+        down = g.eligibility(excluded_edges=[ids[gone]])
+        # A head that does not react loses what it sends into the broken tunnel.
+        lost = core.replay_forwarding(g, p, down=down)
+        assert [r.delivered for r in lost] == [
+            sum(row) - row[gone] for row in expected([0, 1, 2])
+        ]
+        moved = core.replay_forwarding(g, p, down=down, switchover=[0])
+        assert [units(r) for r in moved] == expected(left)
+
+
 @pytest.mark.parametrize(
     ("source_rule", "weights"),
     [

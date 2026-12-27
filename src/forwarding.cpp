@@ -50,6 +50,7 @@
 
 #include <algorithm>
 #include <limits>
+#include <numeric>
 #include <queue>
 #include <stdexcept>
 #include <string>
@@ -2647,7 +2648,9 @@ struct MeshReplay {
 
 // Redistribute each saved set's original physical-source entitlements. In
 // particular, the quantities attributed to a slot before failure are not
-// that slot's weights after failure.
+// that slot's weights after failure. The units of a source form one sequence in
+// the order of the claims, as at placement, and unit x takes the slot at
+// position x mod n of the n that its head still uses.
 MeshReplay distribute_sets(const PriorityCapture& capture, const Eligibility* down,
                            std::span<const NodeId> switches) {
   MeshReplay result {std::vector<std::vector<MeshPiece>>(capture.rows.size()),
@@ -2669,9 +2672,8 @@ MeshReplay distribute_sets(const PriorityCapture& capture, const Eligibility* do
     for (std::size_t i = 0; i < order.size();) {
       std::size_t end = i + 1;
       while (end < order.size() && order[end].first == order[i].first) ++end;
-      std::vector<Amount> remaining(capture.rows.size(), 0), weights, amounts, row_share(capture.rows.size());
+      std::vector<Amount> units(capture.rows.size(), 0);
       std::vector<std::size_t> live;
-      Amount total = 0;
       for (std::size_t j = i; j < end; ++j) {
         const auto s = order[j].second;
         const auto source = set.slots[s].physical_source;
@@ -2679,30 +2681,23 @@ MeshReplay distribute_sets(const PriorityCapture& capture, const Eligibility* do
           if (m.amount == 0) continue;
           const auto pos = source_position(capture.rows[m.row].sources, source);
           if (pos == capture.rows[m.row].sources.size()) throw std::logic_error("capture: slot source is not bound to its claim");
-          remaining[m.row] += m.amount;
+          units[m.row] += m.amount;
           result.offers[m.row][pos] += m.amount;
-          total += m.amount;
         }
-        if (status[s] == TunnelStatus::Up || status[s] == TunnelStatus::Blackholed) {
-          live.push_back(s);
-          weights.push_back(slots[s].weight);
-        }
+        if (status[s] == TunnelStatus::Up || status[s] == TunnelStatus::Blackholed) live.push_back(s);
       }
-      amounts.resize(live.size());
-      if (!live.empty() && total > 0) highest_averages(total, weights, amounts);
+      // The units of the claims before each one.
+      std::vector<Amount> before(units.size() + 1, 0);
+      std::partial_sum(units.begin(), units.end(), before.begin() + 1);
       for (std::size_t j = 0; j < live.size(); ++j) {
-        if (amounts[j] == 0) continue;
         const auto s = live[j];
-        highest_averages(amounts[j], remaining, row_share);
+        const auto taken = [&](Amount x) {
+          return round_robin_share(x, static_cast<Amount>(live.size()), static_cast<Amount>(j));
+        };
         assigned[s].reserve(set.slots[s].members.size());
-        Amount projected = 0;
         for (const auto& member : set.slots[s].members) {
-          const auto x = row_share[member.row];
-          assigned[s].push_back(x);
-          remaining[member.row] -= x;
-          projected += x;
+          assigned[s].push_back(taken(before[member.row + 1]) - taken(before[member.row]));
         }
-        if (projected != amounts[j]) throw std::logic_error("capture: slot attribution does not cover its load");
       }
       i = end;
     }

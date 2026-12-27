@@ -2375,6 +2375,11 @@ it, and a set without demand gets no tunnels.
 - **T2 sets** hold nothing. The `max_lossless_offer` of their plan refers to the capacity at the
   start of the priority.
 
+The units that a source sends into a set are numbered from zero, claim after claim in rank order, and
+unit `x` takes the usable tunnel at position `x mod n` of the `n` that the source has, in the order of
+their `entry_id`. This holds each time the priority tries another unit, for its result, and for a
+replay in which a source has fewer tunnels left.
+
 ```python
 g = graph(2, [(0, 1, 1, 1), (0, 1, 1, 2), (0, 1, 1, 3)])
 routing = ngc.DistributedTE(ngc.TunnelCount(3), min_unreserved_bandwidth=1)
@@ -2394,7 +2399,7 @@ print([r.edge_flows for r in ngc.replay_forwarding(g, p, down=down, switchover=[
 
 Two claims of one unit share three tunnels over three links of 1. Each unit takes a tunnel of its
 own, and the third stays free. When the first link fails, the head switches over to the other two
-tunnels, and both units arrive.
+tunnels, and both units arrive: unit 0 of claim 3 now takes the first of them and unit 1 the second.
 
 `OutputOptions(program=True)` captures the forwarding of the priority. `lsp_plans` then maps each
 set to its plan, and a claim that uses a single set also has that plan in its row. The hold shown
