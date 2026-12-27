@@ -2410,8 +2410,9 @@ replay in which a source has fewer tunnels left.
 
 For example, if several claims send 11 units over four usable tunnels, the loads are 3, 3, 3 and 2.
 This lets admission test the total at each head when the whole priority uses T2 or Pinned sets with
-one reachable head each and every claim has one source and one direct binding. Each trial charges
-every link on every tunnel, including links shared with other sets. Within that placement the last
+at most one reachable head each and every claim has one source and at most one usable direct binding.
+A claim with no way in can receive only zero. Each trial charges every link on every tunnel,
+including links shared with other sets. Within that placement the last
 successful and failed trials can be reused if every claim's tentative amount matches.
 
 Ordinary traffic in the same priority, T1 reservations, several heads, weighted or pooled sources,

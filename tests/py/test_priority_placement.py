@@ -805,6 +805,28 @@ def test_shared_sets_compete_for_the_first_unit_of_each_round():
         assert as_input(g, result.service) == [0, room[1] - sum(expected[:2]) // 2]
 
 
+def test_cut_off_head_gets_nothing_while_other_claims_share_their_set():
+    g, ids = graph(3, [(0, 2, 5, 1), (1, 2, 5, 1)])
+    route = core.CentralizedTE(
+        source_allocation=core.SourceAllocation.EQUAL, tunnel_count=core.TunnelCount(2)
+    )
+    sets = {
+        0: core.LspSet(0, 2, route),
+        1: core.LspSet(1, 2, route, eligibility=g.eligibility(excluded_edges=[ids[1]])),
+    }
+    claims = {
+        i: core.Claim(head, 2, 5, route, lsp_sets={head: [head]})
+        for i, head in enumerate((0, 1, 0))
+    }
+    result = core.place_priority(
+        g, claims, lsp_sets=sets, outputs=core.OutputOptions(program=True)
+    )
+    assert result.rows[1].termination == core.Termination.NO_ROUTE
+    assert [r.admitted for r in result.rows.values()] == [3, 0, 2]
+    assert as_input(g, result.service) == [0, 5]
+    assert [r.delivered for r in core.replay_forwarding(g, result)] == [3, 0, 2]
+
+
 def test_same_grant_can_choose_another_tail():
     """The first unit prefers the second tail. The next one fits only on the first."""
     g, _ = graph(3, [(0, 1, 2, 3), (0, 2, 1, 1)])

@@ -319,14 +319,13 @@ struct Score {
 };
 
 // bind_mesh has checked the source and its binding, and the set was laid
-// under the intersection of its members' masks. With one direct leg each,
-// every grant goes wholly to that head. Neither a choice nor a reservation
-// can depend on which claim owns a particular unit.
+// under the intersection of its members' masks. Each reachable claim sends
+// its whole grant to one head. A cut-off claim can only receive zero.
 bool can_group(std::span<const Row> rows, std::span<const PhysicalSet> sets) {
   return !sets.empty() && std::ranges::all_of(sets, [](const PhysicalSet& set) {
-    return !set.strict() && set.live.size() == 1;
+    return !set.strict() && set.live.size() <= 1;
   }) && std::ranges::all_of(rows, [](const Row& row) {
-    return !row.fixed && !row.controller && row.sources.size() == 1 && row.legs.size() == 1 &&
+    return !row.fixed && !row.controller && row.sources.size() == 1 && row.legs.size() <= 1 &&
         row.source_rule != SourceAllocation::Weighted && row.claim->synthetic_ingress.empty();
   });
 }
@@ -364,6 +363,8 @@ bool forward_mesh(const Graph& graph, std::span<const Row> rows, std::span<const
   for (std::size_t i = 0; i < rows.size(); ++i) {
     const auto& row = rows[i];
     if (grouped) {
+      if (grants[i] == 0) continue;
+      if (row.legs.empty()) return false;
       scratch.groups[row.legs.front().set].front().total += grants[i];
       continue;
     }
@@ -390,7 +391,7 @@ bool forward_mesh(const Graph& graph, std::span<const Row> rows, std::span<const
     const auto* t1 = set.strict();
     const auto* marks = set.marks();
     auto& head_groups = scratch.groups[i];
-    if (grouped && head_groups.front().total == 0) continue;
+    if (grouped && (head_groups.empty() || head_groups.front().total == 0)) continue;
     for (std::size_t h = 0; h < head_groups.size(); ++h) {
       auto& group = head_groups[h];
       if (group.total > 0 && set.live[h] == 0) return false;
