@@ -2034,8 +2034,13 @@ class LspSet:
 
     routing is a DistributedTE or CentralizedTE model with a tunnel count. The tunnels avoid
     everything that this set or a claim using it excludes. They are planned for the sum of the
-    offers that may use them, or for the design given to place_priority. All the sets of a priority with a controller are laid together:
-    in each round, every head of every set lays one tunnel, in the order of the ranks.
+    offers that may use them, or for the design given to place_priority. All the sets of a priority
+    with a controller are laid together: in each round, every head of every set lays one tunnel,
+    in the order of the ranks.
+
+    With Pinned routing, the set has the tunnels of that program, which were laid before. Their
+    planned bandwidth is taken from what the other sets are laid on. A head must give its tunnels
+    equal weights, and none may use an edge that the set or a claim excludes.
     """
 
     def __init__(
@@ -2046,7 +2051,7 @@ class LspSet:
         destinations: typing.SupportsIndex
         | collections.abc.Sequence[typing.SupportsIndex]
         | numpy.typing.NDArray[numpy.integer],
-        routing: DistributedTE | CentralizedTE,
+        routing: DistributedTE | CentralizedTE | Pinned,
         *,
         eligibility: Eligibility | None = None,
     ) -> None: ...
@@ -2062,7 +2067,15 @@ class PriorityPlacement:
     def lsp_plans(self) -> collections.abc.Mapping[int, TunnelPlan]:
         """
         The TunnelPlan of each LSP set by rank (read-only). It is empty unless
-        OutputOptions(program=True) was requested.
+        OutputOptions(program=True) was requested. A set with Pinned routing has no plan here.
+        """
+
+    @property
+    def lsp_programs(self) -> collections.abc.Mapping[int, ForwardingProgram]:
+        """
+        The ForwardingProgram with the tunnels of each LSP set by rank (read-only). It is empty
+        unless OutputOptions(program=True) was requested. To use the tunnels for other offers, pin
+        the program in an LspSet.
         """
 
     @property

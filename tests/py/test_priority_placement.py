@@ -548,13 +548,14 @@ def test_two_path_mesh_publication(reserving):
         )
         for capture in (False, True)
     ]
-    assert not plain.lsp_plans
+    assert not plain.lsp_plans and not plain.lsp_programs
     assert plain.rows[4].program is plain.rows[4].plan is None
     with pytest.raises(ValueError, match="not captured"):
         core.replay_forwarding(g, plain)
     before, after = map(plain_result, (plain, captured))
     for result in (before, after):
-        del result["lsp_plans"], result["rows"][4]["program"], result["rows"][4]["plan"]
+        del result["lsp_plans"], result["lsp_programs"]
+        del result["rows"][4]["program"], result["rows"][4]["plan"]
     assert before == after
     for p in (plain, captured):
         row = p.rows[4]

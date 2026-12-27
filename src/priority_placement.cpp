@@ -122,14 +122,46 @@ struct PhysicalSet {
   std::vector<detail::TunnelSetupResult> slots {};
   std::vector<Amount> live {};
   std::vector<detail::T2Layout::Pair> heads {};  // T2: the tunnels of every reachable head
+  std::vector<NodeId> roster {};  // the heads that can have tunnels, ascending
 
   [[nodiscard]] const detail::PolicyEngine& engine() const noexcept { return detail::PolicyAccess::engine(*owner); }
   [[nodiscard]] const DistributedTE* strict() const noexcept { return std::get_if<DistributedTE>(&engine().config.routing); }
+  // The program of a set whose tunnels are laid already.
+  [[nodiscard]] std::shared_ptr<const ForwardingProgram> laid() const noexcept {
+    const auto* pinned = std::get_if<Pinned>(&engine().config.routing);
+    return pinned != nullptr ? pinned->program : nullptr;
+  }
   [[nodiscard]] const Eligibility* marks() const noexcept {
+    if (laid()) return nullptr;
     if (const auto* t1 = strict()) return t1->last_resort.get();
     return std::get<CentralizedTE>(engine().config.routing).last_resort.get();
   }
 };
+
+// The tunnels of a laid set as slots. They all carry equal shares and must be usable.
+std::vector<detail::TunnelSetupResult> laid_slots(const PhysicalSet& set) {
+  std::vector<detail::TunnelSetupResult> slots;
+  const auto program = set.laid();
+  std::vector<Amount> weight(set.roster.size(), 0);
+  for (const auto& t : program->tunnels()) {
+    const auto at = std::ranges::lower_bound(set.roster, t.head);
+    if (at == set.roster.end() || *at != t.head) throw std::invalid_argument("the tunnels of an LSP set must start at its heads");
+    const auto h = static_cast<std::size_t>(at - set.roster.begin());
+    if (t.status == TunnelStatus::Up) {
+      if (t.weight == 0 || (weight[h] != 0 && weight[h] != t.weight)) {
+        throw std::invalid_argument("the tunnels of a head in an LSP set must have equal weights");
+      }
+      weight[h] = t.weight;
+      if (set.eligibility && std::ranges::any_of(*t.edges, [&](EdgeId e) { return !set.eligibility->allows_edge(e); })) {
+        throw std::invalid_argument("a tunnel of a Pinned LSP set uses an edge that the set or its claims exclude");
+      }
+    }
+    slots.push_back({.roster_index = static_cast<std::int32_t>(h), .local_index = t.local_index, .status = t.status,
+                     .edges = t.edges.value_or(std::vector<EdgeId> {}), .path_cost = t.path_cost.value_or(0),
+                     .planned = t.planned_bandwidth});
+  }
+  return slots;
+}
 
 // The LSP sets by rank, each with the policy that validates it. `mask_of` gives the eligibility.
 template <class Mask>
@@ -140,7 +172,13 @@ std::vector<PhysicalSet> physical_sets(FlowLedger& entry, std::span<const std::p
   for (const auto* pair : order) {
     const auto& [id, set] = *pair;
     const auto* gl = std::get_if<CentralizedTE>(&set.routing);
-    if (!std::holds_alternative<DistributedTE>(set.routing) && (gl == nullptr || !gl->tunnel_count)) {
+    const auto* pinned = std::get_if<Pinned>(&set.routing);
+    if (pinned != nullptr) {
+      if (pinned->black_holes) throw std::invalid_argument("an LSP set takes no black holes");
+      if (pinned->program && !detail::ProgramAccess::data(*pinned->program).split_contexts.empty()) {
+        throw std::invalid_argument("a Pinned LSP set requires a program of tunnels");
+      }
+    } else if (!std::holds_alternative<DistributedTE>(set.routing) && (gl == nullptr || !gl->tunnel_count)) {
       throw std::invalid_argument("an LSP set requires a tunnel routing");
     }
     auto eligibility = mask_of(id, set);
@@ -148,6 +186,11 @@ std::vector<PhysicalSet> physical_sets(FlowLedger& entry, std::span<const std::p
         FlowPolicyConfig {set.routing, Admission::Lossless}, eligibility.get());
     if (detail::PolicyAccess::engine(*owner).destinations.size() != 1) throw std::invalid_argument("an LSP set requires one tail");
     sets.push_back({id, std::move(eligibility), std::move(owner)});
+    auto& placed = sets.back();
+    const auto program = placed.laid();
+    const auto heads = program ? detail::ProgramAccess::data(*program).reachable_sources : std::span<const NodeId>(placed.engine().reachable_sources);
+    placed.roster.assign(heads.begin(), heads.end());
+    if (program) placed.slots = laid_slots(placed);
   }
   return sets;
 }
@@ -158,7 +201,7 @@ void set_designs(std::span<PhysicalSet> sets, std::span<const std::pair<LspSetId
     const auto& [id, design] = *pair;
     const auto set = std::ranges::lower_bound(sets, id, {}, &PhysicalSet::id);
     if (set == sets.end() || set->id != id) throw std::invalid_argument("a design must name an LSP set");
-    if (set->strict() != nullptr) throw std::invalid_argument("only a set of CentralizedTE takes a design");
+    if (set->strict() != nullptr || set->laid()) throw std::invalid_argument("only a set of CentralizedTE takes a design");
     if (design && (*design < 0 || *design >= kDomainLimit)) {
       throw std::invalid_argument("a design must be an integer in [0, 2^62) or infinite");
     }
@@ -336,7 +379,7 @@ bool forward_mesh(const Graph& graph, std::span<const Row> rows, std::span<const
       auto* frozen = captured ? &captured->sets[i].slots[qi] : nullptr;
       const auto h = static_cast<std::size_t>(slot.roster_index);
       const bool live = slot.status == TunnelStatus::Up;
-      const NodeId head = pe.reachable_sources[h];
+      const NodeId head = set.roster[h];
       const Amount position = live ? seen[h]++ : 0;
       const auto taken = [&](Amount units) { return detail::round_robin_share(units, set.live[h], position); };
       const Amount load = live ? taken(totals[h]) : 0;
@@ -431,7 +474,9 @@ bool forward_mesh(const Graph& graph, std::span<const Row> rows, std::span<const
       for (const auto& member : head) if (member.remaining != 0) throw std::logic_error("LSP set attribution did not conserve the offer");
     }
     if (captured) {
-      captured->sets[i].program = set_program(pe, std::move(actual));
+      const auto laid = set.laid();
+      captured->sets[i].program = laid ? laid : set_program(pe, std::move(actual));
+      captured->sets[i].id = set.id;
     }
   }
   return true;
@@ -481,10 +526,10 @@ void bind_mesh(const Graph& graph, Row& row, std::span<const PhysicalSet> sets) 
               return starts[at] == head && ends[at] == source;
             })) continue;
         member = true;
-        const auto at = std::ranges::lower_bound(pe.reachable_sources, head);
-        if (at == pe.reachable_sources.end() || *at != head ||
+        const auto at = std::ranges::lower_bound(set->roster, head);
+        if (at == set->roster.end() || *at != head ||
             (claim.eligibility && !claim.eligibility->allows_node(source))) continue;
-        row.legs.push_back({set_pos, static_cast<std::size_t>(at - pe.reachable_sources.begin()), pos});
+        row.legs.push_back({set_pos, static_cast<std::size_t>(at - set->roster.begin()), pos});
       }
       if (!member) throw std::invalid_argument("claim ingress does not belong to its LSP set");
     }
@@ -503,28 +548,36 @@ void bind_mesh(const Graph& graph, Row& row, std::span<const PhysicalSet> sets) 
 }
 
 // T1 sets one after the other on the reservable bandwidth, then all T2 sets together on what plans
-// may take. Returns what the T2 plans leave of it.
+// may take after those of the laid sets. Returns what is left of it.
 std::vector<Amount> lay_out_sets(const Graph& graph, std::span<PhysicalSet> sets, std::span<const Amount> service,
                                  std::span<const Amount> reservable, std::span<const Amount> plannable) {
   std::vector<Amount> shadow(reservable.begin(), reservable.end()), nominal_service;
   if (std::ranges::any_of(sets, [](const PhysicalSet& s) { return s.strict() && s.marks() && s.marks()->uid() != 0; })) {
     nominal_service.assign(service.begin(), service.end());
   }
+  std::vector<Amount> free(plannable.begin(), plannable.end());
   std::vector<detail::TunnelPair> pairs;
   for (auto& set : sets) {
     const auto& pe = set.engine();
-    if (!set.strict()) {
+    if (set.laid()) {
+      for (const auto& slot : set.slots) {
+        for (EdgeId e : slot.edges) {
+          auto& left = free[static_cast<std::size_t>(e)];
+          left = std::max(Amount {0}, left - slot.planned);
+        }
+      }
+    } else if (!set.strict()) {
       const auto heads = detail::t2_pairs(pe, set.design);
       pairs.insert(pairs.end(), heads.begin(), heads.end());
     } else if (!(set.design == detail::U128 {}) && !pe.reachable_sources.empty()) {
       set.slots = detail::plan_priority_t1(pe, *set.design, reservable, shadow, nominal_service);
     }
   }
-  auto layout = detail::t2_layout(graph, pairs, plannable);
+  auto layout = detail::t2_layout(graph, pairs, free);
   auto next = layout.pairs.begin();
   for (auto& set : sets) {
-    set.live.assign(set.engine().reachable_sources.size(), 0);
-    if (!set.strict()) {
+    set.live.assign(set.roster.size(), 0);
+    if (!set.strict() && !set.laid()) {
       const auto last = next + static_cast<std::ptrdiff_t>(set.live.size());
       set.heads.assign(std::make_move_iterator(next), std::make_move_iterator(last));
       set.slots = detail::t2_tunnels(set.heads);
@@ -561,8 +614,8 @@ void publish_mesh_row(const Row& row, const detail::PriorityCapture& capture, st
   }
   if (single_set && set_id != -1) {
     const auto at = std::ranges::lower_bound(capture.plans, set_id, {}, &std::pair<LspSetId, TunnelPlan>::first);
-    result.plan = at->second;
-    const auto& program = capture.sets[static_cast<std::size_t>(at - capture.plans.begin())].program;
+    if (at != capture.plans.end() && at->first == set_id) result.plan = at->second;
+    const auto& program = std::ranges::lower_bound(capture.sets, set_id, {}, &detail::CapturedSet::id)->program;
     const auto physical = program->tunnels();
     const bool dense = physical.empty() || static_cast<std::size_t>(physical.back().entry_id) == physical.size() - 1;
     if (dense && std::ranges::equal(tunnels, physical, {}, std::identity {}, [](const Tunnel& t) { return &t; })) {
@@ -989,6 +1042,12 @@ std::span<const std::pair<LspSetId, TunnelPlan>> PriorityPlacement::lsp_plans() 
   return capture_->plans;
 }
 
+std::vector<std::pair<LspSetId, std::shared_ptr<const ForwardingProgram>>> PriorityPlacement::lsp_programs() const {
+  std::vector<std::pair<LspSetId, std::shared_ptr<const ForwardingProgram>>> programs;
+  if (capture_) for (const auto& set : capture_->sets) programs.emplace_back(set.id, set.program);
+  return programs;
+}
+
 PriorityPlacement place_priority(std::shared_ptr<const Graph> graph,
     std::span<const std::pair<ClaimId, Claim>> claims,
     std::span<const std::pair<LspSetId, LspSet>> lsp_sets,
@@ -1141,6 +1200,7 @@ PriorityPlacement place_priority(std::shared_ptr<const Graph> graph,
     capture->plans.reserve(sets.size());
     for (std::size_t i = 0; i < sets.size(); ++i) {
       const auto& set = sets[i];
+      if (set.laid()) continue;
       const auto& program = capture->sets[i].program;
       const auto design = set.design;
       auto plan = set.strict() ? detail::distributed_te_plan(set.engine(), *design, program.get()) :
@@ -1158,7 +1218,7 @@ PriorityPlacement place_priority(std::shared_ptr<const Graph> graph,
     }
   }
 
-  // The plans of T2 sets are out of `left` already; the rest of the traffic leaves it here.
+  // The plans of T2 and laid sets are out of `left` already; the rest of the traffic leaves it here.
   for (std::size_t e = 0; e < left.size(); ++e) {
     left[e] = std::max(Amount {0}, left[e] - (C[e] - scratch.service[e] - scratch.planned_traffic[e]));
   }

@@ -23,7 +23,9 @@ py::object ranked_mapping(const Rows& items) {
   auto out = py::reinterpret_steal<py::dict>(checked(PyDict_New()).release());
   for (const auto& [id, row] : items) {
     const auto key = int_object(id);
-    const auto value = object_of(row);
+    py::object value;
+    if constexpr (requires { shared_object(row); }) value = shared_object(row);
+    else value = object_of(row);
     if (PyDict_SetItem(out.ptr(), key.ptr(), value.ptr()) < 0) throw py::error_already_set();
   }
   return py::module_::import("types").attr("MappingProxyType")(out);
@@ -82,8 +84,13 @@ void register_priority_placement(py::module_& m) {
                                   "\n"
                                   "routing is a DistributedTE or CentralizedTE model with a tunnel count. The tunnels avoid\n"
                                   "everything that this set or a claim using it excludes. They are planned for the sum of the\n"
-                                  "offers that may use them, or for the design given to place_priority. All the sets of a priority with a controller are laid together:\n"
-                                  "in each round, every head of every set lays one tunnel, in the order of the ranks.")
+                                  "offers that may use them, or for the design given to place_priority. All the sets of a priority\n"
+                                  "with a controller are laid together: in each round, every head of every set lays one tunnel,\n"
+                                  "in the order of the ranks.\n"
+                                  "\n"
+                                  "With Pinned routing, the set has the tunnels of that program, which were laid before. Their\n"
+                                  "planned bandwidth is taken from what the other sets are laid on. A head must give its tunnels\n"
+                                  "equal weights, and none may use an edge that the set or a claim excludes.")
       .def(py::init([](const py::object& sources, const py::object& destinations,
                       const py::object& routing, const std::shared_ptr<Eligibility>& eligibility) {
         return LspSet {endpoints(sources, "sources"), endpoints(destinations, "destinations"), routing_of(routing), eligibility};
@@ -97,7 +104,12 @@ void register_priority_placement(py::module_& m) {
       .def_property_readonly("lsp_plans", [](const PriorityPlacement& placement) {
         return ranked_mapping(placement.lsp_plans());
       }, "The TunnelPlan of each LSP set by rank (read-only). It is empty unless\n"
-         "OutputOptions(program=True) was requested.")
+         "OutputOptions(program=True) was requested. A set with Pinned routing has no plan here.")
+      .def_property_readonly("lsp_programs", [](const PriorityPlacement& placement) {
+        return ranked_mapping(placement.lsp_programs());
+      }, "The ForwardingProgram with the tunnels of each LSP set by rank (read-only). It is empty\n"
+         "unless OutputOptions(program=True) was requested. To use the tunnels for other offers, pin\n"
+         "the program in an LspSet.")
       .def_property_readonly("service", [](const py::object& self) {
         return readonly_view(self.cast<const PriorityPlacement&>().service(), self);
       }, "The free capacity that remains, in units per EdgeId. Pass it to the call for the next\n"

@@ -342,3 +342,80 @@ def test_designs_are_checked():
     }
     with pytest.raises(ValueError, match="every LSP set needs a design"):
         ngc.place_lsp_sets(g, planned, {})
+
+
+def test_laid_tunnels_are_shared_like_new_ones():
+    """Claims get the same over the tunnels of a set and over the same ones pinned."""
+    outputs = ngc.OutputOptions(edge_flows=True, program=True)
+    for seed in range(300):
+        rng = random.Random(seed)
+        nodes = rng.randint(3, 5)
+        links = [
+            (*rng.sample(range(nodes), 2), rng.randint(0, 9), rng.randint(1, 3))
+            for _ in range(rng.randint(nodes, 10))
+        ]
+        g, _ = graph(nodes, links)
+        ends = [rng.sample(range(nodes), 2) for _ in range(rng.randint(1, 3))]
+        planned = {
+            i: ngc.LspSet(
+                *pair,
+                ngc.CentralizedTE(
+                    source_allocation=EQUAL,
+                    tunnel_count=ngc.TunnelCount(rng.randint(1, 4)),
+                ),
+            )
+            for i, pair in enumerate(ends)
+        }
+        members = [i for i in planned for _ in range(rng.randint(1, 3))]
+        claims = {
+            c: ngc.Claim(
+                *ends[i],
+                rng.randint(0, 7),
+                ngc.ShortestPaths(),
+                lsp_sets={ends[i][0]: [i]},
+            )
+            for c, i in enumerate(members)
+        }
+        down = g.eligibility(excluded_edges=[rng.randrange(len(links))])
+        heads = [head for head, _ in ends] if rng.random() < 0.5 else []
+
+        def outcome(sets, g=g, claims=claims, down=down, heads=heads):
+            got = ngc.place_priority(g, claims, lsp_sets=sets, outputs=outputs)
+            after = ngc.replay_forwarding(g, got, down=down, switchover=heads)
+            return got, (
+                [
+                    (r.admitted, r.termination, r.edge_flows.tolist(), r.program)
+                    for r in got.rows.values()
+                ],
+                got.plannable.tolist(),
+                [(r.edge_flows, r.edge_drops, r.delivered) for r in after],
+            )
+
+        new, expected = outcome(planned)
+        pinned = {
+            i: ngc.LspSet(*pair, ngc.Pinned(new.lsp_programs[i]))
+            for i, pair in enumerate(ends)
+        }
+        laid_before, got = outcome(pinned)
+        assert got == expected, seed
+        assert (
+            not laid_before.lsp_plans and new.lsp_programs == laid_before.lsp_programs
+        )
+
+
+@pytest.mark.parametrize(
+    ("weights", "message"),
+    [((1, 2), "must have equal weights"), ((1, 0), "must have equal weights")],
+)
+def test_laid_tunnels_need_equal_weights(weights, message):
+    g, _ = graph(2, [(0, 1, 5, 1), (0, 1, 5, 2)])
+    routes = [
+        ngc.RouteDefinition(0, ngc.Path(g, ((edge,),)), weight=weight)
+        for edge, weight in zip(range(2), weights, strict=True)
+    ]
+    program = ngc.ForwardingProgram.from_routes(g, 0, 1, routes)
+    claim = ngc.Claim(0, 1, 2, ngc.ShortestPaths(), lsp_sets={0: [0]})
+    with pytest.raises(ValueError, match=message):
+        ngc.place_priority(
+            g, {0: claim}, lsp_sets={0: ngc.LspSet(0, 1, ngc.Pinned(program))}
+        )

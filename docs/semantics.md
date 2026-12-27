@@ -2374,11 +2374,15 @@ and the tunnels of a T2 set are then laid with nothing.
   every head of every set lays its next tunnel, by the rank of the set and then the node ID, on what
   all tunnels before it have left. The `max_lossless_offer` of a plan refers to the capacity at the
   start of the priority.
+- **Pinned sets** have tunnels that were laid before: `LspSet(sources, destinations,
+  Pinned(program))`. They take no design and have no plan in the result. The `planned_bandwidth` of
+  their tunnels is taken from `plannable` before the T2 sets are laid. A head must give its tunnels
+  equal weights, and none may use an edge that the set or its claims exclude.
 
 T2 sets are laid on `plannable`, which is `service` unless you pass it. The result returns what is
-left of it for the next priority: less the plans of the T2 sets, whatever they carry, and less the
-traffic of claims that use no T2 set. A lower priority thus does not plan on bandwidth that a higher
-one was planned with but does not use at the moment.
+left of it for the next priority: less the plans of the T2 and Pinned sets, whatever they carry, and
+less the traffic of claims that use no such set. A lower priority thus does not plan on bandwidth
+that a higher one was planned with but does not use at the moment.
 
 ```python
 g = graph(2, [(0, 1, 6, 1), (0, 1, 10, 2)])
@@ -2425,9 +2429,11 @@ Two claims of one unit share three tunnels over three links of 1. Each unit take
 own, and the third stays free. When the first link fails, the head switches over to the other two
 tunnels, and both units arrive: unit 0 of claim 3 now takes the first of them and unit 1 the second.
 
-`OutputOptions(program=True)` captures the forwarding of the priority. `lsp_plans` then maps each
-set to its plan, and a claim that uses a single set also has that plan in its row. The hold shown
-for a shared T1 tunnel is the whole hold, even for a claim that uses only part of it.
+`OutputOptions(program=True)` captures the forwarding of the priority. `lsp_programs` then maps each
+set to its tunnels, which you can pin in a set of another call to send other offers over them.
+`lsp_plans` maps each set to its plan, and a claim that uses a single set also has that plan in its
+row. The hold shown for a shared T1 tunnel is the whole hold, even for a claim that uses only part
+of it.
 
 Pass the captured result to [`replay_forwarding`](#per-device-reaction-with-fixed-injection) on the
 same graph to study a failure; its results then follow the claims in rank order. The replay

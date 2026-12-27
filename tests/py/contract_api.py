@@ -35,6 +35,7 @@ CONTRACT_API = {
         "__init__": [[("_no_public_constructor", "pos", None)]],
         "rows": "attribute",
         "lsp_plans": "attribute",
+        "lsp_programs": "attribute",
         "service": "attribute",
         "plannable": "attribute",
         "reservable": "attribute",

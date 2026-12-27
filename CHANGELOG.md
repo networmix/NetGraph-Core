@@ -38,6 +38,7 @@ release.
 - **Plans across priorities**: `PriorityPlacement.plannable` is the bandwidth that the LSP sets of a controller have left for the next priority to plan on. It counts their plans and not the traffic that they carry. Pass it to `place_priority` as `plannable`.
 - **`designs` of `place_priority`**: gives an LSP set of a controller another demand to plan for than the sum of the offers that may use it.
 - **`place_lsp_sets`**: lays the LSP sets of a controller for given designs, without claims.
+- **LSP sets with laid tunnels**: an `LspSet` with `Pinned` routing sends claims over tunnels that were laid before, and `PriorityPlacement.lsp_programs` has the tunnels of each set. The claims share them like those of any other set.
 - **`ForwardingConvergenceError.edges`**: lists the edges of the cycle whose losses did not settle. In C++, the constructor takes them as its second argument.
 
 ### Fixed

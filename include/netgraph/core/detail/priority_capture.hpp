@@ -18,6 +18,7 @@ struct CapturedSlot {
 };
 
 struct CapturedSet {
+  LspSetId id {-1};
   std::shared_ptr<const ForwardingProgram> program {};
   std::vector<CapturedSlot> slots {};
 };
@@ -29,7 +30,7 @@ struct PriorityCapture {
   };
   std::vector<Row> rows {};
   std::vector<CapturedSet> sets {};
-  std::vector<std::pair<LspSetId, TunnelPlan>> plans {};
+  std::vector<std::pair<LspSetId, TunnelPlan>> plans {};  // none for a set that was laid before
 };
 
 } // namespace netgraph::core::detail

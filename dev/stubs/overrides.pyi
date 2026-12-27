@@ -59,7 +59,7 @@ class Claim:
     ) -> None: ...
 
 class LspSet:
-    # reason: endpoints are integer node sets and only the tunnel routings can set up shared slots
+    # reason: endpoints are integer node sets and only the tunnel routings and laid tunnels give shared slots
     # generated: def __init__(self, sources: typing.Any, destinations: typing.Any, routing: typing.Any, *, eligibility: Eligibility = None) -> None:
     def __init__(
         self,
@@ -69,7 +69,7 @@ class LspSet:
         destinations: typing.SupportsIndex
         | collections.abc.Sequence[typing.SupportsIndex]
         | numpy.typing.NDArray[numpy.integer],
-        routing: DistributedTE | CentralizedTE,
+        routing: DistributedTE | CentralizedTE | Pinned,
         *,
         eligibility: Eligibility | None = None,
     ) -> None: ...
@@ -86,6 +86,10 @@ class PriorityPlacement:
     # generated: def lsp_plans(self) -> typing.Any:
     @property
     def lsp_plans(self) -> collections.abc.Mapping[int, TunnelPlan]: ...
+    # reason: an immutable mapping from exact integer ranks to the captured programs
+    # generated: def lsp_programs(self) -> typing.Any:
+    @property
+    def lsp_programs(self) -> collections.abc.Mapping[int, ForwardingProgram]: ...
     # reason: an EdgeId-aligned read-only integer view
     # generated: def service(self) -> numpy.ndarray:
     @property

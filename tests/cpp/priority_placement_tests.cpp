@@ -365,6 +365,43 @@ TEST(PriorityPlacement, DesignsReplaceTheSumOfTheOffers) {
   EXPECT_THROW((void)place_lsp_sets(graph, sets, Designs {{0, 1}}), std::invalid_argument);
 }
 
+// Three claims send 2, 1 and 1 units over two tunnels laid for 8. In one sequence, each tunnel gets
+// 2 units, and the plan of 4 on each stays out of what the next priority can plan on.
+TEST(PriorityPlacement, PinnedSetsShareLaidTunnels) {
+  const auto graph = std::make_shared<const Graph>(make_graph(2, {{0, 1, 5, 1}, {0, 1, 5, 2}}));
+  CentralizedTE routing(SourceAllocation::Equal);
+  routing.tunnel_count = TunnelCount {2};
+  const std::vector<std::pair<LspSetId, LspSet>> planned {{3, {{0}, {1}, routing}}};
+  const std::vector<std::pair<ClaimId, Claim>> design {{0, mesh(8, {1}, {3})}};
+  const std::vector<std::pair<ClaimId, Claim>> claims {{0, mesh(2, {1}, {3})}, {1, mesh(1, {1}, {3})}, {2, mesh(1, {1}, {3})}};
+  const auto first = place_priority(graph, design, planned, {}, {}, {}, {}, {.program = true});
+  ASSERT_EQ(first.lsp_programs().size(), 1);
+  const auto [id, program] = first.lsp_programs()[0];
+  EXPECT_EQ(id, 3);
+
+  const std::vector<std::pair<LspSetId, LspSet>> laid {{3, {{0}, {1}, Pinned {program}}}};
+  const auto p = place_priority(graph, claims, laid, {}, {}, {}, {}, {.edge_flows = true, .program = true});
+  const auto e = id_of_input(*graph);
+  const auto flows = [&](std::size_t row) {
+    const auto& x = *p.rows()[row].second.edge_flows;
+    return std::pair(x[static_cast<std::size_t>(e[0])], x[static_cast<std::size_t>(e[1])]);
+  };
+  EXPECT_EQ(amounts(p), (std::vector<Amount> {2, 1, 1}));
+  EXPECT_EQ(flows(0), (std::pair<Amount, Amount> {1, 1}));
+  EXPECT_EQ(flows(1), (std::pair<Amount, Amount> {1, 0}));
+  EXPECT_EQ(flows(2), (std::pair<Amount, Amount> {0, 1}));
+  EXPECT_EQ(std::vector<Amount>(p.plannable().begin(), p.plannable().end()), (std::vector<Amount> {1, 1}));
+  EXPECT_TRUE(p.lsp_plans().empty());
+  EXPECT_EQ(p.rows()[0].second.program, program);
+
+  using Designs = std::vector<std::pair<LspSetId, std::optional<Amount>>>;
+  EXPECT_THROW((void)place_priority(graph, claims, laid, Designs {{3, 1}}), std::invalid_argument);
+  EXPECT_THROW((void)place_lsp_sets(graph, laid, Designs {{3, 1}}), std::invalid_argument);
+  const auto without = std::make_shared<const Eligibility>(graph->eligibility({}, std::array<EdgeId, 1> {e[0]}));
+  const std::vector<std::pair<LspSetId, LspSet>> excluded {{3, {{0}, {1}, Pinned {program}, without}}};
+  EXPECT_THROW((void)place_priority(graph, claims, excluded), std::invalid_argument);
+}
+
 TEST(PriorityPlacement, CapacityReturnRepricesOnlyASuccessfullyGrowingRow) {
   const Routing routing = CentralizedTE {SourceAllocation::Optimized};
   const std::vector<std::pair<ClaimId, Claim>> claims {

@@ -46,6 +46,10 @@ struct Claim {
 // for the design given to place_priority.
 // All T2 sets of a priority are laid together: in each round, every head of every set lays one
 // tunnel, in the order of the set IDs, on what the tunnels before it have left.
+//
+// With Pinned routing, a set has the tunnels of that program, which were laid before, and takes no
+// design. Their planned_bandwidth is taken from plannable before the T2 sets are laid. A head must
+// give its tunnels equal weights, and none may use an edge that the set or its claims exclude.
 struct LspSet {
   LspSet(std::vector<NodeId> sources, std::vector<NodeId> destinations, Routing routing,
          std::shared_ptr<const Eligibility> eligibility = {})
@@ -65,11 +69,14 @@ class PriorityPlacement {
 public:
   [[nodiscard]] std::span<const std::pair<ClaimId, PlacementResult>> rows() const noexcept { return rows_; }
   // Empty unless OutputOptions::program was requested.
+  // A set with Pinned routing has no plan here.
   [[nodiscard]] std::span<const std::pair<LspSetId, TunnelPlan>> lsp_plans() const noexcept;
+  // The tunnels of each set, under the same condition. Pin them to use them again.
+  [[nodiscard]] std::vector<std::pair<LspSetId, std::shared_ptr<const ForwardingProgram>>> lsp_programs() const;
   [[nodiscard]] std::span<const Amount> service() const noexcept { return service_; }
   [[nodiscard]] std::span<const Amount> reservable() const noexcept { return reservable_; }
-  // What T2 sets of the next priority may plan on: minus the plans of T2 sets, whatever they carry,
-  // and minus the traffic of the other claims.
+  // What T2 sets of the next priority may plan on: minus the plans of T2 and Pinned sets, whatever
+  // they carry, and minus the traffic of the other claims.
   [[nodiscard]] std::span<const Amount> plannable() const noexcept { return plannable_; }
 
 private:
