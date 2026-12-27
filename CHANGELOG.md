@@ -40,7 +40,7 @@ release.
 - **`designs` of `place_priority`**: gives an LSP set of a controller another demand to plan for than the sum of the offers that may use it.
 - **`place_lsp_sets`**: lays the LSP sets of a controller for given designs, without claims.
 - **LSP sets with laid tunnels**: an `LspSet` with `Pinned` routing sends claims over tunnels that were laid before, and `PriorityPlacement.lsp_programs` has the tunnels of each set. The claims share them like those of any other set.
-- **`ForwardingConvergenceError.edges`**: lists the edges of the cycle whose losses did not settle. In C++, the constructor takes them as its second argument.
+- **`ForwardingConvergenceError`**: `reason` is `"period-2"` for alternating states or `"round-limit"` when the rounds run out. `edges` lists the edges of the cycle whose losses did not settle. The C++ constructor takes a `ForwardingConvergenceReason` first and the edges second.
 
 ### Fixed
 

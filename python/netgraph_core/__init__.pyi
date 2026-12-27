@@ -2307,7 +2307,7 @@ class ForwardingConvergenceError(RuntimeError):
     """
 
     edges: tuple[int, ...]
-    reason: typing.Literal['period-2', 'round-limit']
+    reason: typing.Literal["period-2", "round-limit"]
 
 @typing.final
 class FlowPolicy:

@@ -1895,8 +1895,9 @@ carried. The calculation ends when a round repeats the one before it. Here that 
 | 3 | 1, 1 | 1, 0 | 0, 2 | 0, 2 |
 
 Round 3 repeats round 1, so the rounds alternate between two states, and the call raises
-`ForwardingConvergenceError`, whose `edges` lists the edges of the cycle. The same error reports
-that the rounds reached their limit, which is 64 per edge in the cycle. The error means that the
+`ForwardingConvergenceError` with `reason == "period-2"`. Its `edges` lists the edges of the
+cycle. A `reason` of `"round-limit"` means the rounds reached their limit of 64 per edge in the
+cycle. The error means that the
 iteration found no answer, not that none exists.
 
 An answer inside a cycle is the state that these rounds reach from nothing carried, and another
@@ -2581,8 +2582,10 @@ does not allow.
 Other exceptions have specific meanings:
 
 - `ForwardingConvergenceError`, a `RuntimeError`: [lossy forwarding](#losses-on-shared-edges) found
-  no steady state. `edges` lists the edges of the cycle. The text is `lossy forwarding iteration entered a period-2 cycle` or `lossy
-  forwarding iteration did not reach a fixed point within the round limit`.
+  no steady state. In Python, `reason` is `"period-2"` or `"round-limit"`, and `edges` lists
+  the edges of the cycle. In C++, the constructor takes a `ForwardingConvergenceReason` first
+  and the edges second. The text is `lossy forwarding iteration entered a period-2 cycle`
+  or `lossy forwarding iteration did not reach a fixed point within the round limit`.
 - `ContendedThroughTailError`, a `ValueError`: a [replay of shared LSP sets](#shared-lsp-sets)
   cannot attribute a loss.
 - `ShortestPathCacheMiss`: a [frozen cache](#the-shortest-path-cache) has no entry for a search.

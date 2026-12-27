@@ -65,7 +65,6 @@
 #include "netgraph/core/detail/strong_components.hpp"
 #include "netgraph/core/detail/ledger_entry.hpp"
 
-// A single vtable and type_info for exception matching across the core and its binding.
 netgraph::core::ForwardingConvergenceError::ForwardingConvergenceError(
     ForwardingConvergenceReason reason, std::vector<EdgeId> edges)
     : std::runtime_error(
@@ -74,6 +73,7 @@ netgraph::core::ForwardingConvergenceError::ForwardingConvergenceError(
               : "lossy forwarding iteration did not reach a fixed point within the round limit"),
       reason(reason), edges(std::move(edges)) {}
 
+// A single vtable and type_info for exception matching across the core and its binding.
 netgraph::core::ForwardingConvergenceError::~ForwardingConvergenceError() = default;
 netgraph::core::ContendedThroughTailError::~ContendedThroughTailError() = default;
 
