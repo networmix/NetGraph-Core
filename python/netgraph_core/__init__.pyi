@@ -1145,12 +1145,12 @@ class TunnelCount:
     """
     The number of tunnels per head, from 1 to 10000.
 
-    With up_to=True, which only CentralizedTE accepts, the controller chooses one count from 1
-    to per_head for all heads. It takes the count whose tunnels carry the most of the design
-    demand without loss. If several counts carry the same amount, it prefers the one with the
-    fewest planned units on last-resort edges and then the smallest. The choice does not promise
-    that the whole design demand fits. With last_resort, the offer decides whether the tunnels
-    found with or without marks are used, and the two can have different counts.
+    With up_to=True, which only CentralizedTE accepts, the controller chooses a count from 1 to
+    per_head for each head. All start with one tunnel. While a head has less planned than its
+    design demand, or plans on last-resort edges, it gets one more and all tunnels are laid
+    again. If no such head can get more, the heads in the way of the short ones do. The layout
+    with the most planned bandwidth is used, then the one with the least of it on last-resort
+    edges, then the one with the fewest tunnels. The whole design demand may still not fit.
     """
 
     def __eq__(self, arg0: typing.Any) -> bool: ...
@@ -1170,7 +1170,7 @@ class TunnelCount:
     @property
     def up_to(self) -> bool:
         """
-        whether the controller may choose a smaller common count
+        whether the controller may choose a smaller count, for each head
         """
 
 class ShortestPaths:
@@ -1356,16 +1356,24 @@ class CentralizedTE:
     the amount already delivered plus the new offer. Its program contains one tunnel for each
     path of the solution.
 
-    With tunnel_count the model is called T2. The controller gives every head the same number of
-    tunnels, all of one common size: the largest whole number of units at which all of them fit,
-    or less if the design demand needs less. It then chooses the paths with the lowest total
-    cost and, with prefer_headroom, the most even use of the links. Traffic is divided equally
-    among the heads and among the tunnels of each head. A head without a path of free capacity
-    gets no tunnels and loses its share. The planned size is never held.
+    With tunnel_count the model is called T2. The design demand is divided equally among the
+    heads and then among the tunnels of each head. The controller lays the tunnels in rounds, in
+    each one the next tunnel of every head in turn. A tunnel takes the cheapest path on which
+    all links have its share free. If no path has it, the tunnel is planned with the largest
+    bandwidth that one path still has, and it is down if there is none. With prefer_headroom,
+    the least used links decide among paths of equal cost. The planned bandwidth is never held.
+
+    Traffic is divided equally among the heads and among the tunnels of each head that are up,
+    whatever their planned bandwidth. A head without a tunnel loses its share. A design demand
+    far above the capacity can therefore leave heads without a tunnel. For example, 12 heads
+    with 16 tunnels each share a link of 2560 units. For a design demand of 256000, a tunnel is
+    laid for 1334 units. The first two heads get 1334 and 1226, and the others nothing. LOSSLESS
+    then admits 2 units, since the third one would go to a head without a tunnel. With
+    design_demand=2560 all tunnels are up and 2560 units are admitted.
 
     last_resort marks edges to be used only when needed: the use of marked edges is minimized
-    before cost. If T2 would admit or deliver less because of the marks, it uses the result
-    without them.
+    before cost. If T2 plans less than the design demand, it also lays the tunnels without the
+    marks and uses them if they are planned with more in total.
     """
 
     def __init__(

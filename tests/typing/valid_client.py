@@ -174,11 +174,13 @@ assert_type(result, ng.PlacementResult)
 plan = result.plan
 if plan is not None:
     assert_type(plan.design_demand, int | float)
-    assert_type(plan.design_by_head, tuple[tuple[int, int], ...])
+    assert_type(plan.by_head, tuple[ng.HeadPlan, ...])
+    assert_type(plan.by_head[0].design_demand, int | float)
+    assert_type(plan.by_head[0].tunnels_up, int)
 assert_type(
     result.program.tunnels[0].edges if result.program else None, tuple[int, ...] | None
 )
-# T2: the controller's tunnels; the plan's exact fields (a Fraction, ints above 2^64).
+# T2: the controller's tunnels; the plan's exact fields (ints above 2^64).
 te16 = ng.FlowPolicy(
     ng.FlowLedger(g),
     0,
@@ -194,12 +196,10 @@ te16 = ng.FlowPolicy(
 )
 t2 = te16.replace(4, design_demand=4).plan
 if t2 is not None:
-    assert_type(t2.max_fractional_bandwidth_per_tunnel, Fraction | None)
-    assert_type(t2.heads_with_capacity, tuple[int, ...] | None)
+    assert_type(t2.total_planned_bandwidth, int | None)
     assert_type(t2.total_tunnel_cost, int | None)
     assert_type(t2.headroom_penalty, int | None)
     assert_type(t2.max_lossless_offer, int | None)
-    assert_type(t2.insufficient_resolution, bool | None)
 t2 = ng.CentralizedTE(
     source_allocation=ng.SourceAllocation.EQUAL, tunnel_count=ng.TunnelCount(16)
 )

@@ -160,12 +160,12 @@ void register_routing(py::module_& m) {
   py::class_<TunnelCount>(m, "TunnelCount",
                       "The number of tunnels per head, from 1 to 10000.\n"
                       "\n"
-                      "With up_to=True, which only CentralizedTE accepts, the controller chooses one count from 1\n"
-                      "to per_head for all heads. It takes the count whose tunnels carry the most of the design\n"
-                      "demand without loss. If several counts carry the same amount, it prefers the one with the\n"
-                      "fewest planned units on last-resort edges and then the smallest. The choice does not promise\n"
-                      "that the whole design demand fits. With last_resort, the offer decides whether the tunnels\n"
-                      "found with or without marks are used, and the two can have different counts.")
+                      "With up_to=True, which only CentralizedTE accepts, the controller chooses a count from 1 to\n"
+                      "per_head for each head. All start with one tunnel. While a head has less planned than its\n"
+                      "design demand, or plans on last-resort edges, it gets one more and all tunnels are laid\n"
+                      "again. If no such head can get more, the heads in the way of the short ones do. The layout\n"
+                      "with the most planned bandwidth is used, then the one with the least of it on last-resort\n"
+                      "edges, then the one with the fewest tunnels. The whole design demand may still not fit.")
       .def(py::init([](const py::object& count, StrictBool up_to) {
              return TunnelCount {integer_value(count, std::numeric_limits<std::int64_t>::min(),
                                             std::numeric_limits<std::int64_t>::max(), "TunnelCount per_head"),
@@ -174,7 +174,7 @@ void register_routing(py::module_& m) {
            py::arg("per_head"), py::kw_only(), py::arg("up_to") = StrictBool {false},
            "per_head is an integer. The range [1, 10000] is checked where the count is used.")
       .def_property_readonly("per_head", int_reader(&TunnelCount::per_head), "the number of tunnels per head, or the largest one with up_to")
-      .def_readonly("up_to", &TunnelCount::up_to, "whether the controller may choose a smaller common count")
+      .def_readonly("up_to", &TunnelCount::up_to, "whether the controller may choose a smaller count, for each head")
       .def("__eq__", [](const TunnelCount& a, const py::object& b) { return py::isinstance<TunnelCount>(b) && a == b.cast<TunnelCount>(); })
       .def("__hash__", [](const TunnelCount& a) {
         return hash_int(objects_tuple({str_object("TunnelCount"), int_object(a.per_head), py::bool_(a.up_to)}));
@@ -339,16 +339,24 @@ void register_routing(py::module_& m) {
                      "the amount already delivered plus the new offer. Its program contains one tunnel for each\n"
                      "path of the solution.\n"
                      "\n"
-                     "With tunnel_count the model is called T2. The controller gives every head the same number of\n"
-                     "tunnels, all of one common size: the largest whole number of units at which all of them fit,\n"
-                     "or less if the design demand needs less. It then chooses the paths with the lowest total\n"
-                     "cost and, with prefer_headroom, the most even use of the links. Traffic is divided equally\n"
-                     "among the heads and among the tunnels of each head. A head without a path of free capacity\n"
-                     "gets no tunnels and loses its share. The planned size is never held.\n"
+                     "With tunnel_count the model is called T2. The design demand is divided equally among the\n"
+                     "heads and then among the tunnels of each head. The controller lays the tunnels in rounds, in\n"
+                     "each one the next tunnel of every head in turn. A tunnel takes the cheapest path on which\n"
+                     "all links have its share free. If no path has it, the tunnel is planned with the largest\n"
+                     "bandwidth that one path still has, and it is down if there is none. With prefer_headroom,\n"
+                     "the least used links decide among paths of equal cost. The planned bandwidth is never held.\n"
+                     "\n"
+                     "Traffic is divided equally among the heads and among the tunnels of each head that are up,\n"
+                     "whatever their planned bandwidth. A head without a tunnel loses its share. A design demand\n"
+                     "far above the capacity can therefore leave heads without a tunnel. For example, 12 heads\n"
+                     "with 16 tunnels each share a link of 2560 units. For a design demand of 256000, a tunnel is\n"
+                     "laid for 1334 units. The first two heads get 1334 and 1226, and the others nothing. LOSSLESS\n"
+                     "then admits 2 units, since the third one would go to a head without a tunnel. With\n"
+                     "design_demand=2560 all tunnels are up and 2560 units are admitted.\n"
                      "\n"
                      "last_resort marks edges to be used only when needed: the use of marked edges is minimized\n"
-                     "before cost. If T2 would admit or deliver less because of the marks, it uses the result\n"
-                     "without them.")
+                     "before cost. If T2 plans less than the design demand, it also lays the tunnels without the\n"
+                     "marks and uses them if they are planned with more in total.")
       .def(py::init([](SourceAllocation source_allocation, const py::object& source_weights, const py::object& support, const py::object& tunnels,
                        StrictBool prefer_headroom, const py::object& last_resort) {
              CentralizedTE gl(source_allocation);

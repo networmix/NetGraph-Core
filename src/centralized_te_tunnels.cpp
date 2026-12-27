@@ -25,6 +25,12 @@
   falls, so the edges that fit were already fitting then and the least path among them is the same.
   This does not hold for the headroom price, which changes with V.
 
+  A layout after a growth takes what it can from the one before. Both go through the same turns, and
+  V is known for both at each of them. A pair whose count has not changed has the same share. If W
+  units were planned then, on a path that still has them, the result is the same unless some edge
+  has gained room that counts: then a path that was too narrow for W, or for more than W if the
+  share did not fit whole, may be open now. With the headroom price, V must be the same on all edges.
+
   Counts "up to": such pairs start at one tunnel. After each layout, every pair below its limit that
   has less planned than its design, or whose tunnels use marked edges, gets one more, and the whole
   layout starts again. If there is no such pair but some pair is still short, the pairs in its way
@@ -42,6 +48,7 @@
 #include <algorithm>
 #include <compare>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <queue>
 #include <stdexcept>
@@ -248,8 +255,67 @@ Amount share_of(const TunnelPair& pair, std::int64_t count, std::int64_t j) noex
   return share < wide_units(kDomainLimit) ? static_cast<Amount>(share.lo) : kDomainLimit;
 }
 
+// The layout before a growth, followed turn by turn beside the new one.
+class Earlier {
+public:
+  Earlier(const Attempt* attempt, std::span<const Amount> free) : attempt_(attempt) {
+    if (attempt_ == nullptr) return;
+    left_.assign(free.begin(), free.end());
+    listed_.assign(free.size(), 0);
+  }
+
+  // The tunnel j of pair i if the search for it would give the same again, else nullptr.
+  const TunnelSetupResult* same(const TunnelPair& pair, std::size_t i, std::int64_t j, std::int64_t count, Amount share,
+                                std::span<const Amount> left) {
+    if (attempt_ == nullptr) return nullptr;
+    const auto& layout = attempt_->layout.pairs[i];
+    if (std::ssize(layout.tunnels) != count) return nullptr;
+    const auto& old = layout.tunnels[static_cast<std::size_t>(j)];
+    // The tunnels of share 0 lose their paths if the pair has no planned unit.
+    if (share == 0 && old.edges.empty()) return nullptr;
+    const Amount width = old.planned;
+    const Amount enough = width < share ? width + 1 : width;
+    for (std::size_t k = 0; k < changed_.size();) {
+      const auto e = static_cast<std::size_t>(changed_[k]);
+      if (left[e] == left_[e]) {
+        listed_[e] = 0;
+        changed_[k] = changed_.back();
+        changed_.pop_back();
+        continue;
+      }
+      if (pair.prefer_headroom || (left_[e] < enough && left[e] >= width && left[e] > left_[e])) return nullptr;
+      ++k;
+    }
+    const bool fits = std::ranges::all_of(old.edges, [&](EdgeId e) { return left[static_cast<std::size_t>(e)] >= width; });
+    return fits ? &old : nullptr;
+  }
+
+  // Both layouts have had turn j of pair i, and the new one planned this tunnel.
+  void advance(std::size_t i, std::int64_t j, const TunnelSetupResult& planned) {
+    if (attempt_ == nullptr) return;
+    note(planned.edges);
+    const auto& tunnels = attempt_->layout.pairs[i].tunnels;
+    if (j >= std::ssize(tunnels)) return;
+    const auto& old = tunnels[static_cast<std::size_t>(j)];
+    note(old.edges);
+    for (EdgeId e : old.edges) left_[static_cast<std::size_t>(e)] -= old.planned;
+  }
+
+private:
+  void note(const std::vector<EdgeId>& edges) {
+    for (EdgeId e : edges) {
+      if (std::exchange(listed_[static_cast<std::size_t>(e)], 1) == 0) changed_.push_back(e);
+    }
+  }
+
+  const Attempt* attempt_;
+  std::vector<Amount> left_;
+  std::vector<EdgeId> changed_;  // every edge on which the two may leave different room
+  std::vector<std::uint8_t> listed_;
+};
+
 Attempt lay(const Graph& g, PathSearch& search, std::span<const TunnelPair> pairs, std::span<const Amount> free,
-            std::span<const std::int64_t> counts, bool marks) {
+            std::span<const std::int64_t> counts, bool marks, const Attempt* previous) {
   Attempt out;
   auto& left = out.layout.left;
   left.assign(free.begin(), free.end());
@@ -262,6 +328,7 @@ Attempt lay(const Graph& g, PathSearch& search, std::span<const TunnelPair> pair
     bool shrunk {false};
   };
   std::vector<Last> last(pairs.size());
+  Earlier earlier(previous, free);
   std::int64_t rounds = 0;
   for (std::size_t i = 0; i < pairs.size(); ++i) {
     out.layout.pairs[i].tunnels.reserve(static_cast<std::size_t>(counts[i]));
@@ -287,6 +354,10 @@ Attempt lay(const Graph& g, PathSearch& search, std::span<const TunnelPair> pair
       if (same && !before.shrunk && !pair.prefer_headroom && fits(to.tunnels[before.slot].edges, share)) {
         const auto& old = to.tunnels[before.slot];
         path = FoundPath {old.edges, old.path_cost};
+      } else if (const auto* old = earlier.same(pair, i, j, counts[i], share, left)) {
+        t.planned = old->planned;
+        if (old->status != TunnelStatus::InsufficientBandwidth) path = FoundPath {old->edges, old->path_cost};
+        before.shrunk = !path || t.planned < share;
       } else {
         // A share that did not fit before does not fit now.
         if (!(same && before.shrunk)) path = search.least(pair, left, share, pair_marks);
@@ -320,6 +391,7 @@ Attempt lay(const Graph& g, PathSearch& search, std::span<const TunnelPair> pair
         open.short_of_design = true;
       }
       to.planned += t.planned;
+      earlier.advance(i, j, t);
       to.tunnels.push_back(std::move(t));
     }
   }
@@ -342,32 +414,33 @@ Attempt grow(const Graph& g, PathSearch& search, std::span<const TunnelPair> pai
   counts.reserve(pairs.size());
   for (const auto& pair : pairs) counts.push_back(pair.count.up_to ? 1 : pair.count.per_head);
   const auto can_grow = [&](std::size_t i) { return pairs[i].count.up_to && counts[i] < pairs[i].count.per_head; };
-  std::optional<Attempt> best;
+  std::shared_ptr<Attempt> best, previous;
   std::vector<std::uint8_t> blocking;
   for (;;) {
-    auto attempt = lay(g, search, pairs, free, counts, marks);
+    auto attempt = std::make_shared<Attempt>(lay(g, search, pairs, free, counts, marks, previous.get()));
     std::vector<std::size_t> growing;
     bool short_of_design = false;
     for (std::size_t i = 0; i < pairs.size(); ++i) {
-      const auto& open = attempt.shortages[i];
+      const auto& open = attempt->shortages[i];
       short_of_design |= open.short_of_design;
       if ((open.short_of_design || open.uses_marks) && can_grow(i)) growing.push_back(i);
     }
     if (growing.empty() && short_of_design) {
       blocking.assign(static_cast<std::size_t>(g.num_edges()), 0);
       for (std::size_t i = 0; i < pairs.size(); ++i) {
-        const auto& open = attempt.shortages[i];
-        if (open.short_of_design) search.mark_blocking(pairs[i], attempt.layout.left, open.smallest_missing, blocking);
+        const auto& open = attempt->shortages[i];
+        if (open.short_of_design) search.mark_blocking(pairs[i], attempt->layout.left, open.smallest_missing, blocking);
       }
       for (std::size_t i = 0; i < pairs.size(); ++i) {
-        if (can_grow(i) && std::ranges::any_of(attempt.layout.pairs[i].tunnels, [&](const TunnelSetupResult& t) {
+        if (can_grow(i) && std::ranges::any_of(attempt->layout.pairs[i].tunnels, [&](const TunnelSetupResult& t) {
               return t.planned > 0 && std::ranges::any_of(t.edges, [&](EdgeId e) { return blocking[static_cast<std::size_t>(e)] != 0; });
             })) growing.push_back(i);
       }
     }
-    if (!best || attempt.better_than(*best)) best = std::move(attempt);
+    if (!best || attempt->better_than(*best)) best = attempt;
     if (growing.empty()) return std::move(*best);
     for (std::size_t i : growing) ++counts[i];
+    previous = std::move(attempt);
   }
 }
 
