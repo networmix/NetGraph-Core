@@ -2233,8 +2233,10 @@ class ShortestPathCache:
 class ForwardingConvergenceError(RuntimeError):
     """
     Lossy forwarding found no steady state, because edges that drop traffic depend on each other
-    in a cycle. Nothing was published.
+    in a cycle. edges lists the EdgeIds of that cycle, ascending. Nothing was published.
     """
+
+    edges: tuple[int, ...]
 
 @typing.final
 class FlowPolicy:

@@ -130,3 +130,13 @@ Not scheduled. One entry per item: what it is, and why it is not scheduled or wh
   failure fields, reuse workers, offer columnar results, specialize search queues,
   size tunnels by cut steps or speed up exact weighted splits. Preserve integer ties
   and account for setup, output and retained memory.
+- **Exact proportional shares inside loss cycles** — `LOSSY` forwarding divides whole units. If
+  edges that drop traffic depend on each other in a cycle, there can be several steady states or
+  none. The rounds then pick one by their procedure, or raise `ForwardingConvergenceError`. With
+  exact proportional shares, fixed paths and fixed splits, one priority has exactly one steady
+  state, and it does not depend on tie breaks or names. It would change amounts that are whole
+  units today, and shares of a unit would reach later splits, lower priorities and thresholds such
+  as no loss at all. For example, two demands of 1 that cross two edges of 1 in opposite orders
+  deliver 1 and 0 now and would deliver (3 - √5)/2 each. The cost of a reliable solver is unknown:
+  repeated substitution can alternate between two states although a single solution exists. Start
+  with a solver that has an error bound, and rules for rounding that keep each flow whole.

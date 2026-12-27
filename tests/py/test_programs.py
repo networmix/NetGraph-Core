@@ -1471,8 +1471,9 @@ def test_forwarding_convergence_error_for_period_two():
     with pytest.raises(
         ngc.ForwardingConvergenceError,
         match=exact("lossy forwarding iteration entered a period-2 cycle"),
-    ):
+    ) as error:
         p.replace(3)
+    assert error.value.edges == (0, 3)
     assert (
         ledger.residual().tolist(),
         len(p.records()),
@@ -1505,8 +1506,10 @@ def test_forwarding_convergence_error_at_round_limit():
         match=exact(
             "lossy forwarding iteration did not reach a fixed point within the round limit"
         ),
-    ):
+    ) as error:
         policy.replace(3)
+    assert len(error.value.edges) == 3
+    assert [int(lim.edge_capacity_units()[e]) for e in error.value.edges] == [1, 2, 1]
     with pytest.raises(ValueError) as invalid:
         policy.replace(-1)
     assert type(invalid.value) is ValueError

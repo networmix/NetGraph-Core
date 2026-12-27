@@ -1898,8 +1898,14 @@ carried. The calculation ends when a round repeats the one before it. Here that 
 | 3 | 1, 1 | 1, 0 | 0, 2 | 0, 2 |
 
 Round 3 repeats round 1, so the rounds alternate between two states, and the call raises
-`ForwardingConvergenceError`. The same error reports that the rounds reached their limit, which is
-64 per edge in the cycle. The error means that the iteration found no answer, not that none exists.
+`ForwardingConvergenceError`, whose `edges` lists the edges of the cycle. The same error reports
+that the rounds reached their limit, which is 64 per edge in the cycle. The error means that the
+iteration found no answer, not that none exists.
+
+An answer inside a cycle is the state that these rounds reach from nothing carried, and another
+steady state can exist. Let X carry 3 units, Y 2 and Z 1, and let three tunnels bring 3 units over Y,
+Z, X, 1 over Z, Y, X and 3 over X, Z, Y, with ties decided in this order. The rounds end where
+nothing is delivered. If the first tunnel delivers 1 unit, that state repeats itself as well.
 
 The model divides steady traffic in whole units. It has no queues, buffers or retransmissions.
 
@@ -2540,7 +2546,7 @@ does not allow.
 Other exceptions have specific meanings:
 
 - `ForwardingConvergenceError`, a `RuntimeError`: [lossy forwarding](#losses-on-shared-edges) found
-  no steady state. The text is `lossy forwarding iteration entered a period-2 cycle` or `lossy
+  no steady state. `edges` lists the edges of the cycle. The text is `lossy forwarding iteration entered a period-2 cycle` or `lossy
   forwarding iteration did not reach a fixed point within the round limit`.
 - `ContendedThroughTailError`, a `ValueError`: a [replay of shared LSP sets](#shared-lsp-sets)
   cannot attribute a loss.

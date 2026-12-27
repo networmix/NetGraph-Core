@@ -14,14 +14,18 @@ NetGraph to 0.30.0 together with this release.
 
 ### Changed
 
+- **Shared LSP sets**: **BREAKING** `place_priority` and the replay of its result now number the units that the claims of a set send from one head, claim after claim, and unit `x` takes tunnel `x mod n` of the `n` in use. Before, each tunnel was divided among the claims by highest averages. The totals of the tunnels do not change. See [shared LSP sets](https://github.com/networmix/NetGraph-Core/blob/v0.16.0/docs/semantics.md#shared-lsp-sets).
 - **Tunnels of a controller**: **BREAKING** When `CentralizedTE` forms its tunnels, it now follows links to the lowest next node ID first, and parallel links in the order of your input. Before, links of lower cost came first. This decides which links fail together, so delivery after a failure can change, and sometimes delivery without one. For example, two tunnels cross the parallel links `a1` and `a2` and then `b1` and `b2`, and `a1` costs more than `a2`. The tunnels used to be `a1` with `b2` and `a2` with `b1`, and are now `a1` with `b1` and `a2` with `b2`. With an offer of 10 units, losing `a1` and `b1` used to stop all traffic and now leaves 5 units, while losing `a1` and `b2` used to leave 5 units and now stops all traffic. See [T2: the controller's equal tunnels](docs/semantics.md#t2-the-controllers-equal-tunnels).
-- **Shared LSP sets**: `place_priority` and the replay of its result now number the units that the claims of a set send from one head, claim after claim, and unit `x` takes tunnel `x mod n` of the `n` in use. Before, the units of a claim could sit on other tunnels, so its delivery after a failure can change by a unit for each tunnel. The totals of the tunnels do not change. See [shared LSP sets](https://github.com/networmix/NetGraph-Core/blob/v0.16.0/docs/semantics.md#shared-lsp-sets).
 - **Search in Python**: **BREAKING** `SpfOptions` no longer has `min_residual`. To leave out edges with little free capacity, set their entries in `residual` to zero.
 - **Graph in Python**: **BREAKING** `Graph.max_edge_cost` and `Graph.edge_cost_gcd` are gone. Calculate them from the costs that you pass to `Graph`.
 - **`ForwardingConvergenceError`**: **BREAKING** This exception is now a `RuntimeError` and no longer a `ValueError`, because the input is valid. Code that catches `ValueError` for it has to name the new class. In C++ it derives from `std::runtime_error`.
 - **Replay in C++**: **BREAKING** To use the capacities of the graph, pass `std::nullopt` to `replay_forwarding` in place of an empty span. The overload for a braced list is gone, so put the rows into a `std::vector<ForwardingReplay>`.
 - **Tunnel plans in C++**: **BREAKING** `design_demand` and `design_by_head` of `TunnelPlan` hold their amounts as `Counter128`.
 - **Replay of shared LSP sets**: When a replay is refused because several claims compete for a link behind a shared tunnel, the exception is now a `ContendedThroughTailError`. It is still a `ValueError`, and its `edge` and `claims` name the link and the ranks of the claims.
+
+### Added
+
+- **`ForwardingConvergenceError.edges`**: lists the edges of the cycle whose losses did not settle. In C++, the constructor takes them as its second argument.
 
 ### Fixed
 

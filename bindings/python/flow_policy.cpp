@@ -159,11 +159,24 @@ struct DetachedDelete {
 };
 
 void register_flow_policy(py::module_& m) {
-  auto& convergence_error = py::register_local_exception<ForwardingConvergenceError>(
-      m, "ForwardingConvergenceError", PyExc_RuntimeError);
-  convergence_error.attr("__doc__") =
+  static py::handle convergence_error;
+  py::exception<ForwardingConvergenceError> convergence(m, "ForwardingConvergenceError", PyExc_RuntimeError);
+  convergence.attr("__doc__") =
       "Lossy forwarding found no steady state, because edges that drop traffic depend on each other\n"
-      "in a cycle. Nothing was published.";
+      "in a cycle. edges lists the EdgeIds of that cycle, ascending. Nothing was published.";
+  py::dict convergence_fields;
+  convergence_fields["edges"] = "tuple[int, ...]";
+  convergence.attr("__annotations__") = convergence_fields;
+  convergence_error = convergence.release();
+  py::register_local_exception_translator([](std::exception_ptr raised) {
+    try {
+      if (raised) std::rethrow_exception(raised);
+    } catch (const ForwardingConvergenceError& ex) {
+      auto error = convergence_error(ex.what());
+      error.attr("edges") = ints_tuple(ex.edges);
+      PyErr_SetObject(convergence_error.ptr(), error.ptr());
+    }
+  });
   [[maybe_unused]] auto flow_policy = py::class_<FlowPolicy, std::unique_ptr<FlowPolicy, DetachedDelete>>(
       m, "FlowPolicy", py::is_final(),
       "One demand on a ledger. Policies on the same ledger share its capacity.\n"

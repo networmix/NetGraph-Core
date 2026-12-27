@@ -31,11 +31,14 @@ class FrozenCacheHitTally;
 } // namespace detail
 
 // Lossy forwarding found no steady state, because edges that drop traffic depend on each other in
-// a cycle. The call changed nothing.
+// a cycle. The call changed nothing. edges holds the edges of that cycle, ascending.
 class ForwardingConvergenceError : public std::runtime_error {
 public:
-  using std::runtime_error::runtime_error;
+  ForwardingConvergenceError(const char* what, std::vector<EdgeId> edges)
+      : std::runtime_error(what), edges(std::move(edges)) {}
+
   ~ForwardingConvergenceError() override;
+  std::vector<EdgeId> edges;
 };
 
 // The number of tunnels per head, from 1 to 10000. With up_to, which only T2 accepts, the

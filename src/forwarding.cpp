@@ -1914,6 +1914,12 @@ void LossyForwardingEvaluator::iterate(std::int32_t scc) {
     for (std::size_t i = 0; i < occs.size(); ++i) carry(occs[i], x[i]);
     for (auto r : routers) split(r);
   };
+  auto refuse = [&](const char* what) {
+    iterating_ = false;
+    std::vector<EdgeId> edges;
+    for (auto b : barriers) edges.push_back(net_.edges[static_cast<std::size_t>(barrier_link_[static_cast<std::size_t>(b)])]);
+    throw ForwardingConvergenceError(what, std::move(edges));
+  };
   iterating_ = true;
   bool solved = false;
   for (std::int64_t round = 1; round <= limit; ++round) {
@@ -1933,17 +1939,11 @@ void LossyForwardingEvaluator::iterate(std::int32_t scc) {
       solved = true;
       break;
     }
-    if (round >= 2 && next == before) {
-      iterating_ = false;
-      throw ForwardingConvergenceError("lossy forwarding iteration entered a period-2 cycle");
-    }
+    if (round >= 2 && next == before) refuse("lossy forwarding iteration entered a period-2 cycle");
     before.swap(x);
     x.swap(next);
   }
-  if (!solved) {
-    iterating_ = false;
-    throw ForwardingConvergenceError("lossy forwarding iteration did not reach a fixed point within the round limit");
-  }
+  if (!solved) refuse("lossy forwarding iteration did not reach a fixed point within the round limit");
 #if NETGRAPH_CORE_PRIVATE_HOOKS
   if (thread_lossy_counters().shift) {
     // The second planted fault of the check's test: one unit moved between two occurrences of one
