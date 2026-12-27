@@ -318,7 +318,30 @@ struct Score {
   }
 };
 
+// bind_mesh has checked the source and its binding, and the set was laid
+// under the intersection of its members' masks. With one direct leg each,
+// every grant goes wholly to that head. Neither a choice nor a reservation
+// can depend on which claim owns a particular unit.
+bool can_group(std::span<const Row> rows, std::span<const PhysicalSet> sets) {
+  return !sets.empty() && std::ranges::all_of(sets, [](const PhysicalSet& set) {
+    return !set.strict() && set.live.size() == 1;
+  }) && std::ranges::all_of(rows, [](const Row& row) {
+    return !row.fixed && !row.controller && row.sources.size() == 1 && row.legs.size() == 1 &&
+        row.source_rule != SourceAllocation::Weighted && row.claim->synthetic_ingress.empty();
+  });
+}
+
+struct HeadTraffic {
+  Amount total {0};
+  Amount seen {0};
+  std::vector<Contributor> members;
+  // First contributor and units before each claim, followed by the end.
+  std::vector<std::pair<std::size_t, Amount>> starts;
+};
+
 struct Scratch {
+  std::vector<std::vector<HeadTraffic>> groups;
+  bool group_probes {false};
   std::vector<Amount> service;
   std::vector<Amount> reservable;
   std::vector<Amount> planned_traffic {};  // what the tunnels of T2 sets carry
@@ -330,11 +353,20 @@ struct Scratch {
 bool forward_mesh(const Graph& graph, std::span<const Row> rows, std::span<const PhysicalSet> sets,
                   std::span<const Amount> grants, Scratch& scratch, std::vector<PlacementResult>* projections,
                   detail::PriorityCapture* captured) {
-  std::vector<std::vector<std::vector<Contributor>>> groups;
-  groups.reserve(sets.size());
-  for (const auto& set : sets) groups.emplace_back(set.live.size());
+  const bool grouped = scratch.group_probes && !projections;
+  for (auto& heads : scratch.groups) {
+    for (auto& head : heads) {
+      head.total = head.seen = 0;
+      head.members.clear();
+      head.starts.clear();
+    }
+  }
   for (std::size_t i = 0; i < rows.size(); ++i) {
     const auto& row = rows[i];
+    if (grouped) {
+      scratch.groups[row.legs.front().set].front().total += grants[i];
+      continue;
+    }
     if (row.fixed != nullptr || row.controller != nullptr) continue;
     const auto prescribed = supplies(row, grants[i]);
     Amount injected = 0;
@@ -343,7 +375,11 @@ bool forward_mesh(const Graph& graph, std::span<const Row> rows, std::span<const
       const auto amount = has_choices(row) ? row.assigned[j] :
           row.source_rule == SourceAllocation::Optimized ? grants[i] : prescribed[leg.source];
       injected += amount;
-      if (amount > 0) groups[leg.set][leg.head].push_back({i, leg.source, amount});
+      if (amount == 0) continue;
+      auto& head = scratch.groups[leg.set][leg.head];
+      if (head.members.empty() || head.members.back().row != i) head.starts.emplace_back(head.members.size(), head.total);
+      head.members.push_back({i, leg.source, amount});
+      head.total += amount;
     }
     if (injected != grants[i]) return false;
   }
@@ -353,22 +389,14 @@ bool forward_mesh(const Graph& graph, std::span<const Row> rows, std::span<const
     const auto& pe = set.engine();
     const auto* t1 = set.strict();
     const auto* marks = set.marks();
-    auto& head_groups = groups[i];
-    std::vector<Amount> totals(head_groups.size(), 0), seen(totals);
-    // The units of all claims at a head form one sequence in the order of the claims, and unit x
-    // takes the live LSP at position x mod n. For each head, the first contributor of every claim
-    // and the units of the claims before it.
-    std::vector<std::vector<std::pair<std::size_t, Amount>>> starts(head_groups.size());
+    auto& head_groups = scratch.groups[i];
+    if (grouped && head_groups.front().total == 0) continue;
     for (std::size_t h = 0; h < head_groups.size(); ++h) {
-      const auto& members = head_groups[h];
-      for (std::size_t j = 0; j < members.size(); ++j) {
-        if (j == 0 || members[j - 1].row != members[j].row) starts[h].emplace_back(j, totals[h]);
-        totals[h] += members[j].remaining;
-      }
-      starts[h].emplace_back(members.size(), totals[h]);
-      if (totals[h] > 0 && set.live[h] == 0) return false;
+      auto& group = head_groups[h];
+      if (group.total > 0 && set.live[h] == 0) return false;
+      if (!grouped) group.starts.emplace_back(group.members.size(), group.total);
     }
-    std::vector<std::size_t> projection_index(rows.size());
+    std::vector<std::size_t> projection_index(projections ? rows.size() : 0);
     std::vector<detail::TunnelSetupResult> actual;
     if (captured) {
       actual = set.slots;
@@ -380,9 +408,11 @@ bool forward_mesh(const Graph& graph, std::span<const Row> rows, std::span<const
       const auto h = static_cast<std::size_t>(slot.roster_index);
       const bool live = slot.status == TunnelStatus::Up;
       const NodeId head = set.roster[h];
-      const Amount position = live ? seen[h]++ : 0;
+      // Unit x of the whole head takes live tunnel x mod n, in slot order.
+      auto& group = head_groups[h];
+      const Amount position = live ? group.seen++ : 0;
       const auto taken = [&](Amount units) { return detail::round_robin_share(units, set.live[h], position); };
-      const Amount load = live ? taken(totals[h]) : 0;
+      const Amount load = live ? taken(group.total) : 0;
       if (frozen) {
         frozen->physical_source = head;
         actual[qi].requested_bandwidth = t1 != nullptr ? load : 0;
@@ -415,17 +445,19 @@ bool forward_mesh(const Graph& graph, std::span<const Row> rows, std::span<const
           if (left < std::max(load, t1->min_unreserved_bandwidth)) return false;
           left -= load;
         }
-        if (marks != nullptr && !marks->allows_edge(e)) {
+        if (!grouped && marks != nullptr && !marks->allows_edge(e)) {
           scratch.score.marks = detail::add(scratch.score.marks, {0, static_cast<std::uint64_t>(load)});
         }
       }
+      if (grouped) continue;
       scratch.score.metric = detail::add(scratch.score.metric,
           detail::mul_u64(static_cast<std::uint64_t>(load), static_cast<std::uint64_t>(slot.path_cost)));
       if (load == 0) continue;
-      auto& members = head_groups[h];
-      for (std::size_t j = 0; j + 1 < starts[h].size(); ++j) {
-        const auto [first, before] = starts[h][j];
-        const auto [last, through] = starts[h][j + 1];
+      auto& members = group.members;
+      const auto& starts = group.starts;
+      for (std::size_t j = 0; j + 1 < starts.size(); ++j) {
+        const auto [first, before] = starts[j];
+        const auto [last, through] = starts[j + 1];
         const Amount n = taken(through) - taken(before);
         if (n == 0) continue;
         const auto index = members[first].row;
@@ -471,7 +503,7 @@ bool forward_mesh(const Graph& graph, std::span<const Row> rows, std::span<const
       }
     }
     for (const auto& head : head_groups) {
-      for (const auto& member : head) if (member.remaining != 0) throw std::logic_error("LSP set attribution did not conserve the offer");
+      for (const auto& member : head.members) if (member.remaining != 0) throw std::logic_error("LSP set attribution did not conserve the offer");
     }
     if (captured) {
       const auto laid = set.laid();
@@ -1122,12 +1154,16 @@ PriorityPlacement place_priority(std::shared_ptr<const Graph> graph,
   auto left = lay_out_sets(*graph, sets, C, R, P);
 
   Scratch scratch;
+  scratch.group_probes = can_group(rows, sets);
+  scratch.groups.reserve(sets.size());
+  for (const auto& set : sets) scratch.groups.emplace_back(set.live.size());
   const Amount service_total = std::accumulate(C.begin(), C.end(), Amount {0});
   const auto trial = [&](std::span<const Amount> grant, std::vector<PlacementResult>* projections,
                          detail::PriorityCapture* capture = nullptr) {
     scratch.service.assign(C.begin(), C.end());
     scratch.reservable.assign(R.begin(), R.end());
     scratch.score = {};
+    // Check before adding any grants to a head. Offers together can exceed Amount.
     Amount left = service_total;
     for (Amount x : grant) {
       if (left < x) return false;
@@ -1144,7 +1180,18 @@ PriorityPlacement place_priority(std::shared_ptr<const Graph> graph,
     }
     return forward_mesh(*graph, rows, sets, grant, scratch, projections, capture);
   };
-  auto probe = [&](std::span<const Amount> grant) { return trial(grant, nullptr) && protect(rows, scratch.service); };
+  // Only for fixed groups is the grant vector the entire variable input
+  // and a boolean the entire result. Choices read scores and controllers
+  // read residual service. The final projection always runs in full.
+  std::vector<Amount> accepted, refused;
+  auto probe = [&](std::span<const Amount> grant) {
+    if (!scratch.group_probes) return trial(grant, nullptr) && protect(rows, scratch.service);
+    if (std::ranges::equal(grant, accepted)) return true;
+    if (std::ranges::equal(grant, refused)) return false;
+    const bool fits = trial(grant, nullptr);
+    (fits ? accepted : refused).assign(grant.begin(), grant.end());
+    return fits;
+  };
   std::vector<std::uint8_t> choices;
   for (const auto& row : rows) choices.push_back(has_choices(row));
   auto choose = [&](std::size_t i, std::span<const Amount> grants) {

@@ -2408,6 +2408,16 @@ unit `x` takes the usable tunnel at position `x mod n` of the `n` that the sourc
 their `entry_id`. This holds each time the priority tries another unit, for its result, and for a
 replay in which a source has fewer tunnels left.
 
+For example, if several claims send 11 units over four usable tunnels, the loads are 3, 3, 3 and 2.
+This lets admission test the total at each head when the whole priority uses T2 or Pinned sets with
+one reachable head each and every claim has one source and one direct binding. Each trial charges
+every link on every tunnel, including links shared with other sets. Within that placement the last
+successful and failed trials can be reused if every claim's tentative amount matches.
+
+Ordinary traffic in the same priority, T1 reservations, several heads, weighted or pooled sources,
+and choices between tails can require the individual contributions during a trial. The result always
+accounts for each claim separately, including its link loads and the units to replay after failure.
+
 ```python
 g = graph(2, [(0, 1, 1, 1), (0, 1, 1, 2), (0, 1, 1, 3)])
 routing = ngc.DistributedTE(ngc.TunnelCount(3), min_unreserved_bandwidth=1)

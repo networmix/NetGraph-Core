@@ -771,3 +771,50 @@ def test_pinned_ingress_checked_before_placement(capture, ingress):
     claim = core.Claim(0, 3, 6, pinned, synthetic_ingress=ingress)
     with pytest.raises(ValueError, match="synthetic_ingress"):
         core.place_priority(g, {0: claim}, outputs=core.OutputOptions(program=capture))
+
+
+def test_shared_sets_compete_for_the_first_unit_of_each_round():
+    """Only one of two sets alternates links. A failed turn leaves its slot to the next claim."""
+    g, ids = graph(2, [(0, 1, 10, 1), (0, 1, 10, 1)])
+
+    def pinned(*links):
+        routes = [core.RouteDefinition(0, core.Path(g, ((ids[i],),))) for i in links]
+        program = core.ForwardingProgram.from_routes(g, 0, 1, routes)
+        return core.LspSet(0, 1, core.Pinned(program))
+
+    sets = {7: pinned(0, 1), 9: pinned(0)}
+    # The first trial exceeds even a signed 64-bit total.
+    claims = {
+        i: core.Claim(0, 1, (1 << 62) - 1, core.ShortestPaths(), lsp_sets={0: [s]})
+        for i, s in enumerate((7, 7, 9))
+    }
+    for room, expected in [
+        ([4, 10], [2, 2, 2]),
+        ([5, 10], [3, 3, 2]),
+        ([3, 0], [1, 0, 2]),
+    ]:
+        result = core.place_priority(
+            g,
+            claims,
+            lsp_sets=sets,
+            service=[room[int(i)] for i in g.input_positions()],
+            outputs=core.OutputOptions(program=True, edge_flows=True),
+        )
+        assert [r.admitted for r in result.rows.values()] == expected
+        assert [r.delivered for r in core.replay_forwarding(g, result)] == expected
+        assert as_input(g, result.service) == [0, room[1] - sum(expected[:2]) // 2]
+
+
+def test_same_grant_can_choose_another_tail():
+    """The first unit prefers the second tail. The next one fits only on the first."""
+    g, _ = graph(3, [(0, 1, 2, 3), (0, 2, 1, 1)])
+    route = core.CentralizedTE(
+        source_allocation=core.SourceAllocation.EQUAL, tunnel_count=core.TunnelCount(1)
+    )
+    sets = {i: core.LspSet(0, i, route) for i in [1, 2]}
+    for offer, expected in [(1, [0, 1]), (2, [1, 1])]:
+        claim = core.Claim(0, [1, 2], offer, route, lsp_sets={0: [1, 2]})
+        result = core.place_priority(
+            g, {0: claim}, lsp_sets=sets, outputs=core.OutputOptions(edge_flows=True)
+        )
+        assert as_input(g, result.rows[0].edge_flows) == expected
