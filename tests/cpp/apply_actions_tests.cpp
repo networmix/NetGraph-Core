@@ -292,7 +292,7 @@ TEST(ApplyActions, SinglePathServiceBound) {
     auto& a = w.add({0}, {3}, t2(LOSSLESS), mask);
     const auto r = a.replace(9, std::optional<Amount> {1}, kAll);
     ASSERT_TRUE(r.plan.has_value());
-    EXPECT_EQ(r.plan->planned_bandwidth_per_tunnel, i < 3 ? 1 : 0);
+    EXPECT_EQ(r.plan->total_planned_bandwidth, i < 3 ? 1 : 0);
     EXPECT_EQ(r.call_delivered, widths[i]);
     EXPECT_EQ(r.edge_flows, loads[i]);
     ++i;
@@ -311,10 +311,10 @@ TEST(ApplyActions, SinglePathServiceBound) {
       ASSERT_TRUE(r.plan.has_value());
       if (distributed) {
         EXPECT_EQ(r.edge_reservations, (cheap ? Amounts {1, 0, 1, 0} : Amounts {0, 5, 0, 5}));
-        EXPECT_FALSE(r.plan->planned_bandwidth_per_tunnel.has_value());
+        EXPECT_FALSE(r.plan->total_planned_bandwidth.has_value());
       } else {
         EXPECT_EQ(r.edge_reservations, (Amounts {0, 0, 0, 0}));
-        EXPECT_EQ(r.plan->planned_bandwidth_per_tunnel, design);
+        EXPECT_EQ(r.plan->total_planned_bandwidth, design);
       }
     }
   }

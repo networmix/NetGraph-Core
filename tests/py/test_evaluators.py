@@ -341,20 +341,20 @@ def test_offer_distributed():
 
 
 def test_offer_centralized_tunnels():
-    # T2 on PAR(4, 10), N = 2: without a design U = 5, both tunnels on link 1, the bound 10; an
-    # offer 5 is also the design; Lossy 12 (the design 12, u 5) drops 2 on link 1; Lossy with
-    # the design 4 and no offer forwards 4 (u 2, both tunnels on link 0).
+    # T2 on PAR(4, 10), N = 2: without a design the tunnels take 10 on link 1 and 4 on link 0, and
+    # equal shares pass 9; an offer 5 is also the design; Lossy 12 (the design 12) drops 2 on
+    # link 0; Lossy with the design 4 and no offer forwards 4, both tunnels on link 0.
     g = par(4, 10)
     r = demand(g, t2(), program=True)
-    assert (r.call_delivered, r.plan.max_bandwidth_per_tunnel) == (10, 5)
-    assert [list(t.edges) for t in r.program.tunnels] == [[1], [1]]
+    assert (r.call_delivered, r.plan.total_planned_bandwidth) == (9, 14)
+    assert [list(t.edges) for t in r.program.tunnels] == [[1], [0]]
     r = demand(g, t2(), offer=5, program=True)
     assert (r.call_delivered, r.plan.design_demand) == (5, 5)
     r = demand(g, t2(), LY, offer=12, program=True)
-    assert (r.call_delivered, r.call_edge_drops) == (10, [(1, 2)])
-    assert (r.plan.design_demand, r.plan.planned_bandwidth_per_tunnel) == (12, 5)
+    assert (r.call_delivered, r.call_edge_drops) == (10, [(0, 2)])
+    assert (r.plan.design_demand, r.plan.total_planned_bandwidth) == (12, 10)
     r = demand(g, t2(), LY, design_demand=4, program=True)
-    assert (r.call_delivered, r.plan.planned_bandwidth_per_tunnel) == (4, 2)
+    assert (r.call_delivered, r.plan.total_planned_bandwidth) == (4, 4)
     assert [list(t.edges) for t in r.program.tunnels] == [[0], [0]]
     with pytest.raises(
         ValueError,

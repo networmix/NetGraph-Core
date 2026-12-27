@@ -167,8 +167,7 @@ struct OptimizedFlowPath {
 // subtract it, record the walk as one path (`slot`: the source's position in `roster`). `edges`
 // (ascending) are the flow's edges and `rem` is aligned with them, or `edges` is empty and `rem`
 // has one entry per EdgeId. Per source also its share (the edges and amounts its paths use,
-// ascending) and its supply. A unit flow cut this way gives the unit walks of T2's program (each
-// path repeated `amount` times). std::logic_error when the flow is not conserved, has a positive
+// ascending) and its supply. std::logic_error when the flow is not conserved, has a positive
 // cycle or is not covered by the walks.
 struct Decomposition {
   std::vector<OptimizedFlowPath> paths {};
@@ -227,9 +226,8 @@ struct TunnelSetupResult {
   Amount planned {0};
 };
 
-// The program of T1 or T2: the policy's roster (every head, an entry or not: T2's dead heads have
-// none), its tunnels in round order (`tunnels`: round-major, heads in roster order, so index =
-// round * H + slot, a dead head's positions left as holes), weight 1 up and 0 down, reserved =
+// The program of T1 or T2: the policy's roster, its tunnels in round order (`tunnels`: round-major, heads
+// in roster order; index = round * H + slot, which leaves holes if the counts differ), weight 1 up and 0 down, reserved =
 // requested up and 0 down, planned as given; equal sources; the replay basis the topology under
 // the policy's exclusions (ascending).
 [[nodiscard]] std::shared_ptr<const ForwardingProgram> distributed_te_program(

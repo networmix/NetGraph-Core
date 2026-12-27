@@ -1,12 +1,10 @@
-// T2 (CentralizedTE(tunnel_count=TunnelCount(N)), TunnelCount(L, up_to)): a controller lays out, for every live head,
-// the same number of single-path tunnels with one common whole-unit planned bandwidth
-// (docs/semantics.md, "T2: the controller's equal tunnels"): the worked T2 examples and calls,
-// sizing, the objectives and the canonical tie, count selection, operations, programs, replays and
-// stale forwarding, records, rows, flags and terminations, T2's evaluators, the numeric ranges of
-// its sums, zero offers and everything masked. Every expected value is derived by hand from those
-// rules, never from a build;
-// the property test compares random small cases with t2_reference (test_utils.hpp), a brute force
-// over path multisets that calls none of the library's flow, search or apportionment code.
+// T2 (CentralizedTE(tunnel_count=TunnelCount(N)), TunnelCount(L, up_to)): a controller lays the tunnels of
+// all heads in rounds (docs/semantics.md, "T2: tunnels of a controller"): order, ties, headroom,
+// count selection, operations, programs, replays and stale forwarding, records, rows, flags and
+// terminations, T2's evaluators, the numeric ranges of its sums, zero offers and everything masked.
+// The worked examples are in contract_examples_tests.cpp. Every expected value is derived by hand
+// from those rules, never from a build; the property test compares random small cases with
+// t2_reference (test_utils.hpp), which enumerates the paths and calls none of the library's code.
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -25,6 +23,7 @@
 #include "netgraph/core/flow_ledger.hpp"
 #include "netgraph/core/flow_policy.hpp"
 #include "netgraph/core/forwarding_program.hpp"
+#include "netgraph/core/priority_placement.hpp"
 #include "test_utils.hpp"
 
 using namespace netgraph::core;
@@ -35,6 +34,7 @@ namespace {
 constexpr Admission LOSSLESS = Admission::Lossless;
 constexpr Admission LOSSY = Admission::Lossy;
 constexpr TunnelStatus UP = TunnelStatus::Up;
+constexpr TunnelStatus SMALL = TunnelStatus::InsufficientBandwidth;
 constexpr TunnelStatus FAILED = TunnelStatus::Failed;
 constexpr TunnelStatus BLACKHOLED = TunnelStatus::Blackholed;
 const std::optional<Amount> INF;  // +inf
@@ -79,12 +79,10 @@ std::vector<std::int32_t> indices(const ForwardingProgram& p) {
   for (const auto& t : p.tunnels()) out.push_back(t.entry_id);
   return out;
 }
-Amounts counts(const ForwardingProgram& p, std::size_t m) {
-  Amounts x(m, 0);
-  for (const auto& t : p.tunnels()) {
-    for (EdgeId e : *t.edges) ++x[static_cast<std::size_t>(e)];
-  }
-  return x;
+Amounts planned(const PlacementResult& r) {
+  Amounts out;
+  for (const auto& t : r.program->tunnels()) out.push_back(t.planned_bandwidth);
+  return out;
 }
 std::vector<TunnelStatus> row_statuses(const PlacementResult& r) {
   std::vector<TunnelStatus> out;
@@ -109,141 +107,40 @@ const std::vector<InEdge> kG1 = {{0, 1, 8192, 1}, {0, 2, 40960, 1}, {1, 3, 8192,
 std::shared_ptr<const Graph> g1() { return ordered(4, kG1); }
 std::shared_ptr<const Graph> one10() { return ordered(2, {{0, 1, 10, 1}}); }
 std::shared_ptr<const Graph> twoh(Amount a, Amount b) { return ordered(3, {{0, 2, a, 1}, {1, 2, b, 1}}); }
+// Sixteen tunnels of 3072 on G1 with prefer_headroom: thirteen fit the wide way and two the narrow
+// one, where the last is planned with the 2048 that are left.
+bool narrow(std::size_t tunnel) { return tunnel == 4 || tunnel == 10 || tunnel == 15; }
 std::vector<Edges> g1_paths() {
-  std::vector<Edges> out(2, Edges {0, 2});
-  out.insert(out.end(), 14, Edges {1, 3});
+  std::vector<Edges> out;
+  for (std::size_t i = 0; i < 16; ++i) out.push_back(narrow(i) ? Edges {0, 2} : Edges {1, 3});
   return out;
 }
 
-// ---------------------------------------------------------------- the worked examples (X)
-
-struct Example {
-  std::string id;
-  std::int32_t n;
-  std::vector<InEdge> rows;
-  std::vector<NodeId> heads;
-  NodeId dst;
-  std::int64_t N;
-  std::optional<Amount> D;  // nullopt: unlimited
-  Amounts free;             // empty: the capacities
-  Amount U, u;
-  std::pair<Amount, Amount> fluid;
-  Amount F, total, cost;
-  std::optional<Amount> phi;
-  std::vector<Edges> routes;
-  std::optional<Amount> offer;  // Lossy
-  Amount delivery, loss;
-};
-
-std::vector<Example> examples() {
-  std::vector<InEdge> g4;
-  for (std::int32_t i = 1; i <= 15; ++i) g4.push_back({0, i, 4096, 1});
-  for (std::int32_t i = 1; i <= 15; ++i) g4.push_back({i, 16, 4096, 1});
-  std::vector<Edges> g4_routes(2, Edges {0, 15});
-  for (EdgeId i = 1; i <= 14; ++i) g4_routes.push_back({i, 15 + i});
-  const std::vector<InEdge> g10 = {
-      {0, 1, 40960, 1}, {0, 5, 40960, 1}, {0, 3, 24576, 2}, {1, 0, 40960, 1}, {1, 2, 40960, 1}, {1, 4, 16384, 2},
-      {2, 1, 40960, 1}, {2, 3, 40960, 1}, {2, 5, 20480, 2}, {3, 2, 40960, 1}, {3, 4, 40960, 1}, {3, 0, 24576, 2},
-      {4, 3, 40960, 1}, {4, 5, 40960, 1}, {4, 1, 16384, 2}, {5, 0, 40960, 1}, {5, 4, 40960, 1}, {5, 2, 20480, 2}};
-  auto rep = [](std::vector<std::pair<Edges, int>> parts) {
-    std::vector<Edges> out;
-    for (const auto& [p, c] : parts) out.insert(out.end(), static_cast<std::size_t>(c), p);
-    return out;
-  };
-  return {
-      {"G1 design 49152", 4, kG1, {0}, 3, 16, 49152, {}, 2925, 2925, {20480, 7}, 46812, 46800, 32, 73610035200, g1_paths(), 49152, 47104, 0},
-      {"G1 design 8192", 4, kG1, {0}, 3, 16, 8192, {}, 2925, 512, {20480, 7}, 46812, 8192, 32, 12884901876, g1_paths(), {}, 0, 0},
-      {"G4 design 61440", 17, g4, {0}, 16, 16, 61440, {}, 2048, 2048, {2048, 1}, 32768, 32768, 32, 73014444032, g4_routes, 61440, 57856, 0},
-      {"heads behind 3 and 8", 3, {{0, 2, 3, 1}, {1, 2, 8, 1}}, {0, 1}, 2, 2, 6, {}, 1, 1, {3, 2}, 6, 4, 4, 5905580031,
-       {{0}, {1}, {0}, {1}}, {}, 0, 0},
-      {"a cheap link of 2", 2, {{0, 1, 2, 1}, {0, 1, 10, 2}}, {0}, 1, 2, 2, {}, 5, 1, {5, 1}, 2, 2, 2, 6442450944, {{0}, {0}}, {}, 0, 0},
-      {"G10 head 0", 6, g10, {0}, 3, 16, 49152,
-       {40960, 40960, 24576, 40960, 40960, 16384, 40960, 40960, 20480, 40960, 40960, 24576, 40960, 40960, 16384, 40960, 40960, 20480},
-       6144, 3072, {6144, 1}, 49160, 49152, 40, 38654705652, rep({{{0, 4, 7}, 4}, {{1, 16, 12}, 4}, {{2}, 8}}), {}, 0, 0},
-      {"G10 head 1", 6, g10, {1}, 4, 16, 49152,
-       {28672, 28672, 0, 40960, 28672, 16384, 40960, 28672, 20480, 40960, 40960, 24576, 28672, 40960, 16384, 40960, 28672, 20480},
-       4096, 3072, {4096, 1}, 52431, 49152, 43, {}, rep({{{3, 1, 16}, 6}, {{4, 7, 10}, 5}, {{5}, 5}}), {}, 0, 0},
-      {"G10 head 2", 6, g10, {2}, 5, 16, 49152,
-       {28672, 10240, 0, 22528, 13312, 1024, 40960, 13312, 20480, 40960, 25600, 24576, 28672, 40960, 16384, 40960, 10240, 20480},
-       2560, 2560, {2560, 1}, 40960, 40960, 40, {}, rep({{{6, 3, 1}, 4}, {{7, 10, 13}, 4}, {{8}, 8}}), {}, 0, 0},
-      {"a dead head", 3, {{0, 2, 0, 1}, {1, 2, 10, 1}}, {0, 1}, 2, 2, 10, {}, 5, 3, {5, 1}, 0, 6, 2, 3865470565, {{1}, {1}}, 10, 5, 5},
-      {"heads behind 2 and 10", 3, {{0, 2, 2, 1}, {1, 2, 10, 1}}, {0, 1}, 2, 2, {}, {}, 1, 1, {1, 1}, 4, 4, 4, 7730941132,
-       {{0}, {1}, {0}, {1}}, {}, 0, 0},
-      {"an idle tunnel", 2, {{0, 1, 10, 1}}, {0}, 1, 4, 3, {}, 2, 1, {5, 2}, 10, 4, 4, 4294967294, {{0}, {0}, {0}, {0}}, 3, 3, 0},
-      {"a zero design", 2, {{0, 1, 10, 1}}, {0}, 1, 2, 0, {}, 5, 1, {5, 1}, 10, 2, 2, {}, {{0}, {0}}, 4, 4, 0},
-      {"the remainder on the first link", 2, {{0, 1, 3, 1}, {0, 1, 2, 1}}, {0}, 1, 2, 5, {}, 2, 2, {2, 1}, 5, 4, 2, {}, {{0}, {1}}, {}, 0, 0},
-      {"the remainder on the second link", 2, {{0, 1, 2, 1}, {0, 1, 3, 1}}, {0}, 1, 2, 5, {}, 2, 2, {2, 1}, 4, 4, 2, {}, {{0}, {1}}, {}, 0, 0},
-      {"a tiny head", 3, {{0, 2, 1, 1}, {1, 2, 100, 1}}, {0, 1}, 2, 16, {}, {}, 0, 0, {1, 16}, 0, 0, 0, 0, {}, {}, 0, 0},
-  };  // clang-format: the table stays one row per example
-}
-
-// Every worked T2 example, each with its own prefer_headroom.
-TEST(T2Objectives, ContractExamples) {
-  for (const auto& x : examples()) {
-    SCOPED_TRACE(x.id);
-    const auto g = ordered(x.n, x.rows);
-    auto ledger = x.free.empty() ? std::make_shared<FlowLedger>(g) : std::make_shared<FlowLedger>(g, x.free);
-    auto p = make(g, x.heads, {x.dst}, t2(x.N, LOSSLESS, true), nullptr, ledger);
-    const auto r = p->replace(INF, x.D.has_value() ? std::optional<std::optional<Amount>>(x.D) : UNLIMITED, OutputOptions {.program = true});
-    ASSERT_TRUE(r.plan.has_value());
-    const auto& pl = *r.plan;
-    EXPECT_EQ(pl.max_bandwidth_per_tunnel, x.U);
-    EXPECT_EQ(pl.planned_bandwidth_per_tunnel, x.u);
-    EXPECT_EQ(pl.max_fractional_bandwidth_per_tunnel, x.fluid);
-    EXPECT_EQ(pl.max_lossless_offer, x.F);
-    EXPECT_EQ(pl.total_planned_bandwidth, x.total);
-    EXPECT_EQ(lo(pl.total_tunnel_cost), x.cost);
-    if (x.phi.has_value()) EXPECT_EQ(lo(pl.headroom_penalty), *x.phi);
-    EXPECT_EQ(pl.insufficient_resolution, x.U == 0);
-    EXPECT_EQ(routes(*r.program), x.routes);
-    for (const auto& t : r.program->tunnels()) {
-      EXPECT_EQ(t.planned_bandwidth, x.u);
-      EXPECT_EQ(t.weight, 1);
-      EXPECT_EQ(t.status, UP);
-      EXPECT_EQ(t.requested_bandwidth, 0);
-      EXPECT_EQ(t.reserved_bandwidth, 0);
-    }
-    EXPECT_EQ(r.call_delivered, x.F);
-    EXPECT_EQ(r.termination, Termination::Exhausted);
-    if (!x.offer.has_value()) continue;
-    auto lossy_ledger = x.free.empty() ? std::make_shared<FlowLedger>(g) : std::make_shared<FlowLedger>(g, x.free);
-    auto q = make(g, x.heads, {x.dst}, t2(x.N, LOSSY, true), nullptr, lossy_ledger);
-    const auto s = q->replace(x.offer, x.D.has_value() ? std::optional<std::optional<Amount>>(x.D) : UNLIMITED, OutputOptions {.program = true});
-    EXPECT_EQ(s.call_delivered, x.delivery);
-    EXPECT_EQ(s.call_source_drops, x.loss);
-    EXPECT_EQ(routes(*s.program), x.routes);
-  }
-}
+// ---------------------------------------------------------------- order, ties and headroom
 
 // The G1 call (G1 at q = 2^-12, N = 16, prefer_headroom, Lossy replace(49152)).
-TEST(T2Objectives, ContractCall) {
+TEST(T2Layout, ContractCall) {
   const auto g = g1();
   auto p = make(g, {0}, {3}, t2(16, LOSSY, true));
   const auto r = p->replace(Amount {49152}, std::nullopt, OutputOptions {.program = true});
   ASSERT_TRUE(r.plan.has_value());
   const auto& pl = *r.plan;
-  EXPECT_EQ(pl.tunnels_per_head, 16);
   EXPECT_EQ(pl.design_demand, (Counter128 {0, 49152}));
-  EXPECT_EQ(pl.design_by_head, (std::vector<std::pair<NodeId, Counter128>> {{0, {0, 49152}}}));
+  EXPECT_EQ(pl.by_head, (std::vector<HeadPlan> {{0, Counter128 {0, 49152}, 16, 16, 48128}}));
   EXPECT_EQ(pl.total_reserved_bandwidth, 0);
-  EXPECT_EQ(pl.heads_with_capacity, (std::vector<NodeId> {0}));
-  EXPECT_EQ(pl.insufficient_resolution, false);
-  EXPECT_EQ(pl.max_fractional_bandwidth_per_tunnel, (std::pair<Amount, Amount> {20480, 7}));
-  EXPECT_EQ(pl.max_bandwidth_per_tunnel, 2925);
-  EXPECT_EQ(pl.planned_bandwidth_per_tunnel, 2925);
-  EXPECT_EQ(pl.total_planned_bandwidth, 46800);
+  EXPECT_EQ(pl.total_planned_bandwidth, 48128);
   EXPECT_EQ(lo(pl.total_tunnel_cost), 32);
-  EXPECT_EQ(lo(pl.headroom_penalty), 73610035200);
-  EXPECT_EQ(pl.max_lossless_offer, 46812);
-  EXPECT_EQ(r.call_delivered, 47104);
+  EXPECT_EQ(lo(pl.headroom_penalty), 76879914588);
+  EXPECT_EQ(pl.max_lossless_offer, 43695);  // 16 * 2730 + 15: the narrow way passes 2731 + 2731 + 2730
+  EXPECT_EQ(r.call_delivered, 48128);
   EXPECT_EQ(routes(*r.program), g1_paths());
   Amounts delivered;
-  for (const auto& t : r.by_tunnel) delivered.push_back(t.delivered);
-  Amounts want(2, 3072);
-  want.insert(want.end(), 10, 2926);
-  want.insert(want.end(), 4, 2925);
-  EXPECT_EQ(delivered, want);
-  EXPECT_EQ(r.call_edge_drops, (Pairs {{1, 2048}}));
+  for (std::size_t i = 0; i < 16; ++i) {
+    if (narrow(i)) delivered.push_back(r.by_tunnel[i].delivered);
+    else EXPECT_EQ(r.by_tunnel[i].delivered, 3072);
+  }
+  EXPECT_EQ(delivered, (Amounts {2731, 2731, 2730}));
+  EXPECT_EQ(r.call_edge_drops, (Pairs {{0, 1024}}));
   EXPECT_FALSE(r.reservations_changed);
 }
 
@@ -258,76 +155,57 @@ TEST(LedgerProjections, T2BooksNothing) {
   EXPECT_EQ(p->records().size(), 16U);
 }
 
-// Without prefer_headroom the cost tie goes to the smallest keys.
-TEST(T2Objectives, HeadroomOff) {
+// Without prefer_headroom a cost tie goes to the smallest keys, as long as the share fits.
+TEST(T2Layout, HeadroomOff) {
   const auto g = g1();
   auto p = make(g, {0}, {3}, t2(16, LOSSY));
   const auto r = p->replace(Amount {49152}, std::nullopt, OutputOptions {.program = true});
-  EXPECT_EQ(counts(*r.program, 4), (Amounts {2, 14, 2, 14}));
-  EXPECT_EQ(r.plan->max_lossless_offer, 46812);
-  EXPECT_EQ(r.call_delivered, 47104);
+  std::vector<Edges> want(2, Edges {0, 2});
+  want.insert(want.end(), 13, Edges {1, 3});
+  want.push_back({0, 2});
+  EXPECT_EQ(routes(*r.program), want);
+  EXPECT_EQ(r.plan->max_lossless_offer, 43695);
+  EXPECT_EQ(r.call_delivered, 48128);
   EXPECT_FALSE(r.plan->headroom_penalty.has_value());
   auto q = make(g, {0}, {3}, t2(16));
   const auto s = q->replace(INF, Amount {8192}, OutputOptions {.program = true});
-  EXPECT_EQ(s.plan->planned_bandwidth_per_tunnel, 512);
-  EXPECT_EQ(counts(*s.program, 4), (Amounts {16, 0, 16, 0}));
+  EXPECT_EQ(planned(s), Amounts(16, 512));
+  EXPECT_EQ(routes(*s.program), std::vector<Edges>(16, Edges {0, 2}));
   EXPECT_EQ(s.plan->max_lossless_offer, 8192);
+  // Links of 4 and 12: the second tunnel leaves 2 / 12 in use on the wide one, less than 1 / 4.
   const auto par = ordered(2, {{0, 1, 4, 1}, {0, 1, 12, 1}});
   auto h = make(par, {0}, {1}, t2(2, LOSSLESS, true));
   const auto a = h->replace(INF, Amount {2}, OutputOptions {.program = true});
-  EXPECT_EQ(a.plan->max_bandwidth_per_tunnel, 6);
-  EXPECT_EQ(a.plan->planned_bandwidth_per_tunnel, 1);
   EXPECT_EQ(routes(*a.program), (std::vector<Edges> {{1}, {1}}));
   EXPECT_EQ(a.plan->max_lossless_offer, 12);
-  EXPECT_EQ(lo(a.plan->headroom_penalty), 1073741823);
+  EXPECT_EQ(lo(a.plan->headroom_penalty), 357913941 + 715827882);
   auto c = make(par, {0}, {1}, t2(2));
   const auto b = c->replace(INF, Amount {2}, OutputOptions {.program = true});
   EXPECT_EQ(routes(*b.program), (std::vector<Edges> {{0}, {0}}));
   EXPECT_EQ(b.plan->max_lossless_offer, 4);
 }
 
-// prefer_headroom off and on: two equal-cost parallel links of 10, one head, N = 2, D = 2: U = 10,
-// u = 1. Off, the canonical tie puts both tunnels on link 0 (bound 10, Lossy 12 delivers 10); on,
-// the second tunnel pays floor(2^32 / 10) on link 1 against floor(2^32 2 / 10) for a second slot on
-// link 0 (Phi = 2 floor(2^32 / 10) = 858993458, bound 20, Lossy 12 delivers 12). Both plan 2.
-TEST(T2Objectives, PreferHeadroomExample) {
-  const auto g = ordered(2, {{0, 1, 10, 1}, {0, 1, 10, 1}});
-  for (const bool on : {false, true}) {
-    SCOPED_TRACE(on);
-    auto p = make(g, {0}, {1}, t2(2, LOSSY, on));
-    const auto r = p->replace(Amount {12}, Amount {2}, OutputOptions {.program = true});
-    EXPECT_EQ(r.plan->max_bandwidth_per_tunnel, 10);
-    EXPECT_EQ(r.plan->planned_bandwidth_per_tunnel, 1);
-    EXPECT_EQ(r.plan->total_planned_bandwidth, 2);
-    EXPECT_EQ(lo(r.plan->total_tunnel_cost), 2);
-    EXPECT_EQ(counts(*r.program, 2), on ? (Amounts {1, 1}) : (Amounts {2, 0}));
-    EXPECT_EQ(r.plan->headroom_penalty, on ? std::optional<Counter128>(Counter128 {0, 858993458}) : std::nullopt);
-    EXPECT_EQ(r.plan->max_lossless_offer, on ? 20 : 10);
-    EXPECT_EQ(r.call_delivered, on ? 12 : 10);
-  }
-}
-
-// A reverse arc (the second unit cancels the first unit's middle link) and a preload (the slot prices
-// read the static capacity B: ONE10 with 6 units free, N = 2, D = 4: U = 3, u = 2, Phi =
-// floor(2^32 6 / 10) + floor(2^32 8 / 10)).
-TEST(T2Objectives, ReverseArcsAndPreloadedPrices) {
+// A tunnel takes the cheapest way that is left for it and moves no earlier one: the first takes
+// 0-1-2-3, which blocks both other ways. Used capacity counts for the headroom: one link of 10 with
+// 6 units free and two tunnels of 2 is used by 6 / 10 and then 8 / 10.
+TEST(T2Layout, EarlierTunnelsStay) {
   const auto g = ordered(4, {{0, 1, 1, 1}, {0, 2, 1, 5}, {1, 2, 1, 1}, {1, 3, 1, 5}, {2, 3, 1, 1}});
   auto p = make(g, {0}, {3}, t2(2));
-  const auto r = p->replace(INF, std::nullopt, OutputOptions {.program = true});
-  EXPECT_EQ(r.plan->max_bandwidth_per_tunnel, 1);
-  EXPECT_EQ(routes(*r.program), (std::vector<Edges> {{0, 3}, {1, 4}}));
-  EXPECT_EQ(lo(r.plan->total_tunnel_cost), 12);
+  const auto r = p->replace(Amount {2}, std::nullopt, OutputOptions {.program = true});
+  EXPECT_EQ(planned(r), (Amounts {1, 0}));
+  EXPECT_EQ(routes(*r.program), (std::vector<Edges> {{0, 2, 4}, {}}));
+  EXPECT_EQ(lo(r.plan->total_tunnel_cost), 3);
+  EXPECT_EQ(r.call_delivered, 1);
   const auto one = one10();
   const Amounts six {6};
   auto q = make(one, {0}, {1}, t2(2, LOSSLESS, true), nullptr, std::make_shared<FlowLedger>(one, six));
   const auto s = q->replace(INF, Amount {4}, OutputOptions {.program = true});
-  EXPECT_EQ(s.plan->max_bandwidth_per_tunnel, 3);
-  EXPECT_EQ(s.plan->planned_bandwidth_per_tunnel, 2);
+  EXPECT_EQ(planned(s), (Amounts {2, 2}));
   EXPECT_EQ(lo(s.plan->headroom_penalty), 2576980377 + 3435973836);
 }
 
 // Heads behind 3 and 8: the tunnels in round order, local indices 0, 0, 1, 1.
-TEST(T2Objectives, RoundIndices) {
+TEST(T2Layout, RoundIndices) {
   const auto g = ordered(3, {{0, 2, 3, 1}, {1, 2, 8, 1}});
   auto p = make(g, {0, 1}, {2}, t2(2));
   const auto r = p->replace(INF, Amount {6}, OutputOptions {.program = true});
@@ -343,14 +221,9 @@ std::vector<std::pair<NodeId, Edges>> head_routes(const ForwardingProgram& p) {
   return out;
 }
 
-// The root-arc keys (1, head NodeId, direction): when the heads' first walks tie (price 2, four arcs
-// each), the smaller head goes first. Every link capacity 1, cost 1, N = 1, U = u = 1, every slot
-// price 2^32, so prefer_headroom changes nothing. (a) e0 0-2, e1 0-4, e2 1-2, e3 1-5, e4 2-3, e5 4-3,
-// e6 5-3: head 0 takes e0 e4 (smallest link key at 0); head 1 then takes e3 e6 (four arcs) rather
-// than e2, e0 reversed, e1, e5 (six). Heads in descending order would give head 1 e2 e4 and head 0
-// e1 e5. (b) e0 0-2, e1 0-5, e2 1-2, e3 1-4, e4 2-3, e5 4-3, e6 5-3: head 0 e0 e4, head 1 e3 e5;
-// descending: head 1 e2 e4, head 0 e1 e6.
-TEST(T2Objectives, RootKeyTie) {
+// Equal ways of two links, one unit each: head 0 goes first and takes the one with the smallest
+// EdgeId, and head 1 the one that is left.
+TEST(T2Layout, HeadsTakeTurns) {
   const auto a = ordered(6, {{0, 2, 1, 1}, {0, 4, 1, 1}, {1, 2, 1, 1}, {1, 5, 1, 1}, {2, 3, 1, 1}, {4, 3, 1, 1}, {5, 3, 1, 1}});
   const auto b = ordered(6, {{0, 2, 1, 1}, {0, 5, 1, 1}, {1, 2, 1, 1}, {1, 4, 1, 1}, {2, 3, 1, 1}, {4, 3, 1, 1}, {5, 3, 1, 1}});
   for (const bool headroom : {false, true}) {
@@ -361,35 +234,16 @@ TEST(T2Objectives, RootKeyTie) {
   }
 }
 
-// Fewest arcs before keys, prefer_headroom off: the direct link ties the longer walk on
-// cost and has fewer arcs; the smallest keys alone would take the walk. (a) e0 0-1 (cost 1), e1 0-2
-// (cost 2), e2 1-2 (cost 1): e1 (three arcs against four), keys alone e0 e2. (b) e0 0-1, e1 0-3
-// (cost 3), e2 1-2, e3 2-3 (cost 1 each): e1, keys alone e0 e2 e3. Capacities 1, N = 1.
-TEST(T2Objectives, FewestArcsBeforeKeys) {
+// Of two ways of equal cost the one with fewer links goes first, before the smallest keys.
+TEST(T2Layout, FewestLinksBeforeKeys) {
   auto p = make(ordered(3, {{0, 1, 1, 1}, {0, 2, 1, 2}, {1, 2, 1, 1}}), {0}, {2}, t2(1));
   EXPECT_EQ(routes(*p->replace(INF, std::nullopt, OutputOptions {.program = true}).program), (std::vector<Edges> {{1}}));
   auto q = make(ordered(4, {{0, 1, 1, 1}, {0, 3, 1, 3}, {1, 2, 1, 1}, {2, 3, 1, 1}}), {0}, {3}, t2(1));
   EXPECT_EQ(routes(*q->replace(INF, std::nullopt, OutputOptions {.program = true}).program), (std::vector<Edges> {{1}}));
 }
 
-// The cut into unit walks: live heads ascending, each walk along positive flow by next node and input position.
-// (a) e0 0-1 (capacity 2), e1 1-2 (2), e2 1-2 (3), cost 2 each, heads 0 and 1, N = 2, U = u = 1:
-// head 1's two units take e1 (cost 2 against head 0's 4), head 0's e0 then e2; x = (2, 2, 2). Head 0
-// cuts first: e0 e1 twice, leaving e2 twice to head 1 (the largest EdgeId would give head 0 e0 e2
-// and head 1 e1). (b) e0 0-2, e1 1-2, e2 2-3, e3 2-4, e4 3-5, e5 4-5, capacity 1, cost 1, N = 1:
-// x is all ones; head 0 takes e0 e2 e4, head 1 e1 e3 e5 (the largest EdgeId: e0 e3 e5 and e1 e2 e4).
-TEST(T2Objectives, CutIntoUnitWalks) {
-  auto p = make(ordered(3, {{0, 1, 2, 2}, {1, 2, 2, 2}, {1, 2, 3, 2}}), {0, 1}, {2}, t2(2));
-  EXPECT_EQ(head_routes(*p->replace(INF, std::nullopt, OutputOptions {.program = true}).program),
-            (std::vector<std::pair<NodeId, Edges>> {{0, {0, 1}}, {1, {2}}, {0, {0, 1}}, {1, {2}}}));
-  auto q = make(ordered(6, {{0, 2, 1, 1}, {1, 2, 1, 1}, {2, 3, 1, 1}, {2, 4, 1, 1}, {3, 5, 1, 1}, {4, 5, 1, 1}}), {0, 1},
-                {5}, t2(1));
-  EXPECT_EQ(head_routes(*q->replace(INF, std::nullopt, OutputOptions {.program = true}).program),
-            (std::vector<std::pair<NodeId, Edges>> {{0, {0, 2, 4}}, {1, {1, 3, 5}}}));
-}
-
 // The route cost above 2^64 (WIDE: one link of 16 at cost 2^61 + 1, N = 16, D = 16).
-TEST(T2Objectives, WideRouteCost) {
+TEST(T2Layout, WideRouteCost) {
   const auto g = ordered(2, {{0, 1, 16, (Cost {1} << 61) + 1}});
   auto p = make(g, {0}, {1}, t2(16));
   const auto r = p->replace(INF, Amount {16});
@@ -398,204 +252,106 @@ TEST(T2Objectives, WideRouteCost) {
   EXPECT_EQ(r.plan->total_tunnel_cost->hi, 2U);
 }
 
-// A slot price is at most 2^32 (j u <= V): a full link of 10 with 10 tunnels at u = 1
-// pays floor(2^32 j / 10) for j = 1..10, the last exactly 2^32: 55 * 2^32 / 10 minus the dropped
-// fractions (0.6, 0.2, 0.8, 0.4, 0, 0.6, 0.2, 0.8, 0.4, 0: 4 in all) = 23622320124.
-TEST(T2Objectives, PenaltyBound) {
+// Ten tunnels of one unit on a link of 10: floor(2^32 j / 10) for j = 1..10, the last exactly 2^32.
+// 55 * 2^32 / 10 minus the dropped fractions (0.6, 0.2, 0.8, 0.4, 0, 0.6, 0.2, 0.8, 0.4, 0: 4 in all).
+TEST(T2Layout, PenaltyBound) {
   auto p = make(one10(), {0}, {1}, t2(10, LOSSLESS, true));
   const auto r = p->replace(INF, Amount {10});
-  EXPECT_EQ(r.plan->planned_bandwidth_per_tunnel, 1);
   EXPECT_EQ(lo(r.plan->headroom_penalty), 23622320124);
 }
 
-// floor(2^32 m / B) for 0 <= m <= B < 2^62, by binary long division in 64 bits (independent of the
-// library's 128-bit helpers).
-std::uint64_t slot_price_by_division(std::uint64_t m, std::uint64_t B) {
-  if (m == B) return std::uint64_t {1} << 32;
-  std::uint64_t rem = m;
-  std::uint64_t q = 0;
-  for (int bit = 0; bit < 32; ++bit) {
-    rem <<= 1;  // below 2 B < 2^63
-    q <<= 1;
-    if (rem >= B) {
-      rem -= B;
-      q |= 1;
-    }
-  }
-  return q;
-}
-
-// The closed-form penalty of t2_objectives equals the slot-by-slot sum of the headroom prices on one link (random
-// B up to 2^62 - 1, V <= B, u and x with x u <= V, x up to 3000), summed here with its own carry.
-TEST(T2Objectives, PenaltySumsEverySlot) {
-  std::mt19937_64 rng(4242);
-  const std::vector<EdgeId> edges {0};
-  for (int trial = 0; trial < 3000; ++trial) {
-    const int scale = trial % 4;
-    const Amount B = scale == 0   ? Amount(1 + rng() % 20)
-                     : scale == 1 ? Amount(1 + rng() % 100000)
-                     : scale == 2 ? Amount(1 + rng() % (Amount {1} << 40))
-                                  : kL62 - 1 - Amount(rng() % 1000);
-    const Amount V = Amount(rng() % static_cast<std::uint64_t>(B + 1));
-    if (V == 0) continue;
-    const Amount u = trial % 3 == 0 ? 1 : 1 + Amount(rng() % static_cast<std::uint64_t>(V));
-    const Amount x = std::min<Amount>(V / u, Amount(rng() % 3001));
-    std::uint64_t hi = 0;
-    std::uint64_t lo = 0;
-    for (Amount j = 1; j <= x; ++j) {
-      const std::uint64_t price = slot_price_by_division(static_cast<std::uint64_t>(B - V + j * u), static_cast<std::uint64_t>(B));
-      lo += price;
-      if (lo < price) ++hi;
-    }
-    const auto g = ordered(2, {{0, 1, B, 3}});
-    const std::vector<Amount> xs {x};
-    const std::vector<Amount> free {V};
-    const auto obj = detail::t2_objectives(*g, edges, xs, free, u, true);
-    ASSERT_EQ(obj.headroom_penalty, (Counter128 {hi, lo})) << "B " << B << " V " << V << " u " << u << " x " << x;
-    ASSERT_EQ(obj.route_cost, (Counter128 {0, static_cast<std::uint64_t>(3 * x)}));
-    ASSERT_EQ(detail::t2_objectives(*g, edges, xs, free, u, false).headroom_penalty, Counter128 {});
-  }
-}
-
-// The penalty past 2^64, with a carry into the high word, as a plan publishes it (no layout reaches
-// it in a test's time: it takes 2^32 slots). One link B = V = 2^33, u = 1, x = 2^33: slot j pays
-// floor(2^32 j / 2^33) = floor(j / 2), and the slots 2i - 1, 2i pay 2i - 1, so the sum is
-// (2^32)^2 = 2^64 exactly. Three links B = V = 2^32, u = 1, x = 2^32: slot j pays j, each link
-// 2^32 (2^32 + 1) / 2 = 2^63 + 2^31, the three 2^64 + 2^63 + 3 * 2^31; J = 3 * 2^32 (cost 1).
-TEST(T2Objectives, PenaltyAboveTwoTo64) {
-  const Amount p32 = Amount {1} << 32;
-  const auto one = ordered(2, {{0, 1, 2 * p32, 1}});
-  const std::vector<EdgeId> e0 {0};
-  const auto a = detail::t2_objectives(*one, e0, std::vector<Amount> {2 * p32}, std::vector<Amount> {2 * p32}, 1, true);
-  EXPECT_EQ(a.headroom_penalty, (Counter128 {1, 0}));
-  EXPECT_EQ(a.route_cost, (Counter128 {0, std::uint64_t {1} << 33}));
-  const NodeId src[] {0}, dst[] {1};
-  const Amount cap[] {2 * p32};
-  const Cost cost[] {1};
+// An edge whose headroom does not count is free for the penalty and keeps its cost, also in a copy
+// and after a move of the graph, which owns the marks.
+TEST(T2Layout, ExemptEdges) {
+  const NodeId src[] {0, 1}, dst[] {1, 2};
+  const Amount cap[] {8, 2};
+  const Cost cost[] {3, 5};
   std::int32_t exempt[] {0};
-  const Graph marked(2, src, dst, cap, cost, 1.0, exempt);
-  exempt[0] = 1;  // the graph owns the mark, not a view of the constructor argument
+  const Graph marked(3, src, dst, cap, cost, 1.0, exempt);
+  exempt[0] = 1;
   Graph copy(marked);
-  const Graph moved(std::move(copy));
-  for (const Graph* g : {&marked, &moved}) {
-    const auto obj = detail::t2_objectives(*g, e0, cap, cap, 1, true);
-    EXPECT_EQ(obj.headroom_penalty, Counter128 {});
-    EXPECT_EQ(obj.route_cost, (Counter128 {0, std::uint64_t {1} << 33}));
-  }
+  const auto moved = std::make_shared<const Graph>(std::move(copy));
   EXPECT_EQ(copy.num_edges(), 0);  // NOLINT(bugprone-use-after-move)
-  const auto three = ordered(4, {{0, 1, p32, 1}, {1, 2, p32, 1}, {2, 3, p32, 1}});
-  const std::vector<EdgeId> e012 {0, 1, 2};
-  const std::vector<Amount> x3 {p32, p32, p32};
-  const auto b = detail::t2_objectives(*three, e012, x3, x3, 1, true);
-  EXPECT_EQ(b.headroom_penalty, (Counter128 {1, (std::uint64_t {1} << 63) + 3 * (std::uint64_t {1} << 31)}));
-  EXPECT_EQ(b.route_cost, (Counter128 {0, 3 * static_cast<std::uint64_t>(p32)}));
-  // More slots than the free capacity holds is an internal contradiction.
-  EXPECT_THROW((void)detail::t2_objectives(*one, e0, std::vector<Amount> {3}, std::vector<Amount> {2}, 1, true),
-               std::logic_error);
+  for (const auto& g : {std::make_shared<const Graph>(marked), moved}) {
+    auto p = make(g, {0}, {2}, t2(1, LOSSLESS, true));
+    const auto r = p->replace(Amount {1});
+    EXPECT_EQ(lo(r.plan->headroom_penalty), Amount {1} << 31);
+    EXPECT_EQ(lo(r.plan->total_tunnel_cost), 8);
+  }
 }
 
 // ---------------------------------------------------------------- up to L
 
-// Up to: G1 up to 6, a common size, a dead head, a tiny head: the chosen count,
-// the routes, the lossless delivery of D; with every head live, F'(k) is EXACT(k)'s bound.
-TEST(T2UpTo, ContractExamples) {
-  struct Case {
-    std::string id;
-    std::int32_t n;
-    std::vector<InEdge> rows;
-    std::vector<NodeId> heads;
-    NodeId dst;
-    std::int64_t L;
-    std::optional<Amount> D;
-    std::int64_t k;
-    std::vector<Edges> routes;
-    Amount delivered;
-    Amounts bounds;
-  };
-  std::vector<Edges> g1k6 {{0, 2}};
-  g1k6.insert(g1k6.end(), 5, Edges {1, 3});
-  const std::vector<Case> cases = {
-      {"G1 up to 6", 4, kG1, {0}, 3, 6, 49152, 6, g1k6, 49152, {40960, 40960, 40960, 40960, 40960, 49152}},
-      {"up to, a common size", 4, {{0, 3, 6, 1}, {1, 3, 3, 1}, {1, 3, 3, 1}}, {0, 1}, 3, 2, 12, 2, {{0}, {1}, {0}, {2}}, 12, {7, 12}},
-      {"up to, a dead head", 3, {{0, 2, 0, 1}, {1, 2, 10, 1}}, {0, 1}, 2, 2, 10, 1, {{1}}, 0, {}},
-      {"up to, a tiny head", 3, {{0, 2, 1, 1}, {1, 2, 100, 1}}, {0, 1}, 2, 3, {}, 1, {{0}, {1}}, 2, {2, 0, 0}},
-  };
-  for (const auto& c : cases) {
-    SCOPED_TRACE(c.id);
-    const auto g = ordered(c.n, c.rows);
-    auto p = make(g, c.heads, {c.dst}, t2(c.L, LOSSLESS, true, true));
-    const auto r = p->replace(c.D.has_value() ? c.D : INF, std::nullopt, OutputOptions {.program = true});
-    EXPECT_EQ(r.plan->tunnels_per_head, c.k);
-    EXPECT_EQ(routes(*r.program), c.routes);
-    EXPECT_EQ(r.call_delivered, c.delivered);
-    for (std::size_t k = 1; k <= c.bounds.size(); ++k) {
-      auto q = make(g, c.heads, {c.dst}, t2(static_cast<std::int64_t>(k), LOSSLESS, true));
-      EXPECT_EQ(q->replace(INF, std::nullopt, OutputOptions {.program = true}).call_delivered, c.bounds[k - 1]) << k;
-    }
+// A neighbour that already fits gets more tunnels when it is in the way. Links of 1 and 5 (dearer),
+// demands of 2 and 4, up to 2 tunnels each: with one tunnel for head 0, one of the shares of head 1
+// does not fit. Two for both fill 1 + 5.
+TEST(T2UpTo, ANeighbourInTheWayGrows) {
+  const auto g = ordered(4, {{0, 2, 9, 1}, {1, 2, 9, 1}, {2, 3, 1, 1}, {2, 3, 5, 2}});
+  CentralizedTE routing(SourceAllocation::Equal);
+  routing.tunnel_count = TunnelCount {2, true};
+  const std::vector<std::pair<LspSetId, LspSet>> sets {{0, {{0}, {3}, routing}}, {1, {{1}, {3}, routing}}};
+  const std::vector<std::pair<LspSetId, std::optional<Amount>>> designs {{0, 2}, {1, 4}};
+  const auto r = place_lsp_sets(g, sets, designs);
+  ASSERT_EQ(r.sets.size(), 2U);
+  for (std::size_t i = 0; i < 2; ++i) {
+    ASSERT_EQ(r.sets[i].second.plan.by_head.size(), 1U);
+    EXPECT_EQ(r.sets[i].second.plan.by_head[0].tunnel_count, 2);
+    EXPECT_EQ(r.sets[i].second.plan.by_head[0].bandwidth, designs[i].second);
   }
+  EXPECT_EQ(r.plannable, (Amounts {7, 5, 0, 0}));
 }
 
-// Three parallel links of 6, 5 and 4, D = 11, up to 3. k = 1: U = 6, F'(1) = 6. k = 2: U = 5 (one
-// tunnel on the 6-link, one on the 5-link), the bounds 10 and 11 leave the score open, F'(2) = 11
-// (z = 11 gives 6 and 5) = D: chosen. k = 3: U = 4, its lower bound min(11, 3 * 4) already reaches
-// D, so a budget F'(2) one unit low would choose 3.
+// Three parallel links of 6, 5 and 4, D = 11, up to 3: one tunnel plans 6, two have the shares 6 and 5.
 TEST(T2UpTo, ReachesTheDesignExactly) {
   const auto g = ordered(2, {{0, 1, 6, 1}, {0, 1, 5, 1}, {0, 1, 4, 1}});
   auto p = make(g, {0}, {1}, t2(3, LOSSLESS, false, true));
   const auto r = p->replace(Amount {11}, std::nullopt, OutputOptions {.program = true});
-  EXPECT_EQ(r.plan->tunnels_per_head, 2);
-  EXPECT_EQ(r.plan->max_bandwidth_per_tunnel, 5);
-  EXPECT_EQ(r.plan->planned_bandwidth_per_tunnel, 5);
+  EXPECT_EQ(planned(r), (Amounts {6, 5}));
   EXPECT_EQ(routes(*r.program), (std::vector<Edges> {{0}, {1}}));
   EXPECT_EQ(r.call_delivered, 11);
 }
 
-// G1, up to 6, Lossless replace(inf): count 6, call_delivered 49152.
+// As much as fits: the second tunnel of G1 takes all that is left, and a third would add nothing.
 TEST(T2UpTo, Unlimited) {
   auto p = make(g1(), {0}, {3}, t2(6, LOSSLESS, true, true));
-  const auto r = p->replace(INF);
-  EXPECT_EQ(r.plan->tunnels_per_head, 6);
-  EXPECT_EQ(r.call_delivered, 49152);
+  const auto r = p->replace(INF, std::nullopt, OutputOptions {.program = true});
+  EXPECT_EQ(planned(r), (Amounts {40960, 8192}));
+  EXPECT_EQ(r.call_delivered, 16385);
   EXPECT_EQ(r.plan->design_demand, std::nullopt);
-  EXPECT_TRUE(r.plan->design_by_head.empty());
+  EXPECT_EQ(r.plan->by_head, (std::vector<HeadPlan> {{0, std::nullopt, 2, 2, 49152}}));
 }
 
 // ---------------------------------------------------------------- operations (U)
 
-// An unlimited design (D = offer = +inf): u = U.
+// An unlimited design (D = offer = +inf): two tunnels take everything, the others are not set up, and
+// equal shares stop at the narrow way.
 TEST(T2Operations, UnlimitedDesign) {
   auto p = make(g1(), {0}, {3}, t2(16, LOSSLESS, true));
   const auto r = p->replace(INF);
-  EXPECT_EQ(r.plan->planned_bandwidth_per_tunnel, 2925);
-  EXPECT_TRUE(r.plan->design_by_head.empty());
   EXPECT_EQ(r.plan->design_demand, std::nullopt);
-  EXPECT_EQ(r.call_delivered, 46812);
+  EXPECT_EQ(r.plan->by_head, (std::vector<HeadPlan> {{0, std::nullopt, 16, 2, 49152}}));
+  EXPECT_EQ(r.call_delivered, 16385);
   EXPECT_EQ(r.termination, Termination::Exhausted);
 }
 
-// Every head dead: no tunnel, a plan of zeros (count N, 1 for "up to"), the offer lost at
-// the heads (Lossy COMPLETE, Lossless EXHAUSTED); "up to" counts 1.
-TEST(T2Operations, AllDead) {
+// No head has capacity: every tunnel is down (one per head with "up to"), and the offer is lost at
+// the heads (Lossy COMPLETE, Lossless EXHAUSTED).
+TEST(T2Operations, NoCapacity) {
   const auto g = twoh(0, 0);
   for (const bool up : {false, true}) {
     for (const auto a : {LOSSY, LOSSLESS}) {
       auto p = make(g, {0, 1}, {2}, t2(up ? 3 : 2, a, false, up));
       const auto r = p->replace(Amount {10}, Amount {10}, OutputOptions {.program = true, .by_source = true});
       const auto& pl = *r.plan;
-      EXPECT_EQ(pl.tunnels_per_head, up ? 1 : 2);
-      EXPECT_EQ(pl.design_by_head, (std::vector<std::pair<NodeId, Counter128>> {{0, {0, 5}}, {1, {0, 5}}}));
-      EXPECT_EQ(pl.heads_with_capacity, std::vector<NodeId> {});
-      EXPECT_EQ(pl.insufficient_resolution, false);
-      EXPECT_EQ(pl.max_fractional_bandwidth_per_tunnel, (std::pair<Amount, Amount> {0, 1}));
-      EXPECT_EQ(pl.max_bandwidth_per_tunnel, 0);
-      EXPECT_EQ(pl.planned_bandwidth_per_tunnel, 0);
+      const std::int64_t count = up ? 1 : 2;
+      EXPECT_EQ(pl.by_head, (std::vector<HeadPlan> {{0, Counter128 {0, 5}, count, 0, 0}, {1, Counter128 {0, 5}, count, 0, 0}}));
       EXPECT_EQ(pl.total_planned_bandwidth, 0);
       EXPECT_EQ(lo(pl.total_tunnel_cost), 0);
       EXPECT_FALSE(pl.headroom_penalty.has_value());
       EXPECT_EQ(pl.max_lossless_offer, 0);
-      EXPECT_TRUE(r.program->tunnels().empty());
+      EXPECT_EQ(r.program->tunnels().size(), static_cast<std::size_t>(2 * count));
+      for (const auto& t : r.program->tunnels()) EXPECT_EQ(t.status, SMALL);
       EXPECT_EQ(r.call_delivered, 0);
-      EXPECT_TRUE(p->records().empty());
       if (a == LOSSY) {
         EXPECT_EQ(r.call_source_drops, 10);
         EXPECT_EQ(r.termination, Termination::Complete);
@@ -607,45 +363,42 @@ TEST(T2Operations, AllDead) {
   }
 }
 
-// A tiny head, forwarding without tunnels: U = 0 with live heads: no tunnel,
-// insufficient_resolution; an installed program keeping the roster that forward reuses.
-TEST(T2Operations, InsufficientResolution) {
+// Head 0 has one unit for sixteen tunnels: the first tunnel takes it, and the head sends everything
+// over that one. A forward keeps the tunnels and the plan.
+TEST(T2Operations, MoreTunnelsThanUnits) {
   const auto g = twoh(1, 100);
   for (const auto a : {LOSSY, LOSSLESS}) {
     auto p = make(g, {0, 1}, {2}, t2(16, a));
     const auto r = p->replace(Amount {200}, Amount {200}, OutputOptions {.program = true, .by_source = true});
-    EXPECT_EQ(r.plan->insufficient_resolution, true);
-    EXPECT_EQ(r.plan->max_fractional_bandwidth_per_tunnel, (std::pair<Amount, Amount> {1, 16}));
-    EXPECT_EQ(r.plan->max_bandwidth_per_tunnel, 0);
-    EXPECT_EQ(r.plan->heads_with_capacity, (std::vector<NodeId> {0, 1}));
-    EXPECT_TRUE(r.program->tunnels().empty());
+    EXPECT_EQ(r.plan->by_head,
+              (std::vector<HeadPlan> {{0, Counter128 {0, 100}, 16, 1, 1}, {1, Counter128 {0, 100}, 16, 16, 100}}));
     ASSERT_NE(p->program(), nullptr);
-    EXPECT_EQ(r.call_delivered, 0);
     const auto f = p->forward(Amount {10}, nullptr, OutputOptions {.program = true, .by_source = true});
     if (a == LOSSY) {
-      EXPECT_EQ(source_rows(r), (std::vector<SourceRow> {{0, 100, 100, 0, 100, 0}, {1, 100, 100, 0, 100, 0}}));
-      EXPECT_EQ(f.call_source_drops, 10);
+      EXPECT_EQ(source_rows(r), (std::vector<SourceRow> {{0, 100, 100, 1, 0, 99}, {1, 100, 100, 100, 0, 0}}));
+      EXPECT_EQ(source_rows(f), (std::vector<SourceRow> {{0, 5, 5, 1, 0, 4}, {1, 5, 5, 5, 0, 0}}));
       EXPECT_EQ(f.termination, Termination::Complete);
-      EXPECT_EQ(source_rows(f), (std::vector<SourceRow> {{0, 5, 5, 0, 5, 0}, {1, 5, 5, 0, 5, 0}}));
     } else {
+      EXPECT_EQ(r.call_delivered, 2);
       EXPECT_EQ(r.termination, Termination::Exhausted);
-      EXPECT_EQ(f.call_delivered, 0);
+      EXPECT_EQ(f.call_delivered, 2);
       EXPECT_EQ(f.termination, Termination::Exhausted);
     }
     EXPECT_EQ(f.plan, r.plan);
   }
 }
 
-// A dead head: indices 1 and 3; the rows; two records (entries 1, 3).
-TEST(T2Operations, DeadHead) {
+// The tunnels of a head without capacity are down and keep their indices, rows and records.
+TEST(T2Operations, HeadWithoutCapacity) {
   auto p = make(twoh(0, 10), {0, 1}, {2}, t2(2, LOSSY));
   const auto r = p->replace(Amount {10}, Amount {10}, OutputOptions {.program = true, .by_source = true});
-  EXPECT_EQ(indices(*r.program), (std::vector<std::int32_t> {1, 3}));
+  EXPECT_EQ(indices(*r.program), (std::vector<std::int32_t> {0, 1, 2, 3}));
+  EXPECT_EQ(row_statuses(r), (std::vector<TunnelStatus> {SMALL, UP, SMALL, UP}));
   EXPECT_EQ(source_rows(r), (std::vector<SourceRow> {{0, 5, 5, 0, 5, 0}, {1, 5, 5, 5, 0, 0}}));
   std::vector<std::optional<std::int32_t>> entries;
   for (const auto& rec : p->records()) entries.push_back(rec.entry_id);
   std::sort(entries.begin(), entries.end());
-  EXPECT_EQ(entries, (std::vector<std::optional<std::int32_t>> {1, 3}));
+  EXPECT_EQ(entries, (std::vector<std::optional<std::int32_t>> {0, 1, 2, 3}));
 }
 
 // OPTIMIZED with one source is the EQUAL calculation; equal sources.
@@ -663,13 +416,13 @@ TEST(T2Operations, OptimizedOneSource) {
   EXPECT_FALSE(rb.program->source_weights().has_value());
 }
 
-// Heads behind 2 and 10 against the global optimum, N = 2: common size 1, lossless bound 4;
-// optimized CentralizedTE delivers 12 on the same network.
+// Heads behind 2 and 10 with equal offers: head 0 limits both to 2, whatever is planned. Optimized
+// CentralizedTE delivers 12 on the same network.
 TEST(T2Operations, TwoHeadsEqualAgainstGlobal) {
   const auto g = twoh(2, 10);
   auto p = make(g, {0, 1}, {2}, t2(2));
   const auto r = p->replace(INF);
-  EXPECT_EQ(r.plan->max_bandwidth_per_tunnel, 1);
+  EXPECT_EQ(r.plan->total_planned_bandwidth, 12);
   EXPECT_EQ(r.call_delivered, 4);
   EXPECT_EQ(evaluate_demand(*g, v({0, 1}), v({2}), EvaluationOptions {global_config()}).call_delivered, 12);
 }
@@ -682,21 +435,18 @@ TEST(T2Operations, EmptyRoster) {
     const auto r = p->replace(Amount {5}, Amount {5}, OutputOptions {.program = true});
     EXPECT_EQ(r.termination, Termination::NoRoute);
     EXPECT_TRUE(r.program->tunnels().empty());
-    EXPECT_EQ(r.plan->tunnels_per_head, 2);
-    EXPECT_TRUE(r.plan->design_by_head.empty());
-    EXPECT_EQ(r.plan->heads_with_capacity, std::vector<NodeId> {});
+    EXPECT_TRUE(r.plan->by_head.empty());
     EXPECT_EQ(lo(r.plan->headroom_penalty), 0);
     EXPECT_EQ(r.plan->max_lossless_offer, 0);
   }
 }
 
-// A zero design: D = 0 plans at u = 1.
+// A zero design: the tunnels are laid and planned with nothing.
 TEST(T2Operations, ZeroDesign) {
   auto p = make(one10(), {0}, {1}, t2(2));
   const auto r = p->replace(Amount {0}, std::nullopt, OutputOptions {.program = true});
-  EXPECT_EQ(r.plan->planned_bandwidth_per_tunnel, 1);
-  EXPECT_EQ(r.program->tunnels().size(), 2U);
-  for (const auto& t : r.program->tunnels()) EXPECT_EQ(t.planned_bandwidth, 1);
+  EXPECT_EQ(planned(r), (Amounts {0, 0}));
+  EXPECT_EQ(routes(*r.program), (std::vector<Edges> {{0}, {0}}));
   EXPECT_EQ(r.call_delivered, 0);
   EXPECT_EQ(r.termination, Termination::Complete);
 }
@@ -713,18 +463,20 @@ TEST(T2Operations, Forward) {
   EXPECT_EQ(f.plan, first.plan);
   auto q = make(g, {0}, {3}, t2(16, LOSSLESS, true));
   (void)q->replace(Amount {49152}, std::nullopt, OutputOptions {.program = true});
-  EXPECT_EQ(q->forward(INF, nullptr, OutputOptions {.program = true}).call_delivered, 46812);
+  EXPECT_EQ(q->forward(INF, nullptr, OutputOptions {.program = true}).call_delivered, 43695);
 }
 
-// The same routes and weights with another planned size: no flag (a planned size is no
-// reservation).
+// The same routes and weights with another plan: no flag (a plan is no reservation).
 TEST(T2Operations, Flags) {
-  auto p = make(g1(), {0}, {3}, t2(16, LOSSY, true));
-  const auto a = p->replace(Amount {49152});
-  const auto b = p->replace(Amount {49152}, Amount {8192});
+  const auto g = ordered(2, {{0, 1, 100, 1}, {0, 1, 100, 2}});
+  auto p = make(g, {0}, {1}, t2(4, LOSSY, true));
+  const auto a = p->replace(Amount {80});
+  const auto b = p->replace(Amount {80}, Amount {8});
   EXPECT_FALSE(b.routes_changed || b.weights_changed || b.reservations_changed);
-  EXPECT_EQ(a.plan->planned_bandwidth_per_tunnel, 2925);
-  EXPECT_EQ(b.plan->planned_bandwidth_per_tunnel, 512);
+  EXPECT_EQ(a.plan->total_planned_bandwidth, 80);
+  EXPECT_EQ(b.plan->total_planned_bandwidth, 8);
+  // Shares of 30 fit the first link three times only.
+  EXPECT_TRUE(p->replace(Amount {80}, Amount {120}).routes_changed);
 }
 
 // ---------------------------------------------------------------- validation (V)
@@ -852,9 +604,7 @@ TEST(TunnelPrograms, T2Replay) {
   const auto fail = g->eligibility({}, std::vector<EdgeId> {2});
   auto replay = make(g, {0}, {3}, FlowPolicyConfig {Pinned {base, nullptr}, LOSSY}, &fail);
   const auto r = replay->replace(Amount {49152}, std::nullopt, OutputOptions {.program = true});
-  auto st = row_statuses(r);
-  st.resize(3);
-  EXPECT_EQ(st, (std::vector<TunnelStatus> {FAILED, FAILED, UP}));
+  for (std::size_t i = 0; i < 16; ++i) EXPECT_EQ(r.by_tunnel[i].status, narrow(i) ? FAILED : UP);
   EXPECT_EQ(r.call_delivered, 40960);
   EXPECT_EQ(r.call_edge_drops, (Pairs {{1, 8192}}));
 }
@@ -867,15 +617,13 @@ TEST(TunnelPrograms, T2Stale) {
   const auto dark = std::make_shared<const Eligibility>(g->eligibility({}, std::vector<EdgeId> {2}));
   auto stale = make(g, {0}, {3}, FlowPolicyConfig {Pinned {base, dark}, LOSSY});
   const auto r = stale->replace(Amount {49152}, std::nullopt, OutputOptions {.program = true});
-  std::vector<TunnelStatus> want(2, BLACKHOLED);
-  want.insert(want.end(), 14, UP);
-  EXPECT_EQ(row_statuses(r), want);
-  EXPECT_EQ(r.call_edge_drops, (Pairs {{1, 2048}, {2, 6144}}));
-  EXPECT_EQ(r.call_delivered, 40960);
+  for (std::size_t i = 0; i < 16; ++i) EXPECT_EQ(r.by_tunnel[i].status, narrow(i) ? BLACKHOLED : UP);
+  EXPECT_EQ(r.call_edge_drops, (Pairs {{0, 1024}, {2, 8192}}));
+  EXPECT_EQ(r.call_delivered, 39936);
   for (const auto& t : base->tunnels()) EXPECT_EQ(t.status, UP);
 }
 
-// The G1 call's tunnels: requested 0, reserved 0, planned 2925, UP, weight 1; equal sources.
+// The G1 call's tunnels: requested 0, reserved 0, planned, UP, weight 1; equal sources.
 TEST(TunnelPrograms, T2Fields) {
   auto p = make(g1(), {0}, {3}, t2(16, LOSSY, true));
   const auto r = p->replace(Amount {49152}, std::nullopt, OutputOptions {.program = true});
@@ -883,7 +631,7 @@ TEST(TunnelPrograms, T2Fields) {
   for (const auto& t : r.program->tunnels()) {
     EXPECT_EQ(t.requested_bandwidth, 0);
     EXPECT_EQ(t.reserved_bandwidth, 0);
-    EXPECT_EQ(t.planned_bandwidth, 2925);
+    EXPECT_EQ(t.planned_bandwidth, t.entry_id < 15 ? 3072 : 2048);
     EXPECT_EQ(t.status, UP);
     EXPECT_EQ(t.weight, 1);
     EXPECT_EQ(t.destination, NodeId {3});
@@ -893,14 +641,9 @@ TEST(TunnelPrograms, T2Fields) {
 }
 
 // The planned bandwidth is T2's alone: 0 on T1's tunnels, on a controller's paths (CentralizedTE,
-// ShortestPaths Optimized) and on a supplied program's tunnels; Pinned over a T2 program keeps u.
+// ShortestPaths Optimized) and on a supplied program's tunnels; Pinned over a T2 program keeps it.
 TEST(TunnelPrograms, PlannedOnlyOnT2) {
   const auto g = twoh(2, 10);
-  auto planned = [](const PlacementResult& r) {
-    Amounts out;
-    for (const auto& t : r.program->tunnels()) out.push_back(t.planned_bandwidth);
-    return out;
-  };
   auto t1 = make(g, {0, 1}, {2}, FlowPolicyConfig {DistributedTE {.tunnel_count = TunnelCount {2}}, LOSSY});
   EXPECT_EQ(planned(t1->replace(12, 12, OutputOptions {.program = true})), (Amounts {0, 0, 0, 0}));
   auto global = make(g, {0, 1}, {2}, FlowPolicyConfig {centralized()});
@@ -915,10 +658,10 @@ TEST(TunnelPrograms, PlannedOnlyOnT2) {
   auto pinned = make(g, {0, 1}, {2}, FlowPolicyConfig {Pinned {.program = supplied}, LOSSY});
   EXPECT_EQ(planned(pinned->replace(Amount {4}, std::nullopt, OutputOptions {.program = true})), (Amounts {0, 0}));
   auto tun = make(g, {0, 1}, {2}, t2(2));
-  const auto laid = tun->replace(INF, std::nullopt, OutputOptions {.program = true});
-  EXPECT_EQ(planned(laid), (Amounts {1, 1, 1, 1}));
+  const auto laid = tun->replace(Amount {8}, std::nullopt, OutputOptions {.program = true});
+  EXPECT_EQ(planned(laid), (Amounts {2, 2, 0, 2}));
   auto replay = make(g, {0, 1}, {2}, FlowPolicyConfig {Pinned {.program = laid.program}, LOSSY});
-  EXPECT_EQ(planned(replay->replace(Amount {4}, std::nullopt, OutputOptions {.program = true})), (Amounts {1, 1, 1, 1}));
+  EXPECT_EQ(planned(replay->replace(Amount {4}, std::nullopt, OutputOptions {.program = true})), (Amounts {2, 2, 0, 2}));
 }
 
 // ---------------------------------------------------------------- evaluators (Q)
@@ -929,15 +672,15 @@ TEST(TunnelEvaluators, T2Capacity) {
   const auto g = g1();
   auto err = [&](const EvaluationOptions& o) { return error_of([&] { (void)evaluate_demand(*g, v({0}), v({3}), o); }); };
   EvaluationOptions q {t2(16, LOSSLESS, true)};
-  EXPECT_EQ(evaluate_demand(*g, v({0}), v({3}), q).call_delivered, 46812);
+  EXPECT_EQ(evaluate_demand(*g, v({0}), v({3}), q).call_delivered, 16385);
   q.design_demand = Amount {8192};
   EXPECT_EQ(evaluate_demand(*g, v({0}), v({3}), q).call_delivered, 46812);
   EvaluationOptions ly {t2(16, LOSSY, true)};
   ly.design_demand = Amount {49152};
-  EXPECT_EQ(evaluate_demand(*g, v({0}), v({3}), ly).call_delivered, 47104);
+  EXPECT_EQ(evaluate_demand(*g, v({0}), v({3}), ly).call_delivered, 48128);
   EvaluationOptions lo_ {t2(16, LOSSY, true)};
   lo_.offer = Amount {49152};
-  EXPECT_EQ(evaluate_demand(*g, v({0}), v({3}), lo_).call_delivered, 47104);
+  EXPECT_EQ(evaluate_demand(*g, v({0}), v({3}), lo_).call_delivered, 48128);
   EXPECT_EQ(err(EvaluationOptions {t2(16, LOSSY, true)}), "CentralizedTE LOSSY evaluation requires a finite offer");
   EvaluationOptions unlimited {t2(16, LOSSY, true)};
   unlimited.design_demand = std::optional<Amount> {};
@@ -1004,7 +747,7 @@ TEST(TunnelEvaluators, T2LossyOfferRule) {
   }
 }
 
-// Deleting dead head 0's zero link removes it from the roster (loss -10);
+// Deleting head 0's link without capacity removes it from the roster (loss -10);
 // every allowed link is a candidate.
 TEST(TunnelEvaluators, T2Sensitivity) {
   EvaluationOptions q {t2(2)};
@@ -1038,8 +781,8 @@ TEST(T2Support, Examples) {
   {
     auto p = make(g, {0}, {1}, t2_on(*g, {0, 1}));
     const auto r = p->replace(INF);
-    EXPECT_EQ(r.plan->max_bandwidth_per_tunnel, 6);
-    EXPECT_EQ(counts(*p->program(), 3), (Amounts {1, 1, 0}));
+    EXPECT_EQ(r.plan->total_planned_bandwidth, 12);
+    EXPECT_EQ(routes(*p->program()), (std::vector<Edges> {{0}, {1}}));
     EXPECT_EQ(r.plan->max_lossless_offer, 12);
     EXPECT_EQ(r.call_delivered, 12);
   }
@@ -1047,9 +790,8 @@ TEST(T2Support, Examples) {
     const auto mask = g->eligibility({}, std::vector<EdgeId> {1});
     auto p = make(g, {0}, {1}, t2_on(*g, {0, 1}), &mask);
     const auto r = p->replace(INF);
-    EXPECT_EQ(r.plan->max_bandwidth_per_tunnel, 3);
-    EXPECT_EQ(counts(*p->program(), 3), (Amounts {2, 0, 0}));
-    EXPECT_EQ(routes(*p->program()), (std::vector<Edges> {{0}, {0}}));
+    EXPECT_EQ(r.plan->total_planned_bandwidth, 6);
+    EXPECT_EQ(routes(*p->program()), (std::vector<Edges> {{0}, {}}));
     EXPECT_EQ(indices(*p->program()), (std::vector<std::int32_t> {0, 1}));
     EXPECT_EQ(r.plan->max_lossless_offer, 6);
   }
@@ -1057,7 +799,7 @@ TEST(T2Support, Examples) {
     const auto mask = g->eligibility({}, std::vector<EdgeId> {2});
     auto p = make(g, {0}, {1}, t2_on(*g, {0, 1}), &mask);
     const auto r = p->replace(INF);
-    EXPECT_EQ(r.plan->max_bandwidth_per_tunnel, 6);
+    EXPECT_EQ(r.plan->total_planned_bandwidth, 12);
     EXPECT_EQ(routes(*p->program()), (std::vector<Edges> {{0}, {1}}));
     EXPECT_EQ(r.plan->max_lossless_offer, 12);
   }
@@ -1093,33 +835,31 @@ TEST(T2Support, EqualsMask) {
 
 // ---------------------------------------------------------------- numeric ranges (W)
 
-// ONEMAX, N = 1, prefer_headroom, unlimited: U = u = 2^62 - 1, Phi = 2^32.
+// ONEMAX, N = 1, prefer_headroom, unlimited: planned 2^62 - 1, Phi = 2^32.
 TEST(TunnelRanges, T2OneMax) {
   const Amount max = kL62 - 1;
   auto p = make(ordered(2, {{0, 1, max, 1}}), {0}, {1}, t2(1, LOSSLESS, true));
   const auto r = p->replace(INF);
-  EXPECT_EQ(r.plan->max_bandwidth_per_tunnel, max);
   EXPECT_EQ(r.plan->total_planned_bandwidth, max);
   EXPECT_EQ(lo(r.plan->headroom_penalty), Amount {1} << 32);
   EXPECT_EQ(r.plan->max_lossless_offer, max);
   EXPECT_EQ(r.call_delivered, max);
-  EXPECT_EQ(r.plan->max_fractional_bandwidth_per_tunnel, (std::pair<Amount, Amount> {max, 1}));
 }
 
-// FAN4MAX, N = 16, unlimited: U = 2^56 - 1, planned total 2^62 - 64, F = 2^62 - 4.
+// FAN4MAX, N = 16, the largest design: shares of 2^60 for three heads and 2^60 - 1 for the last, each
+// on 2^60 - 1.
 TEST(TunnelRanges, T2ManyTunnels) {
   const Amount c = (Amount {1} << 60) - 1;
   auto p = make(ordered(5, {{0, 4, c, 1}, {1, 4, c, 1}, {2, 4, c, 1}, {3, 4, c, 1}}), {0, 1, 2, 3}, {4}, t2(16));
-  const auto r = p->replace(INF);
-  EXPECT_EQ(r.plan->max_bandwidth_per_tunnel, (Amount {1} << 56) - 1);
-  EXPECT_EQ(r.plan->total_planned_bandwidth, kL62 - 64);
+  const auto r = p->replace(INF, kL62 - 1);
+  EXPECT_EQ(r.plan->total_planned_bandwidth, kL62 - 4);
   EXPECT_EQ(r.plan->max_lossless_offer, kL62 - 4);
-  EXPECT_EQ(r.plan->max_fractional_bandwidth_per_tunnel, (std::pair<Amount, Amount> {c, 16}));
+  EXPECT_EQ(p->replace(INF).plan->total_planned_bandwidth, kL62 - 4);
 }
 
-// DEAD100: the live budgets F'(1) = F'(2) = 101 2^61 + 100 above 2^63, equal scores
-// 2^61: count 1; F = 0; EXACT(1) Lossy replace(101) delivers 1 and loses 100 at the dead heads.
-TEST(TunnelRanges, T2DeadBudget) {
+// A hundred heads without capacity and one with 2^61: one tunnel each, no lossless offer; Lossy
+// replace(101) delivers 1 and loses 100 at the heads without capacity.
+TEST(TunnelRanges, T2HeadsWithoutCapacity) {
   std::vector<InEdge> rows;
   for (std::int32_t h = 0; h < 100; ++h) rows.push_back({h, 101, 0, 1});
   rows.push_back({100, 101, Amount {1} << 61, 1});
@@ -1128,9 +868,10 @@ TEST(TunnelRanges, T2DeadBudget) {
   for (std::int32_t h = 0; h < 101; ++h) heads[static_cast<std::size_t>(h)] = h;
   auto p = make(g, heads, {101}, t2(2, LOSSLESS, false, true));
   const auto r = p->replace(INF);
-  EXPECT_EQ(r.plan->tunnels_per_head, 1);
+  ASSERT_EQ(r.plan->by_head.size(), 101U);
+  EXPECT_EQ(r.plan->by_head.front(), (HeadPlan {0, std::nullopt, 1, 0, 0}));
+  EXPECT_EQ(r.plan->by_head.back(), (HeadPlan {100, std::nullopt, 1, 1, Amount {1} << 61}));
   EXPECT_EQ(r.plan->max_lossless_offer, 0);
-  EXPECT_EQ(r.plan->heads_with_capacity, (std::vector<NodeId> {100}));
   auto q = make(g, heads, {101}, t2(1, LOSSY));
   const auto s = q->replace(Amount {101});
   EXPECT_EQ(s.call_delivered, 1);
@@ -1138,20 +879,19 @@ TEST(TunnelRanges, T2DeadBudget) {
 }
 
 // COSTMAX (one link of 10000 at cost 2^62 - 1), N = 10000, prefer_headroom, D = 10000:
-// U = u = 1, J = 10000 (2^62 - 1), Phi = sum over j of floor(2^32 j / 10000).
+// J = 10000 (2^62 - 1), Phi = sum over j of floor(2^32 j / 10000).
 TEST(TunnelRanges, T2CostMax) {
   auto p = make(ordered(2, {{0, 1, 10000, kL62 - 1}}), {0}, {1}, t2(10000, LOSSLESS, true));
   const auto r = p->replace(INF, Amount {10000});
-  EXPECT_EQ(r.plan->max_bandwidth_per_tunnel, 1);
-  EXPECT_EQ(r.plan->planned_bandwidth_per_tunnel, 1);
+  EXPECT_EQ(r.plan->total_planned_bandwidth, 10000);
   EXPECT_EQ(wide(*r.plan->total_tunnel_cost), Int128(10000) * Int128(kL62 - 1));
   EXPECT_EQ(lo(r.plan->headroom_penalty), 21476983958656);
 }
 
 // ---------------------------------------------------------------- zero offers and masks (E)
 
-// All dead: zero offers COMPLETE; a positive offer Lossy COMPLETE, Lossless EXHAUSTED.
-TEST(TunnelZero, T2AllDead) {
+// No capacity: zero offers COMPLETE; a positive offer Lossy COMPLETE, Lossless EXHAUSTED.
+TEST(TunnelZero, T2NoCapacity) {
   for (const auto a : {LOSSY, LOSSLESS}) {
     auto p = make(twoh(0, 0), {0, 1}, {2}, t2(2, a));
     EXPECT_EQ(p->replace(Amount {0}, Amount {10}, OutputOptions {.program = true}).termination, Termination::Complete);
@@ -1159,22 +899,21 @@ TEST(TunnelZero, T2AllDead) {
     EXPECT_EQ(p->forward(Amount {0}, nullptr, OutputOptions {.program = true}).termination, Termination::Complete);
     const auto r = p->replace(Amount {10}, Amount {10}, OutputOptions {.program = true});
     EXPECT_EQ(r.termination, a == LOSSY ? Termination::Complete : Termination::Exhausted);
-    EXPECT_TRUE(r.program->tunnels().empty());
+    EXPECT_EQ(row_statuses(r), std::vector<TunnelStatus>(4, SMALL));
     EXPECT_EQ(vec(r.program->sources()), v({0, 1}));
-    EXPECT_TRUE(p->records().empty());
   }
 }
 
-// U = 0: replace(0) and forward(0) COMPLETE, forward(10) loses 5 at each head.
-TEST(TunnelZero, T2NoTunnels) {
+// A design of zero lays every tunnel, also over the link of one unit: forward(10) sends 5 from each head.
+TEST(TunnelZero, T2ZeroDesign) {
   auto p = make(twoh(1, 100), {0, 1}, {2}, t2(16, LOSSY));
   EXPECT_EQ(p->replace(Amount {0}, std::nullopt, OutputOptions {.by_source = true}).termination, Termination::Complete);
   EXPECT_EQ(p->forward(Amount {0}, nullptr, OutputOptions {.by_source = true}).termination, Termination::Complete);
   const auto f = p->forward(Amount {10}, nullptr, OutputOptions {.by_source = true});
-  EXPECT_EQ(source_rows(f), (std::vector<SourceRow> {{0, 5, 5, 0, 5, 0}, {1, 5, 5, 0, 5, 0}}));
+  EXPECT_EQ(source_rows(f), (std::vector<SourceRow> {{0, 5, 5, 1, 0, 4}, {1, 5, 5, 5, 0, 0}}));
 }
 
-// ONE10, N = 2: zero calls COMPLETE; two tunnels planned 1; two zero records; evaluate
+// ONE10, N = 2: zero calls COMPLETE; two tunnels; two zero records; evaluate
 // publishes nothing.
 TEST(TunnelZero, T2) {
   for (const auto a : {LOSSY, LOSSLESS}) {
@@ -1232,30 +971,27 @@ TEST(TunnelZero, T2Evaluators) {
 
 // ---------------------------------------------------------------- the property test
 
-// Random small graphs (nonuniform costs, masks, zero-capacity links, preloaded residuals, one or two
-// heads): U, s* and the minimum (J, Phi) against the brute force; the program's objectives, k
-// tunnels per live head in round order with dead holes; F against the independent lossless bound;
-// the remainder bound 0 <= F - K U < K; "up to" against an unpruned selection over the EXACT(k) programs at U(k).
+// Random small graphs (nonuniform costs, masks, links without capacity, preloaded residuals, one or
+// two heads): the planned units and the path of every tunnel against t2_reference, and the lossless
+// maximum against the independent bound; several sets of one priority at once, and what they leave.
 TEST(T2Property, AgainstTheReference) {
   std::mt19937 rng(20261019);
-  int checked = 0;
-  int optimal = 0;
-  int selections = 0;
-  for (int trial = 0; trial < 250; ++trial) {
+  int short_plans = 0;
+  int together = 0;
+  for (int trial = 0; trial < 400; ++trial) {
     SCOPED_TRACE(trial);
     const int n = 3 + static_cast<int>(rng() % 3);
     std::vector<InEdge> rows;
     const Amount capacities[] = {0, 1, 2, 3, 4, 6, 8};
     for (int i = 0; i + 1 < n; ++i) rows.push_back({i, i + 1, capacities[rng() % 7], 1 + static_cast<Cost>(rng() % 4)});
-    for (int x = 0, extra = 1 + static_cast<int>(rng() % 4); x < extra; ++x) {
-      const int a = static_cast<int>(rng() % static_cast<unsigned>(n - 1));
-      const int b = 1 + static_cast<int>(rng() % static_cast<unsigned>(n - 1));
+    for (int x = 0, extra = 1 + static_cast<int>(rng() % 5); x < extra; ++x) {
+      const int a = static_cast<int>(rng() % static_cast<unsigned>(n));
+      const int b = static_cast<int>(rng() % static_cast<unsigned>(n));
       if (a != b) rows.push_back({a, b, capacities[rng() % 7], 1 + static_cast<Cost>(rng() % 4)});
     }
     const auto g = shared(make_graph(n, rows));
     std::vector<NodeId> heads {0};
     if (n > 3 && rng() % 2 == 0) heads.push_back(1);
-    const std::vector<NodeId> dests {n - 1};
     std::optional<Eligibility> mask;
     if (rng() % 4 == 0) mask = g->eligibility({}, std::vector<EdgeId> {static_cast<EdgeId>(rng() % rows.size())});
     const Eligibility* elig = mask.has_value() ? &*mask : nullptr;
@@ -1265,135 +1001,72 @@ TEST(T2Property, AgainstTheReference) {
       V[e] = rng() % 3 == 0 ? static_cast<Amount>(rng() % static_cast<unsigned>(c + 1)) : c;
     }
     const bool hr = rng() % 2 == 0;
-    const std::int64_t N = 1 + static_cast<std::int64_t>(rng() % 3);
-    const std::optional<Amount> D = rng() % 3 == 0 ? std::nullopt : std::optional<Amount>(static_cast<Amount>(rng() % 15));
-    const auto design = D.has_value() ? std::optional<std::optional<Amount>>(D) : UNLIMITED;
-    auto p = make(g, heads, dests, t2(N, LOSSLESS, hr), elig, std::make_shared<FlowLedger>(g, V));
-    const auto r = p->replace(INF, design, OutputOptions {.program = true});
-    const auto& pl = *r.plan;
+    const std::int64_t N = 1 + static_cast<std::int64_t>(rng() % 4);
+    const std::optional<Amount> D = rng() % 4 == 0 ? std::nullopt : std::optional<Amount>(static_cast<Amount>(rng() % 15));
+    auto p = make(g, heads, {n - 1}, t2(N, LOSSLESS, hr), elig, std::make_shared<FlowLedger>(g, V));
+    const auto r = p->replace(INF, D ? std::optional<std::optional<Amount>>(D) : UNLIMITED, OutputOptions {.program = true});
     const auto& roster = detail::PolicyAccess::engine(*p.p).reachable_sources;
     const auto H = static_cast<std::int64_t>(roster.size());
     if (H == 0) continue;
-    const auto u_of = [&](Amount U) {
-      if (!D.has_value()) return U;
-      Amount need = 1;
-      for (NodeId h : pl.heads_with_capacity.value_or(std::vector<NodeId> {})) {
-        const auto i = std::find(roster.begin(), roster.end(), h) - roster.begin();
-        const Amount share = t1_reference::rr(*D, H, i);
-        need = std::max(need, (share + N - 1) / N);
-      }
-      return std::min(U, need);
-    };
-    const auto want = t2_reference::solve(*g, elig, roster, dests, N, V, u_of, hr);
-    EXPECT_EQ(pl.heads_with_capacity, want.live);
-    EXPECT_EQ(pl.max_bandwidth_per_tunnel, want.U);
-    if (!want.live.empty()) EXPECT_EQ(pl.max_fractional_bandwidth_per_tunnel, want.fluid);
-    ++checked;
-    if (want.U == 0) {
-      EXPECT_TRUE(r.program->tunnels().empty());
-      continue;
+    std::vector<t2_reference::Pair> pairs;
+    for (std::int64_t i = 0; i < H; ++i) {
+      pairs.push_back({roster[static_cast<std::size_t>(i)], n - 1, D ? std::optional(t1_reference::rr(*D, H, i)) : std::nullopt, N});
     }
-    ASSERT_TRUE(want.best.has_value());
-    // The objectives of the program's own counts are the plan's and the brute-force minimum.
-    Int128 J = 0;
-    Int128 phi = 0;
-    Amounts x(V.size(), 0);
-    for (const auto& t : r.program->tunnels()) {
-      for (EdgeId e : *t.edges) ++x[static_cast<std::size_t>(e)];
-    }
-    for (std::size_t e = 0; e < x.size(); ++e) {
-      J = J + Int128(g->edge_costs()[e]) * x[e];
-      for (Amount j = 1; hr && g->edge_capacity_units()[e] > 0 && j <= x[e]; ++j) {
-        phi = phi + t2_reference::slot_price(g->edge_capacity_units()[e], V[e], j, *pl.planned_bandwidth_per_tunnel);
-      }
-      EXPECT_LE(x[e] * *pl.planned_bandwidth_per_tunnel, V[e]);
-    }
-    EXPECT_EQ(J, wide(*pl.total_tunnel_cost));
-    EXPECT_EQ((std::pair {J, phi}), *want.best);
-    if (hr) EXPECT_EQ(phi, wide(*pl.headroom_penalty));
-    ++optimal;
-    // k tunnels per live head, round order j * H + i with holes.
-    std::vector<std::int32_t> want_index;
-    for (std::int64_t j = 0; j < N; ++j) {
-      for (std::int64_t i = 0; i < H; ++i) {
-        if (std::count(want.live.begin(), want.live.end(), roster[static_cast<std::size_t>(i)]) != 0) {
-          want_index.push_back(static_cast<std::int32_t>(j * H + i));
-        }
-      }
-    }
-    EXPECT_EQ(indices(*r.program), want_index);
-    // F: the independent lossless bound of the program on V.
+    auto left = V;
+    const auto want = t2_reference::lay(*g, elig, pairs, left, hr);
     std::vector<t1_reference::RefTunnel> ref;
-    for (const auto& t : r.program->tunnels()) {
-      t1_reference::RefTunnel rt;
-      rt.head = t.head;
-      rt.slot = static_cast<std::size_t>(std::find(roster.begin(), roster.end(), t.head) - roster.begin());
-      rt.path = *t.edges;
-      ref.push_back(rt);
+    ASSERT_EQ(r.program->tunnels().size(), static_cast<std::size_t>(N * H));
+    Amount total = 0;
+    for (std::size_t k = 0; k < static_cast<std::size_t>(N * H); ++k) {
+      const auto& t = r.program->tunnels()[k];
+      const auto slot = k % static_cast<std::size_t>(H);
+      const auto& w = want[slot][k / static_cast<std::size_t>(H)];
+      EXPECT_EQ(t.entry_id, static_cast<std::int32_t>(k));
+      EXPECT_EQ(t.head, roster[slot]);
+      EXPECT_EQ((t2_reference::Tunnel {t.planned_bandwidth, t.edges.value_or(Edges {})}), w);
+      EXPECT_EQ(t.status, w.path.empty() ? SMALL : UP);
+      total += w.planned;
+      if (w.path.empty()) continue;
+      auto& entry = ref.emplace_back();
+      entry.head = t.head;
+      entry.slot = slot;
+      entry.path = w.path;
     }
-    EXPECT_EQ(pl.max_lossless_offer, t1_reference::lossless_bound(roster.size(), ref, V));
-    const auto K = static_cast<Amount>(want.live.size()) * N;
-    if (pl.planned_bandwidth_per_tunnel == pl.max_bandwidth_per_tunnel && want.live.size() == roster.size()) {
-      EXPECT_GE(*pl.max_lossless_offer - K * want.U, 0);
-      EXPECT_LT(*pl.max_lossless_offer - K * want.U, K);
+    EXPECT_EQ(r.plan->total_planned_bandwidth, total);
+    EXPECT_EQ(r.plan->max_lossless_offer, t1_reference::lossless_bound(roster.size(), ref, V));
+    short_plans += D && total < *D;
+
+    // Sets with other tails and counts, in one call.
+    std::vector<std::pair<LspSetId, LspSet>> sets;
+    std::vector<std::pair<LspSetId, std::optional<Amount>>> designs;
+    pairs.clear();
+    for (LspSetId id = 0; id < 3; ++id) {
+      const auto head = static_cast<NodeId>(rng() % static_cast<unsigned>(n));
+      const auto tail = static_cast<NodeId>(rng() % static_cast<unsigned>(n));
+      if (head == tail || t2_reference::paths(*g, nullptr, head, tail).empty()) continue;
+      const std::int64_t count = 1 + static_cast<std::int64_t>(rng() % 4);
+      const auto design = static_cast<Amount>(rng() % 12);
+      CentralizedTE routing(SourceAllocation::Equal);
+      routing.tunnel_count = TunnelCount {count};
+      routing.prefer_headroom = hr;
+      sets.emplace_back(id, LspSet {{head}, {tail}, routing});
+      designs.emplace_back(id, design);
+      pairs.push_back({head, tail, design, count});
     }
-    // Up to N: the unpruned selection over the EXACT(k) programs at U(k) (unlimited design).
-    std::vector<Int128> scores;
-    for (std::int64_t k = 1; k <= N; ++k) {
-      auto e = make(g, heads, dests, t2(k, LOSSLESS, hr), elig, std::make_shared<FlowLedger>(g, V));
-      const auto rk = e->replace(INF, std::nullopt, OutputOptions {.program = true});
-      if (*rk.plan->max_bandwidth_per_tunnel == 0) {
-        scores.push_back(0);
-        continue;
-      }
-      const std::int64_t M = H * k;
-      auto fits = [&](Int128 z) {
-        Amounts load(V.size(), 0);
-        for (const auto& t : rk.program->tunnels()) {
-          const Int128 amount = z / M + (Int128(t.entry_id) < z % M ? 1 : 0);
-          for (EdgeId x2 : *t.edges) load[static_cast<std::size_t>(x2)] += static_cast<Amount>(amount);
-        }
-        for (std::size_t x2 = 0; x2 < V.size(); ++x2) {
-          if (load[x2] > V[x2]) return false;
-        }
-        return true;
-      };
-      Int128 z = 0;
-      while (fits(z + 1)) z = z + 1;
-      const Int128 capped = D.has_value() && Int128(*D) < z ? Int128(*D) : z;
-      Int128 g_part = 0;
-      for (std::int64_t i = 0; i < H; ++i) {
-        if (std::count(want.live.begin(), want.live.end(), roster[static_cast<std::size_t>(i)]) == 0) continue;
-        g_part = g_part + capped / H + (Int128(i) < capped % H ? 1 : 0);
-      }
-      scores.push_back(g_part);
+    left = V;
+    const auto layout = t2_reference::lay(*g, nullptr, pairs, left, hr);
+    const auto placed = place_lsp_sets(g, sets, designs, V);
+    ASSERT_EQ(placed.sets.size(), sets.size());
+    for (std::size_t i = 0; i < sets.size(); ++i) {
+      std::vector<t2_reference::Tunnel> got;
+      for (const auto& t : placed.sets[i].second.program->tunnels()) got.push_back({t.planned_bandwidth, t.edges.value_or(Edges {})});
+      EXPECT_EQ(got, layout[i]);
     }
-    Int128 target = -1;
-    if (D.has_value()) {
-      target = 0;
-      for (std::int64_t i = 0; i < H; ++i) {
-        if (std::count(want.live.begin(), want.live.end(), roster[static_cast<std::size_t>(i)]) != 0) {
-          target = target + t1_reference::rr(*D, H, i);
-        }
-      }
-    }
-    std::int64_t chosen = 0;
-    for (std::int64_t k = 1; k <= N && chosen == 0; ++k) {
-      if (scores[static_cast<std::size_t>(k - 1)] == target) chosen = k;
-    }
-    if (chosen == 0) {
-      chosen = 1;
-      for (std::int64_t k = 2; k <= N; ++k) {
-        if (scores[static_cast<std::size_t>(k - 1)] > scores[static_cast<std::size_t>(chosen - 1)]) chosen = k;
-      }
-    }
-    auto up = make(g, heads, dests, t2(N, LOSSLESS, hr, true), elig, std::make_shared<FlowLedger>(g, V));
-    EXPECT_EQ(up->replace(INF, design, OutputOptions {.program = true}).plan->tunnels_per_head, chosen);
-    ++selections;
+    EXPECT_EQ(placed.plannable, left);
+    together += sets.size() > 1;
   }
-  EXPECT_GT(checked, 200);
-  EXPECT_GT(optimal, 100);
-  EXPECT_GT(selections, 100);
+  EXPECT_GT(short_plans, 100);
+  EXPECT_GT(together, 100);
 }
 
 } // namespace

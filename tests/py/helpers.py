@@ -205,6 +205,7 @@ _RESULTS = (
     ngc.ForwardingProgram,
     ngc.Tunnel,
     ngc.TunnelPlan,
+    ngc.HeadPlan,
     ngc.SensitivityResult,
     ngc.SensitivityEntry,
     ngc.SpfResult,

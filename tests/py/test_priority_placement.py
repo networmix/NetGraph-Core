@@ -1,7 +1,6 @@
 """Public priority and replay, with an independent literal residual-turn oracle."""
 
 import random
-from fractions import Fraction
 
 import pytest
 from helpers import plain as plain_result
@@ -226,7 +225,9 @@ def test_shared_lsp_replay_uses_idle_original_slot(reserving):
     programs = [row.program for row in p.rows.values()]
     program = programs[0]
     assert program is not None and all(other is program for other in programs)
-    assert [t.edges for t in program.tunnels] == [(ids[i],) for i in range(3)]
+    # The third tunnel has no unit to carry. T1 finds the link that is left, and T2 the cheapest.
+    ways = [0, 1, 2 if reserving else 0]
+    assert [t.edges for t in program.tunnels] == [(ids[i],) for i in ways]
     assert [t.weight for t in program.tunnels] == [1, 1, 1]
     assert [t.reserved_bandwidth for t in program.tunnels] == (
         [1, 1, 0] if reserving else [0, 0, 0]
@@ -238,10 +239,15 @@ def test_shared_lsp_replay_uses_idle_original_slot(reserving):
     result = core.replay_forwarding(
         g, p, down=g.eligibility(excluded_edges=[ids[0]]), switchover=[0]
     )
-    assert [r.delivered for r in result] == [1, 1, 0]
-    assert [r.edge_flows for r in result] == [((ids[1], 1),), ((ids[2], 1),), ()]
+    if reserving:
+        assert [r.delivered for r in result] == [1, 1, 0]
+        assert [r.edge_flows for r in result] == [((ids[1], 1),), ((ids[2], 1),), ()]
+        assert [r.edge_drops for r in result] == [(), (), ()]
+    else:
+        # Only the second tunnel is left, and its link has one unit.
+        assert [r.delivered for r in result] == [1, 0, 0]
+        assert [r.edge_drops for r in result] == [(), ((ids[1], 1),), ()]
     assert [r.source_drops for r in result] == [0, 0, 0]
-    assert [r.edge_drops for r in result] == [(), (), ()]
     assert p.reservable.tolist() == reserved
 
 
@@ -251,7 +257,12 @@ def test_claims_share_a_set_in_one_sequence_of_units(reserving, offers):
     """Unit x of all claims together takes tunnel x mod n of the n that are left."""
     width = 3
     room = -(-sum(offers) // width)
-    g, ids = graph(2, [(0, 1, room, 1 + k) for k in range(width)])
+    # T2 lays every tunnel on the cheapest link with room, so each link holds one share.
+    rooms = [
+        room if reserving else sum(offers) // width + (k < sum(offers) % width)
+        for k in range(width)
+    ]
+    g, ids = graph(2, [(0, 1, rooms[k], 1 + k) for k in range(width)])
     count = core.TunnelCount(width)
     route = (
         core.DistributedTE(count, min_unreserved_bandwidth=room)
@@ -574,22 +585,18 @@ def test_two_path_mesh_publication(reserving):
         captured.lsp_plans[17] = plan
     for p in (plan, captured.lsp_plans[17]):
         assert p.design_demand == 12
-        assert p.design_by_head == ((0, 12),)
-        assert p.tunnels_per_head == 2
+        (head,) = p.by_head
+        assert (head.head, head.design_demand, head.tunnel_count) == (0, 12, 2)
+        assert (head.tunnels_up, head.bandwidth) == (2, 9 if reserving else 10)
         assert p.total_reserved_bandwidth == (9 if reserving else 0)
         if reserving:
-            assert p.planned_bandwidth_per_tunnel is None
+            assert p.total_planned_bandwidth is None
             assert p.max_lossless_offer is None
         else:
-            assert p.heads_with_capacity == (0,)
-            assert p.insufficient_resolution is False
-            # Above 4 only one tunnel fits: the size can be fractional, paths cannot.
-            assert p.max_fractional_bandwidth_per_tunnel == Fraction(4)
-            assert p.max_bandwidth_per_tunnel == 4
-            assert p.planned_bandwidth_per_tunnel == 4
-            assert p.total_planned_bandwidth == 8
+            # A share of 6 fits the first link only, so the second tunnel is planned with 4.
+            assert p.total_planned_bandwidth == 10
             assert p.total_tunnel_cost == 4
-            assert p.headroom_penalty == ((1 << 32) * 4 // 6) + (1 << 32)
+            assert p.headroom_penalty == 2 << 32
             assert p.max_lossless_offer == 9
     for i, t in enumerate(program.tunnels):
         assert (t.entry_id, t.head, t.local_index, t.destination, t.path_cost) == (
@@ -601,7 +608,7 @@ def test_two_path_mesh_publication(reserving):
         )
         assert t.edges == (ids[i],)
         assert (t.status, t.weight) == (core.TunnelStatus.UP, 1)
-        assert t.planned_bandwidth == (0 if reserving else 4)
+        assert t.planned_bandwidth == (0 if reserving else (6, 4)[i])
         assert (
             t.requested_bandwidth
             == t.reserved_bandwidth
@@ -648,11 +655,14 @@ def test_mesh_plan_wide_design(count, reserving):
     total = offer * count
     for plan in [p.lsp_plans[0], p.rows[0].plan]:
         assert plan.design_demand == total
-        assert plan.design_by_head == ((0, (total + 1) // 2), (1, total // 2))
+        assert [(h.head, h.design_demand) for h in plan.by_head] == [
+            (0, (total + 1) // 2),
+            (1, total // 2),
+        ]
 
 
 @pytest.mark.parametrize("offer", [0, 3])
-def test_t2_publication_with_skipped_slots(offer):
+def test_t2_publication_keeps_the_slot_of_a_head_without_capacity(offer):
     g, ids = graph(3, [(0, 2, 5, 1), (1, 2, 5, 3)])
     route = core.CentralizedTE(
         source_allocation=core.SourceAllocation.EQUAL, tunnel_count=core.TunnelCount(1)
@@ -671,24 +681,17 @@ def test_t2_publication_with_skipped_slots(offer):
     row = p.rows[0]
     assert row.admitted == offer
     assert row.program is not None and row.plan is not None
-    assert row.plan.design_by_head == ((0, (offer + 1) // 2), (1, offer // 2))
-    if offer == 0:
-        assert row.program.tunnels == row.by_tunnel == ()
-        assert row.plan.heads_with_capacity == ()
-        assert row.plan.total_planned_bandwidth == 0
-    else:
-        # The physical program has a slot only for roster index 1. Its row entry is 0.
-        (tunnel,) = row.program.tunnels
-        assert (
-            tunnel.entry_id,
-            tunnel.head,
-            tunnel.edges,
-            tunnel.planned_bandwidth,
-        ) == (0, 1, (ids[1],), 1)
-        assert row.by_tunnel[0].entry_id == 0
-        assert row.plan.heads_with_capacity == (1,)
-        # The set itself injects equally. Its first head has no live slot.
-        assert row.plan.max_lossless_offer == 0
+    # The tunnel of head 0 is down, but one without demand finds a path without capacity.
+    up = offer == 0
+    assert [
+        (t.entry_id, t.head, t.edges, t.planned_bandwidth) for t in row.program.tunnels
+    ] == [(0, 0, (ids[0],) if up else None, 0), (1, 1, (ids[1],), offer // 2)]
+    assert [
+        (h.head, h.design_demand, h.tunnels_up, h.bandwidth) for h in row.plan.by_head
+    ] == [(0, (offer + 1) // 2, int(up), 0), (1, offer // 2, 1, offer // 2)]
+    assert [(t.entry_id, t.delivered) for t in row.by_tunnel] == [(0, 0), (1, offer)]
+    # The set itself injects equally, and head 0 carries nothing.
+    assert row.plan.max_lossless_offer == 0
     assert core.replay_forwarding(g, p)[0].delivered == offer
 
 

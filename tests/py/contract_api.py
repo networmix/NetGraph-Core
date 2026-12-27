@@ -36,6 +36,7 @@ CONTRACT_API = {
         "rows": "attribute",
         "lsp_plans": "attribute",
         "service": "attribute",
+        "plannable": "attribute",
         "reservable": "attribute",
     },
     "place_priority": {
@@ -44,9 +45,32 @@ CONTRACT_API = {
                 ("graph", "pos", None),
                 ("claims", "pos", None),
                 ("lsp_sets", "kw", "None"),
+                ("designs", "kw", "None"),
                 ("service", "kw", "None"),
                 ("reservable", "kw", "None"),
+                ("plannable", "kw", "None"),
                 ("outputs", "kw", "None"),
+            ]
+        ],
+    },
+    "PlacedLspSet": {
+        "__init__": [[("_no_public_constructor", "pos", None)]],
+        "plan": "attribute",
+        "program": "attribute",
+    },
+    "LspSetPlacement": {
+        "__init__": [[("_no_public_constructor", "pos", None)]],
+        "plannable": "attribute",
+        "sets": "attribute",
+    },
+    "place_lsp_sets": {
+        "__call__": [
+            [
+                ("graph", "pos", None),
+                ("lsp_sets", "pos", None),
+                ("designs", "pos", None),
+                ("service", "kw", "None"),
+                ("plannable", "kw", "None"),
             ]
         ],
     },
@@ -513,21 +537,23 @@ CONTRACT_API = {
         "status": "attribute",
         "total_edge_drops": "attribute",
     },
+    "HeadPlan": {
+        "__init__": [[("_no_public_constructor", "pos", None)]],
+        "bandwidth": "attribute",
+        "design_demand": "attribute",
+        "head": "attribute",
+        "tunnel_count": "attribute",
+        "tunnels_up": "attribute",
+    },
     "TunnelPlan": {
         "__init__": [[("_no_public_constructor", "pos", None)]],
-        "design_by_head": "attribute",
+        "by_head": "attribute",
         "design_demand": "attribute",
         "headroom_penalty": "attribute",
-        "heads_with_capacity": "attribute",
-        "insufficient_resolution": "attribute",
-        "max_bandwidth_per_tunnel": "attribute",
-        "max_fractional_bandwidth_per_tunnel": "attribute",
         "max_lossless_offer": "attribute",
-        "planned_bandwidth_per_tunnel": "attribute",
         "total_planned_bandwidth": "attribute",
         "total_reserved_bandwidth": "attribute",
         "total_tunnel_cost": "attribute",
-        "tunnels_per_head": "attribute",
     },
     "TunnelStatus": {
         "BLACKHOLED": "attribute",

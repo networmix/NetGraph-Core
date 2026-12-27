@@ -1025,12 +1025,9 @@ MinCostFlowResult solve_min_cost_flow(const Graph& graph,
   return out;
 }
 
-namespace {
-
-// solve_subset's body; `by_cost` false takes every arc's cost as 0 (max_flow_subset).
-SubsetFlow subset_flow(const Graph& g, std::span<const EdgeId> edges, std::span<const Amount> caps,
-                       std::span<const NodeId> sources, std::span<const NodeId> destinations, std::optional<Amount> cap,
-                       std::span<const Amount> source_caps, bool by_cost, const Eligibility* last_resort) {
+SubsetFlow solve_subset(const Graph& g, std::span<const EdgeId> edges, std::span<const Amount> caps,
+                        std::span<const NodeId> sources, std::span<const NodeId> destinations,
+                        std::optional<Amount> cap, std::span<const Amount> source_caps, const Eligibility* last_resort) {
   SubsetFlow out;
   out.edge_flows.assign(edges.size(), 0);
   if (cap.has_value() && *cap == 0) return out;
@@ -1055,7 +1052,7 @@ SubsetFlow subset_flow(const Graph& g, std::span<const EdgeId> edges, std::span<
     const auto ei = static_cast<std::size_t>(edges[k]);
     in.edge_sources[k] = map.add(edge_sources[ei]);
     in.edge_destinations[k] = map.add(edge_destinations[ei]);
-    in.cost[k] = by_cost ? cost[ei] : 0;
+    in.cost[k] = cost[ei];
   }
   for (NodeId v : sources) in.sources.push_back(map.add(v));
   in.source_capacities.assign(source_caps.begin(), source_caps.end());
@@ -1071,20 +1068,6 @@ SubsetFlow subset_flow(const Graph& g, std::span<const EdgeId> edges, std::span<
   out.edge_flows = std::move(r.edge_flows);
   out.marginal_cost_curve = std::move(r.marginal_cost_curve);
   return out;
-}
-
-} // namespace
-
-SubsetFlow solve_subset(const Graph& graph, std::span<const EdgeId> edges, std::span<const Amount> caps,
-                        std::span<const NodeId> sources, std::span<const NodeId> destinations,
-                        std::optional<Amount> cap, std::span<const Amount> source_caps, const Eligibility* last_resort) {
-  return subset_flow(graph, edges, caps, sources, destinations, cap, source_caps, true, last_resort);
-}
-
-Amount max_flow_subset(const Graph& g, std::span<const EdgeId> edges, std::span<const Amount> caps,
-                       std::span<const NodeId> sources, std::span<const NodeId> destinations, Amount cap,
-                       std::span<const Amount> source_caps) {
-  return subset_flow(g, edges, caps, sources, destinations, cap, source_caps, false, nullptr).flow_value;
 }
 
 } // namespace netgraph::core::detail

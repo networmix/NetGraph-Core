@@ -1,6 +1,6 @@
 /* The tunnel models' computations (internal). T1 (distributed_te.cpp): every head sets up its own
-   tunnels by CSPF on the reservation view. T2 (centralized_te_tunnels.cpp): a controller lays out the same
-   number of tunnels with one common planned bandwidth for every live head. Both programs are built
+   tunnels by CSPF on the reservation view. T2 (centralized_te_tunnels.cpp): a controller lays the
+   tunnels of all the pairs that it plans together, in rounds. Both programs are built
    by distributed_te_program (program_data.hpp) and forwarded by the forwarding engine like any other
    program. */
 #pragma once
@@ -44,50 +44,38 @@ struct PolicyEngine;
                                                 std::span<const NodeId> destinations, const DistributedTE& ca, Cost c0, Amount D, std::vector<Amount> U,
                                                 const Eligibility* last_resort);
 
-// T2's layout on V (dense, E entries: the free capacity with this policy's own
-// traffic released) for the roster's H heads (ascending) toward the allowed `destinations`
-// under `eligibility`: the live heads (those reaching a destination over links with V >= 1), the count k
-// (tunnels.per_head, or the chosen count of "up to"), U (the largest common whole-unit size of k
-// tunnels per live head: common), the exact fluid optimum s* = fluid_num / fluid_den (reduced; 0 / 1
-// without a live head), the working size u (planned: min(U, max(1, max live ceil(RR(D, H, i) / k)))
-// for a finite design D, U for an unlimited one), and at u (U >= 1) the tunnels in round order
-// (slot: the roster position, round: the local index, planned u) with their route-cost sum J and
-// (with `headroom`) their headroom penalty Phi (t2_objectives). No live head: count N (1 for "up
-// to") and nothing else; U = 0 with live heads: no tunnels.
-struct T2Layout {
-  std::int64_t count {0};
-  std::vector<NodeId> live {};
-  Amount common {0};
-  Amount planned {0};
-  Amount fluid_num {0};
-  Amount fluid_den {1};
-  std::vector<TunnelSetupResult> tunnels {};
-  Counter128 route_cost {};
-  Counter128 headroom_penalty {};
+// One head whose tunnels a controller lays together with those of other pairs: its allowed
+// destinations (ascending), its own eligibility and marks (null without any) and its share of the
+// design (nullopt: unlimited).
+struct TunnelPair {
+  NodeId head {0};
+  std::span<const NodeId> destinations {};
+  const Eligibility* eligibility {nullptr};
+  const Eligibility* last_resort {nullptr};
+  TunnelCount count {};
+  bool prefer_headroom {false};
+  std::optional<U128> design {};
 };
-[[nodiscard]] T2Layout t2_layout(const Graph& g, const Eligibility* eligibility, std::span<const NodeId> roster,
-                                 std::span<const NodeId> destinations, const TunnelCount& tunnels, bool headroom,
-                                 std::optional<U128> design, std::span<const Amount> V,
-                                 const Eligibility* last_resort = nullptr);
 
-// T2's objectives of a count vector x over `edges` (x[i] tunnels on edges[i]) at size u >= 1
-// on V (dense, E entries): the route cost J = sum cost x and, with `headroom`, the headroom penalty
-// Phi = the sum over nonexempt links of capacity B > 0 of floor(2^32 (B - V + j u) / B) for
-// j = 1..x (each link's sum in closed form). Exact 128-bit: J <= K (cost sum) < 2^92; Phi <= 2^32 sum x, where
-// sum x counts every link of every tunnel (sum x < 2^62; Phi itself can pass 2^64 for valid
-// inputs), so Phi < 2^94. With `headroom`, a link of capacity B > 0 requires V <= B and x u <= V
-// (std::logic_error otherwise).
-struct T2Objectives {
-  Counter128 route_cost {};
-  Counter128 headroom_penalty {};
+// The tunnels of the pairs, one list per pair in the order of its rounds: status Up with a path and
+// the planned units, or InsufficientBandwidth. local_index is the round, and roster_index is left to
+// the caller. headroom_penalty sums the headroom prices of the tunnels under prefer_headroom.
+struct T2Layout {
+  struct Pair {
+    std::vector<TunnelSetupResult> tunnels {};
+    Amount planned {0};
+    U128 headroom_penalty {};
+  };
+  std::vector<Pair> pairs {};
+  std::vector<Amount> left {};  // `free` minus what is planned
 };
-[[nodiscard]] T2Objectives t2_objectives(const Graph& g, std::span<const EdgeId> edges, std::span<const Amount> x,
-                                         std::span<const Amount> V, Amount u, bool headroom);
+// Lay the tunnels of all pairs, in the order of their turns, on `free` (dense, E entries, each in
+// [0, capacity]).
+[[nodiscard]] T2Layout t2_layout(const Graph& g, std::span<const TunnelPair> pairs, std::span<const Amount> free);
 
 constexpr U128 wide_units(Amount value) noexcept { return {0, static_cast<std::uint64_t>(value)}; }
 
-// Only drop marks for a strict improvement. A complete delivery already
-// wins. Each model scores its own candidate on the same initial capacity.
+// T1 drops marks only for a strict improvement. A complete delivery already wins.
 template <class Build, class Score>
 auto choose_layout(const Eligibility* marks, std::optional<U128> target, Build build, Score score) {
   auto selected = build(marks);
@@ -105,7 +93,10 @@ inline U128 design_share(U128 total, std::uint64_t members, std::uint64_t rank) 
 }
 
 [[nodiscard]] TunnelPlan distributed_te_plan(const PolicyEngine& pe, U128 design, const ForwardingProgram* program);
-[[nodiscard]] TunnelPlan t2_plan(const PolicyEngine& pe, std::optional<U128> design, const T2Layout& layout,
-                                 std::size_t tunnel_count, Amount max_lossless_offer);
+// The heads of a policy as pairs, and its tunnels and plan from their layouts.
+[[nodiscard]] std::vector<TunnelPair> t2_pairs(const PolicyEngine& pe, std::optional<U128> design);
+[[nodiscard]] std::vector<TunnelSetupResult> t2_tunnels(std::span<const T2Layout::Pair> heads);
+[[nodiscard]] TunnelPlan t2_plan(const PolicyEngine& pe, std::optional<U128> design, std::span<const T2Layout::Pair> heads,
+                                 Amount max_lossless_offer);
 
 } // namespace netgraph::core::detail

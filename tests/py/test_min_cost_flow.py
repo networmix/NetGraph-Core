@@ -825,7 +825,7 @@ def test_last_resort_two_links(mode):
         assert r.call_delivered == sum(expected)
         assert r.call_undelivered == 8 - sum(expected)
         assert sorted(t.path_cost for t in r.program.tunnels if t.edges) == (
-            ([2, 2] if mode == "counted" else [2])
+            [2]
             if mask is not None
             else [1, 2]
             if marks is not None
@@ -957,7 +957,7 @@ def test_last_resort_distributed_with_ceiling_and_shared_prefix():
             assert tunnel.status == ngc.TunnelStatus.COST_CEILING_EXCEEDED
 
 
-def test_last_resort_counted_keeps_slot_order_and_uses_ordinary_cost():
+def test_last_resort_counted_fills_the_clean_link_first():
     g = build(2, [(0, 1, 2, 1), (0, 1, 2, 2)])
     model = ngc.CentralizedTE(
         source_allocation=ngc.SourceAllocation.OPTIMIZED,
@@ -966,10 +966,14 @@ def test_last_resort_counted_keeps_slot_order_and_uses_ordinary_cost():
     )
     p = ngc.FlowPolicy(ngc.FlowLedger(g), 0, 1, ngc.FlowPolicyConfig(routing=model))
     r = p.evaluate(3, outputs=ngc.OutputOptions(edge_flows=True, program=True))
-    assert by_input(g, r.edge_flows) == [2, 1]
-    assert r.plan.tunnels_per_head == 2
+    # One tunnel of 3 fits nowhere. Of two, the larger first one avoids the mark, and the other
+    # has to use it.
+    assert by_input(g, r.edge_flows) == [1, 2]
     assert r.plan.total_tunnel_cost == 3
-    assert [t.path_cost for t in r.program.tunnels] == [1, 2]
+    assert [(t.planned_bandwidth, t.path_cost) for t in r.program.tunnels] == [
+        (2, 2),
+        (1, 1),
+    ]
 
 
 def test_last_resort_edge_charges_break_path_level_tie_with_a_cycle():
@@ -1077,9 +1081,11 @@ def test_last_resort_distributed_falls_back_to_preserve_admission():
     assert [t.status for t in r.by_tunnel] == [ngc.TunnelStatus.UP, ngc.TunnelStatus.UP]
 
 
-def test_last_resort_counted_falls_back_to_preserve_admission():
-    g = build(3, [(0, 1, 5, 1), (1, 2, 5, 1), (1, 2, 4, 2)])
-    marks = g.eligibility(excluded_edges=ids(g, [1]))
+def test_last_resort_counted_falls_back_when_marks_cost_planned_bandwidth():
+    # The clean way 0-1-3-2 has 4 units. The tunnel of 4 on it blocks both marked links for the
+    # second tunnel of 4, which would fit without marks: one tunnel on each of two short ways.
+    g = build(4, [(0, 1, 4, 1), (1, 2, 4, 1), (0, 3, 4, 1), (3, 2, 4, 1), (1, 3, 4, 1)])
+    marks = g.eligibility(excluded_edges=ids(g, [1, 2]))
     outputs = ngc.OutputOptions(edge_flows=True, program=True)
 
     def policy(ledger, mark, admission=ngc.Admission.LOSSLESS):
@@ -1093,70 +1099,29 @@ def test_last_resort_counted_falls_back_to_preserve_admission():
         )
 
     ledger = ngc.FlowLedger(g)
-    ordinary = policy(ledger, None).evaluate(5, outputs=outputs)
-    assert ordinary.call_delivered == 5
-    assert by_input(g, ordinary.edge_flows) == [5, 5, 0]
-    lossy = policy(ledger, marks, ngc.Admission.LOSSY).evaluate(5, outputs=outputs)
-    assert lossy.admitted == lossy.call_delivered == 5
-    assert by_input(g, lossy.edge_flows) == [5, 5, 0]
-    assert lossy.plan.max_lossless_offer == 5
+    ordinary = policy(ledger, None).evaluate(8, outputs=outputs)
+    assert ordinary.call_delivered == 8
+    assert by_input(g, ordinary.edge_flows) == [4, 4, 4, 4, 0]
+    lossy = policy(ledger, marks, ngc.Admission.LOSSY).evaluate(8, outputs=outputs)
+    assert lossy.admitted == lossy.call_delivered == 8
+    assert by_input(g, lossy.edge_flows) == [4, 4, 4, 4, 0]
 
     p = policy(ledger, marks)
-    capped = p.replace(4, design_demand=5, outputs=outputs)
-    assert capped.call_delivered == 4
-    assert by_input(g, capped.edge_flows) == [4, 0, 4]
-    # The previous call loaded the clean branch. Both candidates see that load released.
-    probe = p.evaluate(5, outputs=outputs)
-    assert probe.call_delivered == 5 and p.delivered() == 4
-    assert by_input(g, ledger.carried()) == [4, 0, 4]
-    r = p.replace(5, outputs=outputs)
-    assert r.call_delivered == 5 and r.call_undelivered == 0
-    assert by_input(g, r.edge_flows) == [5, 5, 0]
-    assert [tuple(t.edges) for t in r.program.tunnels] == [
-        tuple(t.edges) for t in ordinary.program.tunnels
+    clean = p.replace(4, design_demand=4, outputs=outputs)
+    assert by_input(g, clean.edge_flows) == [4, 0, 0, 4, 4]
+    # The previous call loaded the clean way. Both layouts see that load released.
+    probe = p.evaluate(8, outputs=outputs)
+    assert probe.call_delivered == 8 and p.delivered() == 4
+    assert by_input(g, ledger.carried()) == [4, 0, 0, 4, 4]
+    r = p.replace(8, outputs=outputs)
+    assert r.call_delivered == 8 and r.call_undelivered == 0
+    assert by_input(g, r.edge_flows) == [4, 4, 4, 4, 0]
+    assert [t.edges for t in r.program.tunnels] == [
+        t.edges for t in ordinary.program.tunnels
     ]
-    assert r.plan.max_bandwidth_per_tunnel == r.plan.planned_bandwidth_per_tunnel == 2
-    assert r.plan.max_lossless_offer == 5
+    assert r.plan.max_lossless_offer == 8
     assert r.plan.total_tunnel_cost == 4  # two ordinary paths of cost 2
-    assert by_input(g, p.forward(5, outputs=outputs).edge_flows) == [5, 5, 0]
-
-
-def test_last_resort_reverse_residual_arc_refunds_the_mark():
-    g = build(
-        6,
-        [
-            (0, 1, 1, 1),
-            (1, 2, 1, 1),
-            (2, 3, 1, 1),
-            (1, 3, 1, 5),
-            (0, 2, 1, 5),
-            (0, 4, 1, 1),
-            (4, 5, 1, 1),
-            (5, 3, 1, 1),
-        ],
-    )
-    marks = [1, 3, 4, 6, 7]
-    cfg = ngc.FlowPolicyConfig(
-        routing=ngc.CentralizedTE(
-            source_allocation=ngc.SourceAllocation.OPTIMIZED,
-            last_resort=g.eligibility(excluded_edges=ids(g, marks)),
-        )
-    )
-    policy = ngc.FlowPolicy(ngc.FlowLedger(g), 0, 3, cfg)
-    outputs = ngc.OutputOptions(edge_flows=True)
-    # The first unit uses the cost-3, one-mark chain. Refunding its mark
-    # while rerouting it makes the two bypasses cheaper in marks than adding
-    # the disjoint two-mark chain, despite a higher ordinary cost.
-    one = policy.evaluate(1, outputs=outputs)
-    assert by_input(g, one.edge_flows) == [1, 1, 1, 0, 0, 0, 0, 0]
-    two = policy.evaluate(2, outputs=outputs)
-    loads = by_input(g, two.edge_flows)
-    assert (two.call_delivered, sum(loads[i] for i in marks), two.total_cost) == (
-        2,
-        2,
-        12,
-    )
-    assert loads == [1, 0, 1, 1, 1, 0, 0, 0]
+    assert by_input(g, p.forward(8, outputs=outputs).edge_flows) == [4, 4, 4, 4, 0]
 
 
 @pytest.mark.parametrize("design", [5, float("inf")])
@@ -1173,22 +1138,21 @@ def test_last_resort_counted_does_not_install_cached_ordinary_paths(design):
     r = policy.evaluate(
         4, design_demand=design, outputs=ngc.OutputOptions(edge_flows=True)
     )
-    assert r.plan.tunnels_per_head == 1
-    assert r.plan.planned_bandwidth_per_tunnel == 4
+    (head,) = r.plan.by_head
+    assert (head.tunnel_count, head.bandwidth) == (1, 4)
     assert by_input(g, r.edge_flows) == [0, 4]
 
 
 @pytest.mark.parametrize("admission", [ngc.Admission.LOSSLESS, ngc.Admission.LOSSY])
-def test_last_resort_up_to_count_tie_and_fallback_to_ordinary_count(admission):
+def test_last_resort_up_to_adds_a_tunnel_to_use_the_mark_less(admission):
     g = build(2, [(0, 1, 10, 1), (0, 1, 4, 2)])
-    mark = g.eligibility(excluded_edges=ids(g, [0]))
     outputs = ngc.OutputOptions(edge_flows=True, program=True)
 
-    def evaluate(mask, offer):
+    def evaluate(marks, offer):
         model = ngc.CentralizedTE(
             source_allocation=ngc.SourceAllocation.OPTIMIZED,
             tunnel_count=ngc.TunnelCount(2, up_to=True),
-            last_resort=mask,
+            last_resort=marks and g.eligibility(excluded_edges=ids(g, marks)),
         )
         policy = ngc.FlowPolicy(
             ngc.FlowLedger(g),
@@ -1199,81 +1163,20 @@ def test_last_resort_up_to_count_tie_and_fallback_to_ordinary_count(admission):
         return policy.evaluate(offer, design_demand=8, outputs=outputs)
 
     ordinary = evaluate(None, 8)
-    assert ordinary.plan.tunnels_per_head == 1
+    assert [t.planned_bandwidth for t in ordinary.program.tunnels] == [8]
     assert by_input(g, ordinary.edge_flows) == [8, 0]
-    # Both counts need a marked slot, but the marked slot is size 4 at k=2, not 8.
-    r = evaluate(mark, 8)
-    assert r.plan.tunnels_per_head == 2 and r.plan.planned_bandwidth_per_tunnel == 4
+    # One tunnel of 8 needs the marked link. Of two, one of 4 fits the clean link.
+    r = evaluate([0], 8)
+    assert [t.planned_bandwidth for t in r.program.tunnels] == [4, 4]
     assert r.call_delivered == 8 and by_input(g, r.edge_flows) == [4, 4]
-    # At 10, the marked layout would deliver only 9. The ordinary up-to policy
-    # delivers all 10 with its own count k=1 and keeps that count on fallback.
-    fallback = evaluate(mark, 10)
-    assert fallback.plan.tunnels_per_head == 1
-    assert fallback.call_delivered == 10 and by_input(g, fallback.edge_flows) == [10, 0]
-    assert len(fallback.program.tunnels) == 1
-
-
-def test_last_resort_distributed_collapses_parallel_members_after_marks():
-    g = build(2, [(0, 1, 10, 1), (0, 1, 10, 2)])
-    mark = g.eligibility(excluded_edges=ids(g, [0]))
-    for mask, ceiling, want in (
-        (None, None, [5, 0]),
-        (mark, None, [0, 5]),
-        (mark, ngc.AbsoluteCost(1), [5, 0]),
-    ):
-        model = ngc.DistributedTE(
-            ngc.TunnelCount(1),
-            parallel_edges=False,
-            last_resort=mask,
-            cost_ceiling=ceiling,
-        )
-        policy = ngc.FlowPolicy(
-            ngc.FlowLedger(g), 0, 1, ngc.FlowPolicyConfig(routing=model)
-        )
-        r = policy.evaluate(
-            5, outputs=ngc.OutputOptions(edge_flows=True, edge_reservations=True)
-        )
-        assert r.call_delivered == 5
-        assert by_input(g, r.edge_flows) == by_input(g, r.edge_reservations) == want
-
-
-@pytest.mark.parametrize("admission", [ngc.Admission.LOSSLESS, ngc.Admission.LOSSY])
-def test_last_resort_up_to_fallback_uses_ordinary_policy_with_offer_above_design(
-    admission,
-):
-    g = build(2, [(0, 1, 2, 1), (0, 1, 10, 2)])
-    mark = g.eligibility(excluded_edges=ids(g, [1]))
-    outputs = ngc.OutputOptions(edge_flows=True, program=True)
-
-    def evaluate(mask, offer):
-        model = ngc.CentralizedTE(
-            source_allocation=ngc.SourceAllocation.OPTIMIZED,
-            tunnel_count=ngc.TunnelCount(2, up_to=True),
-            last_resort=mask,
-        )
-        policy = ngc.FlowPolicy(
-            ngc.FlowLedger(g),
-            0,
-            1,
-            ngc.FlowPolicyConfig(routing=model, admission=admission),
-        )
-        return policy.evaluate(offer, design_demand=3, outputs=outputs)
-
-    ordinary = evaluate(None, 10)
-    assert ordinary.call_delivered == 10 and by_input(g, ordinary.edge_flows) == [0, 10]
-    assert ordinary.plan.tunnels_per_head == 1
-    # At zero the two-slot marked design can be observed without the fallback.
-    marked = evaluate(mark, 0)
-    assert marked.plan.tunnels_per_head == 2
-    assert marked.plan.planned_bandwidth_per_tunnel == 2
-    assert marked.plan.max_lossless_offer == 4
-    r = evaluate(mark, 10)
-    assert r.call_delivered == 10 and by_input(g, r.edge_flows) == [0, 10]
-    assert r.plan.tunnels_per_head == 1 and r.plan.planned_bandwidth_per_tunnel == 3
-    assert r.plan.max_lossless_offer == 10
-    assert [tuple(t.edges) for t in r.program.tunnels] == [
-        tuple(t.edges) for t in ordinary.program.tunnels
+    # The layout follows the design and not the offer: at 10 the tunnels stay.
+    above = evaluate([0], 10)
+    assert [t.edges for t in above.program.tunnels] == [
+        t.edges for t in r.program.tunnels
     ]
+    assert above.plan.max_lossless_offer == 8
+    lossy = admission == ngc.Admission.LOSSY
+    assert above.call_delivered == (9 if lossy else 8)
 
 
 def test_last_resort_up_to_equal_marked_units_keep_the_smaller_count():
@@ -1287,15 +1190,12 @@ def test_last_resort_up_to_equal_marked_units_keep_the_smaller_count():
         ngc.FlowLedger(g), 0, 1, ngc.FlowPolicyConfig(routing=model)
     )
     r = policy.evaluate(10, design_demand=float("inf"))
-    # Both k=1 at u=10 and k=2 at u=5 carry 10, all of it on a marked edge.
-    assert (
-        r.call_delivered,
-        r.plan.tunnels_per_head,
-        r.plan.planned_bandwidth_per_tunnel,
-    ) == (10, 1, 10)
+    # A second tunnel would plan no more and use the marked edge as much.
+    (head,) = r.plan.by_head
+    assert (r.call_delivered, head.tunnel_count, head.bandwidth) == (10, 1, 10)
 
 
-def test_last_resort_lossy_counted_fallback_reports_its_lossless_bound():
+def test_last_resort_counted_layout_does_not_depend_on_the_offer():
     g = build(3, [(0, 1, 6, 1), (1, 2, 6, 1), (1, 2, 4, 2)])
     model = ngc.CentralizedTE(
         source_allocation=ngc.SourceAllocation.OPTIMIZED,
@@ -1309,9 +1209,9 @@ def test_last_resort_lossy_counted_fallback_reports_its_lossless_bound():
         ngc.FlowPolicyConfig(routing=model, admission=ngc.Admission.LOSSY),
     )
     r = policy.evaluate(5, design_demand=4, outputs=ngc.OutputOptions(edge_flows=True))
-    # The ordinary layout delivers the offer of 5 but can carry up to 6.
-    assert r.call_delivered == 5 and by_input(g, r.edge_flows) == [5, 5, 0]
-    assert r.plan.max_lossless_offer == 6
+    # The design of 4 fits the clean link, and the fifth unit of the offer is lost there.
+    assert r.call_delivered == 4 and by_input(g, r.edge_flows) == [5, 0, 4]
+    assert r.plan.max_lossless_offer == 4
 
 
 @pytest.mark.parametrize("admission", [ngc.Admission.LOSSLESS, ngc.Admission.LOSSY])

@@ -1160,128 +1160,96 @@ inline Amount lossless_bound(std::size_t H, const std::vector<RefTunnel>& tunnel
 
 } // namespace t1_reference
 
-// An independent reference of T2 for small graphs: every multiset of k
-// simple paths per live head (a count vector x) by brute force; U = the largest
-// min over used edges of floor(V / x), s* = the largest min of V / x (an exact fraction), and the
-// minimum (J, Phi) over the vectors with x u <= V. It calls none of the library's flow, search or
-// apportionment code (its own path enumeration, Int128 arithmetic).
+// T2 of docs/semantics.md in plain steps: the pairs lay one tunnel each per round, the paths come
+// from enumerating the simple ones. It calls none of the library's search or layout code.
 namespace t2_reference {
 
-// Every simple path from `src` that ends at the first destination it meets, over the allowed edges
-// that do not leave a destination.
-inline std::vector<std::vector<EdgeId>> paths(const Graph& g, const Eligibility* elig, NodeId src,
-                                              const std::vector<char>& is_dst) {
-  const auto n = static_cast<std::size_t>(g.num_nodes());
+struct Pair {
+  NodeId head;
+  NodeId destination;
+  std::optional<Amount> design;  // nullopt: as much as fits
+  std::int64_t count;
+};
+struct Tunnel {
+  Amount planned {0};
+  std::vector<EdgeId> path {};  // empty: not set up
+  friend bool operator==(const Tunnel&, const Tunnel&) = default;
+};
+
+inline std::vector<std::vector<EdgeId>> paths(const Graph& g, const Eligibility* elig, NodeId src, NodeId dst) {
   std::vector<std::vector<EdgeId>> found;
   std::vector<EdgeId> walk;
-  std::vector<char> on(n, 0);
+  std::vector<char> on(static_cast<std::size_t>(g.num_nodes()), 0);
   std::function<void(NodeId)> dfs = [&](NodeId u) {
+    if (u == dst) {
+      found.push_back(walk);
+      return;
+    }
     on[static_cast<std::size_t>(u)] = 1;
     for (EdgeId e = 0; e < g.num_edges(); ++e) {
-      const auto ei = static_cast<std::size_t>(e);
-      if (g.edge_sources()[ei] != u) continue;
-      const NodeId w = g.edge_destinations()[ei];
+      const NodeId w = g.edge_destinations()[static_cast<std::size_t>(e)];
+      if (g.edge_sources()[static_cast<std::size_t>(e)] != u || on[static_cast<std::size_t>(w)] != 0) continue;
       if (elig != nullptr && (!elig->allows_edge(e) || !elig->allows_node(u) || !elig->allows_node(w))) continue;
-      if (on[static_cast<std::size_t>(w)] != 0) continue;
       walk.push_back(e);
-      if (is_dst[static_cast<std::size_t>(w)] != 0) {
-        found.push_back(walk);
-      } else {
-        dfs(w);
-      }
+      dfs(w);
       walk.pop_back();
     }
     on[static_cast<std::size_t>(u)] = 0;
   };
-  if (is_dst[static_cast<std::size_t>(src)] == 0) dfs(src);
+  dfs(src);
   return found;
 }
 
-struct Result {
-  std::vector<NodeId> live {};
-  Amount U {0};
-  std::pair<Amount, Amount> fluid {0, 1};  // reduced
-  std::optional<std::pair<Int128, Int128>> best {};  // the minimum (J, Phi) at u
-};
-
-// floor(2^32 (B - V + j u) / B).
-inline Int128 slot_price(Amount B, Amount V, Amount j, Amount u) {
-  return (Int128(B - V + j * u) * Int128(std::int64_t {1} << 32)) / Int128(B);
-}
-
-// T2 at count k for the roster `heads` (ascending) on V; `u_of(U)` gives the working size at U.
-inline Result solve(const Graph& g, const Eligibility* elig, const std::vector<NodeId>& heads,
-                    const std::vector<NodeId>& dests, std::int64_t k, const std::vector<Amount>& V,
-                    const std::function<Amount(Amount)>& u_of, bool headroom) {
-  std::vector<char> is_dst(static_cast<std::size_t>(g.num_nodes()), 0);
-  for (NodeId d : dests) {
-    if (elig == nullptr || elig->allows_node(d)) is_dst[static_cast<std::size_t>(d)] = 1;
+// The tunnels of every pair; `left` is reduced by what is planned.
+inline std::vector<std::vector<Tunnel>> lay(const Graph& g, const Eligibility* elig, const std::vector<Pair>& pairs,
+                                            std::vector<Amount>& left, bool headroom) {
+  std::vector<std::vector<std::vector<EdgeId>>> choices;
+  std::vector<std::vector<Tunnel>> out(pairs.size());
+  std::int64_t rounds = 0;
+  for (const auto& pair : pairs) {
+    choices.push_back(paths(g, elig, pair.head, pair.destination));
+    rounds = std::max(rounds, pair.count);
   }
-  Result out;
-  std::vector<std::vector<std::vector<EdgeId>>> per;
-  for (NodeId h : heads) {
-    auto ps = paths(g, elig, h, is_dst);
-    const bool live = std::any_of(ps.begin(), ps.end(), [&](const auto& p) {
-      return std::all_of(p.begin(), p.end(), [&](EdgeId e) { return V[static_cast<std::size_t>(e)] >= 1; });
-    });
-    if (!live) continue;
-    out.live.push_back(h);
-    per.push_back(std::move(ps));
-  }
-  if (out.live.empty()) return out;
-  // Every count vector: per live head a nondecreasing choice of k path indices.
-  std::vector<std::vector<Amount>> xs;
-  std::vector<Amount> x(static_cast<std::size_t>(g.num_edges()), 0);
-  std::function<void(std::size_t, std::int64_t, std::size_t)> pick = [&](std::size_t h, std::int64_t left,
-                                                                         std::size_t from) {
-    if (h == per.size()) {
-      xs.push_back(x);
-      return;
-    }
-    if (left == 0) {
-      pick(h + 1, k, 0);
-      return;
-    }
-    for (std::size_t i = from; i < per[h].size(); ++i) {
-      for (EdgeId e : per[h][i]) ++x[static_cast<std::size_t>(e)];
-      pick(h, left - 1, i);
-      for (EdgeId e : per[h][i]) --x[static_cast<std::size_t>(e)];
-    }
-  };
-  pick(0, k, 0);
-  // U and s*: the largest common size over the vectors (fractions compared exactly).
-  bool have = false;
-  for (const auto& c : xs) {
-    Amount size = std::numeric_limits<Amount>::max();
-    std::pair<Amount, Amount> frac {1, 0};  // +inf
-    for (std::size_t e = 0; e < c.size(); ++e) {
-      if (c[e] == 0) continue;
-      size = std::min(size, V[e] / c[e]);
-      if (frac.second == 0 || Int128(V[e]) * frac.second < Int128(frac.first) * c[e]) frac = {V[e], c[e]};
-    }
-    out.U = std::max(out.U, size);
-    if (!have || Int128(frac.first) * out.fluid.second > Int128(out.fluid.first) * frac.second) {
-      out.fluid = frac;
-      have = true;
+  for (std::int64_t j = 0; j < rounds; ++j) {
+    for (std::size_t i = 0; i < pairs.size(); ++i) {
+      if (j >= pairs[i].count) continue;
+      const auto width = [&](const std::vector<EdgeId>& path) {
+        Amount least = std::numeric_limits<Amount>::max();
+        for (EdgeId e : path) least = std::min(least, left[static_cast<std::size_t>(e)]);
+        return least;
+      };
+      Amount room = 0;
+      for (const auto& path : choices[i]) room = std::max(room, width(path));
+      const auto share = pairs[i].design
+          ? std::optional(*pairs[i].design / pairs[i].count + (j < *pairs[i].design % pairs[i].count ? 1 : 0)) : std::nullopt;
+      const Amount units = share ? std::min(*share, room) : room;
+      using Key = std::tuple<Int128, Int128, std::size_t, std::vector<EdgeId>>;
+      std::optional<Key> best;
+      for (const auto& path : choices[i]) {
+        if (width(path) < units || (units == 0 && share != Amount {0})) continue;
+        Int128 cost = 0, price = 0;
+        for (EdgeId e : path) {
+          const Amount capacity = g.edge_capacity_units()[static_cast<std::size_t>(e)];
+          cost = cost + g.edge_costs()[static_cast<std::size_t>(e)];
+          const Int128 used = Int128(capacity - left[static_cast<std::size_t>(e)] + units);
+          const Int128 whole = std::int64_t {1} << 32;
+          if (headroom) price = price + (capacity == 0 ? whole : used * whole / Int128(capacity));
+        }
+        Key key {cost, price, path.size(), path};
+        if (!best || key < *best) best = std::move(key);
+      }
+      auto& tunnel = out[i].emplace_back();
+      if (!best) continue;
+      tunnel = {units, std::get<3>(*best)};
+      for (EdgeId e : tunnel.path) left[static_cast<std::size_t>(e)] -= units;
     }
   }
-  const Amount d = std::gcd(out.fluid.first, out.fluid.second);
-  out.fluid = {out.fluid.first / d, out.fluid.second / d};
-  if (out.U == 0) return out;
-  const Amount u = u_of(out.U);
-  for (const auto& c : xs) {
-    bool fits = true;
-    Int128 J = 0;
-    Int128 phi = 0;
-    for (std::size_t e = 0; e < c.size(); ++e) {
-      if (c[e] == 0) continue;
-      fits = fits && c[e] * u <= V[e];
-      J = J + Int128(g.edge_costs()[e]) * c[e];
-      const Amount B = g.edge_capacity_units()[e];
-      for (Amount j = 1; headroom && B > 0 && j <= c[e]; ++j) phi = phi + slot_price(B, V[e], j, u);
+  // A pair with demand and without a planned unit has no tunnel, whatever its shares of zero found.
+  for (std::size_t i = 0; i < pairs.size(); ++i) {
+    if (pairs[i].design == Amount {0}) continue;
+    if (std::ranges::all_of(out[i], [](const Tunnel& t) { return t.planned == 0; })) {
+      for (auto& tunnel : out[i]) tunnel = {};
     }
-    if (!fits) continue;
-    if (!out.best.has_value() || std::pair {J, phi} < *out.best) out.best = std::pair {J, phi};
   }
   return out;
 }

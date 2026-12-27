@@ -88,7 +88,7 @@ void register_program(py::module_& m) {
                      "  supplied route it is the supplied weight.\n"
                      "- requested_bandwidth and reserved_bandwidth are what a T1 tunnel asked for and what it\n"
                      "  holds on every link of its path. They are 0 in other programs.\n"
-                     "- planned_bandwidth is the size of a T2 tunnel, which is never held. It is 0 in other\n"
+                     "- planned_bandwidth is what a T2 tunnel is planned with, which is never held. It is 0 in other\n"
                      "  programs.")
       .def_property_readonly("entry_id", int_reader(&Tunnel::entry_id))
       .def_property_readonly("head", int_reader(&Tunnel::head))

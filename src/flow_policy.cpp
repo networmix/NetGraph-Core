@@ -36,8 +36,7 @@
     with the policy's own holds released, build the tunnel program and forward it like a Pinned
     program, one record per entry, each up tunnel's record holding its request on its path.
   * T2 (place_t2): replace and evaluate lay out the tunnels (centralized_te_tunnels.cpp) on the residual with
-    the policy's own traffic released, build the tunnel program (dead heads keep their roster
-    place), take its lossless bound as the plan's forwarding bound and forward it the same way; a
+    the policy's own traffic released, build the tunnel program, take its lossless bound as the plan's forwarding bound and forward it the same way; a
     plan books nothing.
   * The tunnel models' forward() (forward_tunnels) forwards the installed program the same way,
     keeping its plan and T1's holds.
@@ -636,41 +635,84 @@ Decomposition decompose(const Graph& graph, std::span<const EdgeId> edges, std::
 
 static TunnelPlan design_plan(const PolicyEngine& pe, std::optional<U128> design) {
   TunnelPlan plan;
-  if (!design) return plan;
-  plan.design_demand = Counter128 {design->hi, design->lo};
+  if (design) plan.design_demand = Counter128 {design->hi, design->lo};
   const auto heads = pe.reachable_sources.size();
-  plan.design_by_head.reserve(heads);
+  plan.by_head.reserve(heads);
   for (std::size_t i = 0; i < heads; ++i) {
+    auto& head = plan.by_head.emplace_back();
+    head.head = pe.reachable_sources[i];
+    if (!design) continue;
     const auto x = design_share(*design, heads, i);
-    plan.design_by_head.emplace_back(pe.reachable_sources[i], Counter128 {x.hi, x.lo});
+    head.design_demand = Counter128 {x.hi, x.lo};
   }
   return plan;
 }
 
-// The plan of a T1 setup for the design D: the tunnel count, D, the heads' shares and the holds
-// of the up tunnels counted once each.
+// The plan of a T1 setup for the design D: per head its share, its tunnels and what they hold,
+// each hold counted once.
 TunnelPlan distributed_te_plan(const PolicyEngine& pe, U128 D, const ForwardingProgram* program) {
   auto plan = design_plan(pe, D);
-  plan.tunnels_per_head = std::get<DistributedTE>(pe.config.routing).tunnel_count.per_head;
-  if (program != nullptr) {
-    for (const auto& t : program->tunnels()) plan.total_reserved_bandwidth += t.reserved_bandwidth;
+  for (auto& head : plan.by_head) head.tunnel_count = std::get<DistributedTE>(pe.config.routing).tunnel_count.per_head;
+  if (program == nullptr) return plan;
+  for (const auto& t : program->tunnels()) {
+    auto& head = *std::ranges::lower_bound(plan.by_head, t.head, {}, &HeadPlan::head);
+    head.tunnels_up += t.status == TunnelStatus::Up ? 1 : 0;
+    head.bandwidth += t.reserved_bandwidth;
+    plan.total_reserved_bandwidth += t.reserved_bandwidth;
   }
   return plan;
 }
 
-// T2 plan for design D (nullopt: unlimited), K tunnels and forwarding bound F.
-// The fluid optimum can be positive even when no whole-unit tunnel fits.
-TunnelPlan t2_plan(const PolicyEngine& pe, std::optional<U128> D, const T2Layout& lay, std::size_t K, Amount F) {
+std::vector<TunnelPair> t2_pairs(const PolicyEngine& pe, std::optional<U128> design) {
+  const auto& routing = std::get<CentralizedTE>(pe.config.routing);
+  const auto* marks = routing.last_resort.get();
+  if (marks != nullptr && marks->uid() == 0) marks = nullptr;
+  std::vector<TunnelPair> pairs;
+  const auto heads = pe.reachable_sources.size();
+  pairs.reserve(heads);
+  for (std::size_t i = 0; i < heads; ++i) {
+    pairs.push_back({pe.reachable_sources[i], pe.allowed_destinations, pe.eligibility, marks, *routing.tunnel_count,
+                     routing.prefer_headroom,
+                     design ? std::optional<U128>(design_share(*design, heads, i)) : std::nullopt});
+  }
+  return pairs;
+}
+
+// Round order: round by round, the heads ascending within a round. Counts can differ by head.
+std::vector<TunnelSetupResult> t2_tunnels(std::span<const T2Layout::Pair> heads) {
+  std::vector<TunnelSetupResult> out;
+  std::size_t rounds = 0;
+  for (const auto& head : heads) rounds = std::max(rounds, head.tunnels.size());
+  for (std::size_t j = 0; j < rounds; ++j) {
+    for (std::size_t i = 0; i < heads.size(); ++i) {
+      if (j >= heads[i].tunnels.size()) continue;
+      out.push_back(heads[i].tunnels[j]);
+      out.back().roster_index = static_cast<std::int32_t>(i);
+    }
+  }
+  return out;
+}
+
+// The plan of a T2 layout for the design D (nullopt: unlimited) with the forwarding bound F.
+TunnelPlan t2_plan(const PolicyEngine& pe, std::optional<U128> D, std::span<const T2Layout::Pair> heads, Amount F) {
   auto plan = design_plan(pe, D);
-  plan.tunnels_per_head = lay.count;
-  plan.heads_with_capacity = lay.live;
-  plan.insufficient_resolution = !lay.live.empty() && lay.common == 0;
-  plan.max_fractional_bandwidth_per_tunnel = std::pair<Amount, Amount> {lay.fluid_num, lay.fluid_den};
-  plan.max_bandwidth_per_tunnel = lay.common;
-  plan.planned_bandwidth_per_tunnel = lay.planned;
-  plan.total_planned_bandwidth = static_cast<Amount>(K) * lay.planned;
-  plan.total_tunnel_cost = lay.route_cost;
-  if (std::get<CentralizedTE>(pe.config.routing).prefer_headroom) plan.headroom_penalty = lay.headroom_penalty;
+  Amount planned = 0;
+  U128 cost {}, penalty {};
+  for (std::size_t i = 0; i < heads.size(); ++i) {
+    auto& to = plan.by_head[i];
+    to.tunnel_count = static_cast<std::int64_t>(heads[i].tunnels.size());
+    to.bandwidth = heads[i].planned;
+    for (const auto& t : heads[i].tunnels) {
+      if (t.status != TunnelStatus::Up) continue;
+      ++to.tunnels_up;
+      cost = add(cost, {0, static_cast<std::uint64_t>(t.path_cost)});
+    }
+    planned += heads[i].planned;
+    penalty = add(penalty, heads[i].headroom_penalty);
+  }
+  plan.total_planned_bandwidth = planned;
+  plan.total_tunnel_cost = Counter128 {cost.hi, cost.lo};
+  if (std::get<CentralizedTE>(pe.config.routing).prefer_headroom) plan.headroom_penalty = Counter128 {penalty.hi, penalty.lo};
   plan.max_lossless_offer = F;
   return plan;
 }
@@ -1400,8 +1442,6 @@ ForwardingView new_tunnel_view(const PolicyEngine& pe, std::vector<TunnelSetupRe
 struct TunnelChoice {
   ForwardingView view;
   std::optional<ProgramFlow> lossy {};
-  std::optional<T2Layout> layout {};
-  std::optional<Amount> bound {};
 };
 
 template <class Build>
@@ -1410,16 +1450,11 @@ TunnelChoice choose_tunnels(const PolicyEngine& pe, const PolicyCall& rq, const 
   const auto target = rq.offer ? std::optional<U128>(wide_units(*rq.offer)) : std::nullopt;
   return choose_layout(marks, target, build, [&](TunnelChoice& candidate) {
     const auto& view = candidate.view;
-    if (pe.config.admission == Admission::Lossy) {
-      std::vector<Amount> injection(view.num_sources(), 0);
-      source_shares(view, *rq.offer, injection);
-      candidate.lossy = detail::lossy(view, free, injection);
-      return candidate.lossy->delivered;
-    }
-    // T2 also needs the uncapped bound for its plan.
-    if (!candidate.layout) return detail::lossless(view, free, 0, rq.offer).admitted;
-    candidate.bound = detail::lossless(view, free, 0, std::nullopt).admitted;
-    return *candidate.bound;
+    if (pe.config.admission != Admission::Lossy) return detail::lossless(view, free, 0, rq.offer).admitted;
+    std::vector<Amount> injection(view.num_sources(), 0);
+    source_shares(view, *rq.offer, injection);
+    candidate.lossy = detail::lossy(view, free, injection);
+    return candidate.lossy->delivered;
   });
 }
 
@@ -1440,27 +1475,19 @@ PendingPolicyUpdate apply_distributed_te_call(const PolicyEngine& pe, const Poli
                          selected.lossy ? &*selected.lossy : nullptr);
 }
 
-// T2: replace and evaluate lay out the tunnels for the design on the released residual and
-// forward the new program, one record per entry; the plan's forwarding bound is the program's
-// lossless maximum on that view.
+// T2: replace and evaluate lay the tunnels for the design on the released residual and forward the
+// new program, one record per entry; the plan's forwarding bound is the program's lossless maximum
+// on that view.
 PendingPolicyUpdate place_t2(const PolicyEngine& pe, const PolicyEpoch& cur, ServiceCapacityWorkspace& W, const PolicyCall& rq,
                 const ForwardingProgram* before_program) {
-  const auto& g = *pe.graph;
   std::vector<Amount> V;
   W.dense(V);
-  const auto& gl = std::get<CentralizedTE>(pe.config.routing);
-  const auto wide_design = wide_design_of(rq);
-  const auto free = available_capacity_reader(W);
-  auto selected = choose_tunnels(pe, rq, gl.last_resort.get(), free, [&](const Eligibility* marks) {
-    auto layout = t2_layout(g, pe.eligibility, pe.reachable_sources, pe.allowed_destinations, *gl.tunnel_count,
-                            gl.prefer_headroom, wide_design, V, marks);
-    return TunnelChoice {.view = new_tunnel_view(pe, std::move(layout.tunnels)), .layout = std::move(layout)};
-  });
-  const auto& view = selected.view;
-  if (!selected.bound) selected.bound = detail::lossless(view, free, 0, std::nullopt).admitted;
-  auto plan = t2_plan(pe, wide_design, *selected.layout, view.program->tunnels().size(), *selected.bound);
+  const auto design = wide_design_of(rq);
+  const auto layout = t2_layout(*pe.graph, t2_pairs(pe, design), V);
+  const auto view = new_tunnel_view(pe, t2_tunnels(layout.pairs));
+  const Amount bound = detail::lossless(view, available_capacity_reader(W), 0, std::nullopt).admitted;
   return forward_entries(pe, cur, W, rq, before_program, view, view_active(view), false,
-                         std::make_shared<const TunnelPlan>(std::move(plan)), selected.lossy ? &*selected.lossy : nullptr);
+                         std::make_shared<const TunnelPlan>(t2_plan(pe, design, layout.pairs, bound)));
 }
 
 // The view forward() forwards a computing model's installed program on (its roster, the call's
@@ -2045,9 +2072,7 @@ PendingPolicyUpdate empty_roster(const PolicyEngine& pe, const PolicyEpoch& cur,
   } else if (is<DistributedTE>(pe)) {
     s.next_epoch.plan = std::make_shared<const TunnelPlan>(distributed_te_plan(pe, wide_units(*design_of(rq)), nullptr));
   } else if (t2(pe)) {
-    T2Layout none;
-    none.count = std::get<CentralizedTE>(pe.config.routing).tunnel_count->up_to ? 1 : std::get<CentralizedTE>(pe.config.routing).tunnel_count->per_head;
-    s.next_epoch.plan = std::make_shared<const TunnelPlan>(t2_plan(pe, wide_design_of(rq), none, 0, 0));
+    s.next_epoch.plan = std::make_shared<const TunnelPlan>(t2_plan(pe, wide_design_of(rq), {}, 0));
   }
   PlacementResult& out = s.result;
   out.call_undelivered = v;

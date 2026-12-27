@@ -59,7 +59,7 @@ std::vector<Amount> one_link(Amount capacity, const std::vector<Amount>& asks) {
   }
   std::reverse(claims.begin(), claims.end());
   const OutputOptions options {.edge_flows = true, .residual = true, .edge_reservations = true, .by_source = true};
-  const auto placement = place_priority(graph, claims, {}, {}, {}, options);
+  const auto placement = place_priority(graph, claims, {}, {}, {}, {}, {}, options);
   Amount total = 0;
   for (const auto& [id, row] : placement.rows()) {
     total += row.delivered;
@@ -106,7 +106,7 @@ TEST(PriorityPlacement, FreeControllerTurnUpdatesOtherClaimsOnParallelLinks) {
         std::vector<std::pair<ClaimId, Claim>> claims {
             {9, {{0}, {1}, 2, *routing}}, {4, {{0}, {1}, 2, *routing}}};
         if (zero_offer) claims.emplace_back(12, Claim {{0}, {1}, 0, te});
-        const auto p = place_priority(graph, claims, {}, {}, {}, {.edge_flows = true});
+        const auto p = place_priority(graph, claims, {}, {}, {}, {}, {}, {.edge_flows = true});
         EXPECT_EQ(amounts(p), zero_offer ? (std::vector<Amount> {2, 1, 0}) : (std::vector<Amount> {2, 1}));
         for (std::size_t row = 0; row < 2; ++row) {
           const auto& loads = *p.rows()[row].second.edge_flows;
@@ -128,7 +128,7 @@ TEST(PriorityPlacement, FreeControllersFindAFailingTurnFarFromTheEstimate) {
   const auto ids = id_of_input(*graph);
   const CentralizedTE te {SourceAllocation::Optimized};
   const std::vector<std::pair<ClaimId, Claim>> claims {{0, {{5}, {2}, 10, te}}, {1, {{5}, {2}, 15, te}}};
-  const auto p = place_priority(graph, claims, {}, {}, {}, {.edge_flows = true});
+  const auto p = place_priority(graph, claims, {}, {}, {}, {}, {}, {.edge_flows = true});
   EXPECT_EQ(amounts(p), (std::vector<Amount> {2, 3}));
   const auto service = vec(p.service());
   for (const std::size_t full : {0, 1, 5, 6}) EXPECT_EQ(service[static_cast<std::size_t>(ids[full])], 0);
@@ -144,7 +144,7 @@ TEST(PriorityPlacement, FreeControllerTieGoesToEarlierClaimRank) {
   // at 1/2, so the last unit through the marked link 1-2 belongs to A.
   const std::vector<std::pair<ClaimId, Claim>> claims {
       {9, {{3}, {2}, 3, te}}, {4, {{1}, {2}, 1, te}}};
-  const auto p = place_priority(graph, claims, {}, {}, {}, {.edge_flows = true});
+  const auto p = place_priority(graph, claims, {}, {}, {}, {}, {}, {.edge_flows = true});
   EXPECT_EQ(p.rows()[0].first, 4);
   EXPECT_EQ(amounts(p), (std::vector<Amount> {1, 1}));
   const auto& a = *p.rows()[0].second.edge_flows;
@@ -189,7 +189,7 @@ TEST(PriorityPlacement, OrderedT1SpreadsThreeSetsAndKeepsOnlyActualHolds) {
   const std::vector<std::pair<LspSetId, LspSet>> sets {{12, spec}, {10, spec}, {11, spec}};
   const std::vector<std::pair<ClaimId, Claim>> claims {
       {2, mesh(10, {1}, {12})}, {0, mesh(10, {1}, {10})}, {1, mesh(10, {1}, {11})}};
-  const auto p = place_priority(graph, claims, sets, {}, {}, {.edge_flows = true, .edge_reservations = true});
+  const auto p = place_priority(graph, claims, sets, {}, {}, {}, {}, {.edge_flows = true, .edge_reservations = true});
   EXPECT_EQ(amounts(p), (std::vector<Amount> {5, 10, 5}));
   EXPECT_EQ(vec(p.service()), (std::vector<Amount> {0, 0}));
   EXPECT_EQ(vec(p.reservable()), (std::vector<Amount> {0, 0}));
@@ -208,7 +208,7 @@ TEST(PriorityPlacement, ThresholdConsumesOnlyEarlierActualHolds) {
   const LspSet spec {{0}, {1}, routing};
   const std::vector<std::pair<LspSetId, LspSet>> sets {{10, spec}, {11, spec}};
   const std::vector<std::pair<ClaimId, Claim>> claims {{0, mesh(5, {1}, {10})}, {1, mesh(5, {1}, {11})}};
-  const auto p = place_priority(graph, claims, sets, {}, {}, {.edge_reservations = true});
+  const auto p = place_priority(graph, claims, sets, {}, {}, {}, {}, {.edge_reservations = true});
   EXPECT_EQ(amounts(p), (std::vector<Amount> {2, 5}));
   EXPECT_EQ(vec(p.service()), (std::vector<Amount> {3}));
   EXPECT_EQ(vec(p.reservable()), (std::vector<Amount> {3}));
@@ -221,7 +221,7 @@ TEST(PriorityPlacement, SharedSetSplitsOnceAndAttributesByClaimRank) {
   const std::vector<std::pair<LspSetId, LspSet>> sets {
       {10, {{0}, {1}, DistributedTE {.tunnel_count = TunnelCount {2}}}}};
   const std::vector<std::pair<ClaimId, Claim>> claims {{4, mesh(1, {1}, {10})}, {2, mesh(1, {1}, {10})}};
-  const auto p = place_priority(graph, claims, sets, {}, {},
+  const auto p = place_priority(graph, claims, sets, {}, {}, {}, {},
       {.edge_flows = true, .edge_reservations = true, .program = true, .by_source = true});
   EXPECT_EQ(amounts(p), (std::vector<Amount> {1, 1}));
   EXPECT_EQ(vec(p.reservable()), (std::vector<Amount> {0, 0}));
@@ -256,7 +256,7 @@ TEST(PriorityPlacement, SharedSetUsesEveryMembersHardRestrictions) {
   // A has the later address but goes first by key. Both claims are eligible
   // only on the common path. The earlier inexpensive slot cannot exist.
   const std::vector<std::pair<ClaimId, Claim>> claims {{1, a}, {0, mesh(1, {1}, {10})}};
-  const auto p = place_priority(graph, claims, sets, {}, {}, {.edge_flows = true, .edge_reservations = true});
+  const auto p = place_priority(graph, claims, sets, {}, {}, {}, {}, {.edge_flows = true, .edge_reservations = true});
   EXPECT_EQ(amounts(p), (std::vector<Amount> {0, 1}));
   EXPECT_EQ(vec(p.service()), (std::vector<Amount> {1, 0}));
   EXPECT_EQ(vec(p.reservable()), (std::vector<Amount> {1, 0}));
@@ -281,7 +281,7 @@ TEST(PriorityPlacement, AlternateTailsPreserveTheEarlierCheaperChoice) {
     const Routing routing = reserve ? Routing {DistributedTE {}} : Routing {t2};
     const std::vector<std::pair<LspSetId, LspSet>> sets {{10, {{0}, {1}, routing}}, {11, {{0}, {2}, routing}}};
     const std::vector<std::pair<ClaimId, Claim>> claims {{0, mesh(1, {1, 2}, {11, 10})}, {1, mesh(1, {1}, {10})}};
-    const auto p = place_priority(graph, claims, sets, {}, {}, {.edge_flows = true, .program = true});
+    const auto p = place_priority(graph, claims, sets, {}, {}, {}, {}, {.edge_flows = true, .program = true});
     EXPECT_EQ(amounts(p), (std::vector<Amount> {1, 0}));
     EXPECT_EQ(vec(p.service()), (std::vector<Amount> {0, 1}));
     EXPECT_EQ(vec(p.reservable()), (std::vector<Amount> {reserve ? 0 : 1, 1}));
@@ -305,7 +305,7 @@ TEST(PriorityPlacement, MarkedT1ChoosesTheDeliveringWholeLayout) {
   const std::vector<std::pair<LspSetId, LspSet>> sets {{10, {{0}, {1}, routing}}};
   const std::vector<std::pair<ClaimId, Claim>> claims {{0, mesh(4, {1}, {10})}};
   const std::array<Amount, 2> service {10, 0};
-  const auto p = place_priority(graph, claims, sets, service);
+  const auto p = place_priority(graph, claims, sets, {}, service);
   EXPECT_EQ(amounts(p), (std::vector<Amount> {4}));
   EXPECT_EQ(vec(p.service()), (std::vector<Amount> {6, 0}));
   EXPECT_EQ(vec(p.reservable()), (std::vector<Amount> {6, 10}));
@@ -314,7 +314,7 @@ TEST(PriorityPlacement, MarkedT1ChoosesTheDeliveringWholeLayout) {
   // on the two paths, not the widths that the layout planned.
   std::vector<std::pair<ClaimId, Claim>> wide;
   for (ClaimId i = 0; i < 5; ++i) wide.emplace_back(i, mesh(kDomainLimit - 1, {1}, {10}));
-  const auto huge = place_priority(graph, wide, sets, service);
+  const auto huge = place_priority(graph, wide, sets, {}, service);
   EXPECT_EQ(amounts(huge), (std::vector<Amount> {2, 2, 2, 2, 2}));
   EXPECT_EQ(vec(huge.service()), (std::vector<Amount> {0, 0}));
   EXPECT_EQ(vec(huge.reservable()), (std::vector<Amount> {0, 10}));
@@ -328,18 +328,41 @@ TEST(PriorityPlacement, T2LaysOutOnEntryService) {
       routing.tunnel_count = TunnelCount {16, up_to};
       const std::vector<std::pair<LspSetId, LspSet>> sets {{10, {{0}, {1}, routing}}};
       const std::vector<std::pair<ClaimId, Claim>> claims {{0, mesh(5, {1}, {10})}};
-      const auto p = place_priority(graph, claims, sets, {}, {}, {.program = true});
-      const Amount delivered = (up_to || cap == 16) ? 5 : 0;
-      EXPECT_EQ(amounts(p), (std::vector<Amount> {delivered}));
+      const auto p = place_priority(graph, claims, sets, {}, {}, {}, {}, {.program = true});
+      EXPECT_EQ(amounts(p), (std::vector<Amount> {5}));
       EXPECT_EQ(vec(p.reservable()), (std::vector<Amount> {cap}));
-      EXPECT_EQ(p.rows()[0].second.by_tunnel.size(), up_to ? 1U : cap == 16 ? 16U : 0U);
+      EXPECT_EQ(vec(p.plannable()), (std::vector<Amount> {cap - 5}));
+      const std::int64_t count = up_to ? 1 : 16;  // eleven of the sixteen have a share of zero
+      EXPECT_EQ(p.rows()[0].second.by_tunnel.size(), static_cast<std::size_t>(count));
       ASSERT_EQ(p.lsp_plans().size(), 1);
-      const auto& plan = p.lsp_plans()[0].second;
-      EXPECT_EQ(plan.tunnels_per_head, up_to ? 1 : 16);
-      EXPECT_EQ(plan.planned_bandwidth_per_tunnel, up_to ? 5 : cap == 16 ? 1 : 0);
-      EXPECT_EQ(plan.insufficient_resolution, !up_to && cap == 10);
+      EXPECT_EQ(p.lsp_plans()[0].second.by_head, (std::vector<HeadPlan> {{0, Counter128 {0, 5}, count, count, 5}}));
     }
   }
+}
+
+// Two sets on one link of 10. Without designs each is planned for the claim that may use both, and
+// the first takes what the second would need. Designs give each its part.
+TEST(PriorityPlacement, DesignsReplaceTheSumOfTheOffers) {
+  const auto graph = std::make_shared<const Graph>(make_graph(4, {{0, 1, 10, 1}, {1, 2, 9, 1}, {1, 3, 9, 1}}));
+  CentralizedTE routing(SourceAllocation::Equal);
+  routing.tunnel_count = TunnelCount {1};
+  const std::vector<std::pair<LspSetId, LspSet>> sets {{0, {{0}, {2}, routing}}, {1, {{0}, {3}, routing}}};
+  const std::vector<std::pair<ClaimId, Claim>> claims {{0, mesh(8, {2}, {0})}, {1, mesh(2, {3}, {1})}};
+  using Designs = std::vector<std::pair<LspSetId, std::optional<Amount>>>;
+  const auto plans = [&](const Designs& designs) {
+    const auto p = place_priority(graph, claims, sets, designs, {}, {}, {}, {.program = true});
+    std::vector<std::pair<std::optional<Counter128>, std::optional<Amount>>> out;
+    for (const auto& [id, plan] : p.lsp_plans()) out.emplace_back(plan.design_demand, plan.total_planned_bandwidth);
+    return out;
+  };
+  const auto c = [](std::uint64_t x) { return Counter128 {0, x}; };
+  EXPECT_EQ(plans({}), (decltype(plans({})) {{c(8), 8}, {c(2), 2}}));
+  EXPECT_EQ(plans({{0, 3}}), (decltype(plans({})) {{c(3), 3}, {c(2), 2}}));
+  EXPECT_EQ(plans({{0, std::nullopt}}), (decltype(plans({})) {{std::nullopt, 9}, {c(2), 1}}));
+  EXPECT_THROW((void)plans({{2, 1}}), std::invalid_argument);
+  EXPECT_THROW((void)plans({{0, -1}}), std::invalid_argument);
+  EXPECT_THROW((void)plans({{0, 1}, {0, 2}}), std::invalid_argument);
+  EXPECT_THROW((void)place_lsp_sets(graph, sets, Designs {{0, 1}}), std::invalid_argument);
 }
 
 TEST(PriorityPlacement, CapacityReturnRepricesOnlyASuccessfullyGrowingRow) {
@@ -351,7 +374,7 @@ TEST(PriorityPlacement, CapacityReturnRepricesOnlyASuccessfullyGrowingRow) {
         {0, 1, 10, 1}, {1, 2, 10, 1}, {2, 3, 10, 1}, {1, 3, 10, 5}, {0, 2, 10, 5}};
     if (expensive != 0) links.push_back({1, 2, expensive, 100});
     const auto graph = std::make_shared<const Graph>(make_graph(4, links));
-    const auto p = place_priority(graph, claims, {}, {}, {}, {.edge_flows = true, .program = true, .by_source = true});
+    const auto p = place_priority(graph, claims, {}, {}, {}, {}, {}, {.edge_flows = true, .program = true, .by_source = true});
     ASSERT_EQ(amounts(p), (std::vector<Amount> {20, 10}));
     const auto& a = p.rows()[0].second;
     const auto& b = p.rows()[1].second;
@@ -369,7 +392,7 @@ TEST(PriorityPlacement, CapacityReturnRepricesOnlyASuccessfullyGrowingRow) {
         cheap_only.second.eligibility = std::make_shared<const Eligibility>(
             graph->eligibility({}, std::array<EdgeId, 1> {id_of_input(*graph)[5]}));
       }
-      const auto junior = place_priority(graph, std::span(&cheap_only, 1), {}, p.service());
+      const auto junior = place_priority(graph, std::span(&cheap_only, 1), {}, {}, p.service());
       EXPECT_EQ(amounts(junior), (std::vector<Amount> {0}));
     }
   }
@@ -381,7 +404,7 @@ TEST(PriorityPlacement, MixedRosterRetriesAfterRelease) {
   const Routing te = CentralizedTE {SourceAllocation::Optimized};
   const std::vector<std::pair<ClaimId, Claim>> claims {
       {0, {{0}, {3}, 20, te}}, {1, {{1}, {2}, 10, te}}, {2, {{0}, {1}, 0, ShortestPaths {}}}};
-  const auto p = place_priority(graph, claims, {}, {}, {}, {.edge_flows = true});
+  const auto p = place_priority(graph, claims, {}, {}, {}, {}, {}, {.edge_flows = true});
   // B can take three cheap units before A's reroute releases the other seven.
   ASSERT_EQ(amounts(p), (std::vector<Amount> {20, 10, 0}));
   const auto ids = id_of_input(*graph);
@@ -400,7 +423,7 @@ TEST(PriorityPlacement, FailedReturningTurnKeepsFlowAndCurve) {
   const auto ids = id_of_input(*graph);
   for (const bool mixed : {false, true}) {
     if (mixed) claims.emplace_back(2, Claim {{0}, {1}, 0, ShortestPaths {}});
-    const auto p = place_priority(graph, claims, {}, {}, {}, {.edge_flows = true, .min_cut = true, .program = true});
+    const auto p = place_priority(graph, claims, {}, {}, {}, {}, {}, {.edge_flows = true, .min_cut = true, .program = true});
     EXPECT_EQ(amounts(p), mixed ? (std::vector<Amount> {20, 6, 0}) : (std::vector<Amount> {20, 6}));
     const auto& b = p.rows()[1].second;
     EXPECT_EQ(*b.marginal_cost_curve, (std::vector<std::pair<Cost, Amount>> {{2, 3}, {101, 3}}));
@@ -416,7 +439,7 @@ TEST(PriorityPlacement, MarginalsDifferFromInstalledPathCosts) {
   const auto graph = std::make_shared<const Graph>(make_graph(4, {
       {0, 1, 1, 1}, {1, 2, 1, 1}, {2, 3, 1, 1}, {0, 2, 1, 4}, {1, 3, 1, 4}}));
   const std::vector<std::pair<ClaimId, Claim>> claims {{0, {{0}, {3}, 2, CentralizedTE {SourceAllocation::Optimized}}}};
-  const auto p = place_priority(graph, claims, {}, {}, {}, {.program = true});
+  const auto p = place_priority(graph, claims, {}, {}, {}, {}, {}, {.program = true});
   const auto& result = p.rows()[0].second;
   EXPECT_EQ(result.delivered, 2);
   EXPECT_EQ(*result.marginal_cost_curve, (std::vector<std::pair<Cost, Amount>> {{3, 1}, {7, 1}}));
@@ -450,7 +473,7 @@ TEST(PriorityPlacement, PrescribedSupplyAndThePhysicalCut) {
       routing.source_weights = std::make_shared<const std::vector<Amount>>(std::vector<Amount> {1, 3, 0});
     }
     const std::vector<std::pair<ClaimId, Claim>> claims {{0, {{0, 1}, {2}, 4, routing}}};
-    const auto p = place_priority(graph, claims, {}, {}, {}, {.edge_flows = true, .min_cut = true, .by_source = true});
+    const auto p = place_priority(graph, claims, {}, {}, {}, {}, {}, {.edge_flows = true, .min_cut = true, .by_source = true});
     EXPECT_EQ(amounts(p), (std::vector<Amount> {supply == SourceAllocation::Equal ? 2 : 4}));
     EXPECT_EQ(*p.rows()[0].second.edge_flows,
               (std::vector<Amount> {1, supply == SourceAllocation::Equal ? 1 : 3}));
@@ -459,7 +482,7 @@ TEST(PriorityPlacement, PrescribedSupplyAndThePhysicalCut) {
   }
   const std::vector<std::pair<ClaimId, Claim>> exact_cap {
       {0, {{0}, {2}, 1, CentralizedTE {SourceAllocation::Optimized}}}};
-  const auto p = place_priority(graph, exact_cap, {}, {}, {}, {.min_cut = true});
+  const auto p = place_priority(graph, exact_cap, {}, {}, {}, {}, {}, {.min_cut = true});
   EXPECT_EQ(amounts(p), (std::vector<Amount> {1}));
   EXPECT_EQ(p.rows()[0].second.min_cut, (std::optional<std::vector<EdgeId>> {{0}}));
 }

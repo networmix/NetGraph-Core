@@ -23,8 +23,9 @@ struct ProgramBlock;
 } // namespace detail
 
 // The state of a tunnel. InsufficientBandwidth and CostCeilingExceeded mean that the setup of a T1
-// tunnel found no path with enough unreserved bandwidth, or only paths above the cost ceiling.
-// Such a tunnel has no path and stays down wherever its program is used.
+// tunnel found no path with enough unreserved bandwidth, or only paths above the cost ceiling. A T2
+// tunnel is InsufficientBandwidth if the tunnels before it left no path with a free unit. Such a
+// tunnel has no path and stays down wherever its program is used.
 //
 // Failed and Blackholed appear only in the by_tunnel rows of a forwarding with a failure. A Failed
 // tunnel crosses a failed node or edge and has been withdrawn, so it gets no traffic. A Blackholed
@@ -32,14 +33,14 @@ struct ProgramBlock;
 enum class TunnelStatus { Up, InsufficientBandwidth, CostCeilingExceeded, Failed, Blackholed };
 
 // One tunnel of a program. entry_id identifies it but is not an index into tunnels(), because the
-// numbers can have gaps. For T1 and T2 it is j * H + i for tunnel j of the i-th of H heads, and
-// the heads without capacity of T2 leave gaps. For a controller it is the position of the path in
-// its solution, and for supplied routes the position in the list. local_index counts the entries
-// of the same head, including routes that can branch.
+// numbers can have gaps. For T1 and T2 it is j * H + i for tunnel j of the i-th of H heads,
+// which leaves gaps if the heads have different counts. For a controller it is the position of the
+// path in its solution, and for supplied routes the position in the list. local_index counts the
+// entries of the same head, including routes that can branch.
 //
-// destination, edges and path_cost are absent for a T1 tunnel that is down. requested_bandwidth
+// destination, edges and path_cost are absent for a tunnel that is down. requested_bandwidth
 // and reserved_bandwidth are what a T1 tunnel asked for and what it holds on every link of its
-// path. planned_bandwidth is the size of a T2 tunnel, which is never held. All three are 0 in
+// path. planned_bandwidth is what a T2 tunnel is planned with, which is never held. All three are 0 in
 // other programs.
 //
 // weight is the weight in the split of the head's traffic. For T1 and T2 it is 1, or 0 for a

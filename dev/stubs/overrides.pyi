@@ -94,6 +94,28 @@ class PriorityPlacement:
     # generated: def reservable(self) -> numpy.ndarray:
     @property
     def reservable(self) -> numpy.typing.NDArray[numpy.int64]: ...
+    # reason: an EdgeId-aligned read-only integer view
+    # generated: def plannable(self) -> numpy.ndarray:
+    @property
+    def plannable(self) -> numpy.typing.NDArray[numpy.int64]: ...
+
+class PlacedLspSet:
+    # reason: no constructor: a value of LspSetPlacement.sets
+    # generated: (none)
+    def __init__(self, _no_public_constructor: typing.Never, /) -> None: ...
+
+class LspSetPlacement:
+    # reason: only place_lsp_sets constructs it
+    # generated: (none)
+    def __init__(self, _no_public_constructor: typing.Never, /) -> None: ...
+    # reason: an immutable mapping from exact integer ranks to the laid sets
+    # generated: def sets(self) -> typing.Any:
+    @property
+    def sets(self) -> collections.abc.Mapping[int, PlacedLspSet]: ...
+    # reason: an EdgeId-aligned read-only integer view
+    # generated: def plannable(self) -> numpy.ndarray:
+    @property
+    def plannable(self) -> numpy.typing.NDArray[numpy.int64]: ...
 
 class Eligibility:
     # reason: no constructor: built by Graph.eligibility and Eligibility.intersect
@@ -565,6 +587,15 @@ class PlacementResult:
     @property
     def edge_reservations(self) -> numpy.typing.NDArray[numpy.int64] | None: ...
 
+class HeadPlan:
+    # reason: no constructor: the values of TunnelPlan.by_head
+    # generated: (none)
+    def __init__(self, _no_public_constructor: typing.Never, /) -> None: ...
+    # reason: an int, or float('inf') for an unlimited design
+    # generated: def design_demand(self) -> typing.Any:
+    @property
+    def design_demand(self) -> int | float: ...
+
 class TunnelPlan:
     # reason: no constructor: the plan of a T1 or T2 result
     # generated: (none)
@@ -573,22 +604,14 @@ class TunnelPlan:
     # generated: def design_demand(self) -> typing.Any:
     @property
     def design_demand(self) -> int | float: ...
-    # reason: an exact Fraction (T2), or None for T1
-    # generated: def max_fractional_bandwidth_per_tunnel(self) -> typing.Any:
+    # reason: a tuple of the heads' plans
+    # generated: def by_head(self) -> tuple:
     @property
-    def max_fractional_bandwidth_per_tunnel(self) -> fractions.Fraction | None: ...
-    # reason: (head, share) pairs
-    # generated: def design_by_head(self) -> tuple:
-    @property
-    def design_by_head(self) -> tuple[tuple[int, int], ...]: ...
+    def by_head(self) -> tuple[HeadPlan, ...]: ...
     # reason: an exact int, possibly above 2^64 (T2 with prefer_headroom), or None
     # generated: def headroom_penalty(self) -> typing.Any:
     @property
     def headroom_penalty(self) -> int | None: ...
-    # reason: the live heads, ascending (T2), or None for T1
-    # generated: def heads_with_capacity(self) -> typing.Any:
-    @property
-    def heads_with_capacity(self) -> tuple[int, ...] | None: ...
     # reason: an exact int, possibly above 2^64 (T2), or None for T1
     # generated: def total_tunnel_cost(self) -> typing.Any:
     @property
@@ -902,20 +925,44 @@ def replay_forwarding(
 ) -> tuple[ForwardingDelivery, ...]: ...
 
 # reason: ranked claim/set maps and independently optional integer edge budgets
-# generated: def place_priority(graph: Graph, claims: typing.Any, *, lsp_sets: typing.Any = None, service: typing.Any = None, reservable: typing.Any = None, outputs: typing.Any = None) -> typing.Any:
+# generated: def place_priority(graph: Graph, claims: typing.Any, *, lsp_sets: typing.Any = None, designs: typing.Any = None, service: typing.Any = None, reservable: typing.Any = None, plannable: typing.Any = None, outputs: typing.Any = None) -> typing.Any:
 def place_priority(
     graph: Graph,
     claims: collections.abc.Mapping[typing.SupportsIndex, Claim],
     *,
     lsp_sets: collections.abc.Mapping[typing.SupportsIndex, LspSet] | None = None,
+    designs: collections.abc.Mapping[
+        typing.SupportsIndex, typing.SupportsIndex | float | numpy.floating
+    ]
+    | None = None,
     service: collections.abc.Sequence[typing.SupportsIndex]
     | numpy.typing.NDArray[numpy.integer]
     | None = None,
     reservable: collections.abc.Sequence[typing.SupportsIndex]
     | numpy.typing.NDArray[numpy.integer]
     | None = None,
+    plannable: collections.abc.Sequence[typing.SupportsIndex]
+    | numpy.typing.NDArray[numpy.integer]
+    | None = None,
     outputs: OutputOptions | None = None,
 ) -> PriorityPlacement: ...
+
+# reason: ranked set/design maps and optional integer edge budgets
+# generated: def place_lsp_sets(graph: Graph, lsp_sets: typing.Any, designs: typing.Any, *, service: typing.Any = None, plannable: typing.Any = None) -> typing.Any:
+def place_lsp_sets(
+    graph: Graph,
+    lsp_sets: collections.abc.Mapping[typing.SupportsIndex, LspSet],
+    designs: collections.abc.Mapping[
+        typing.SupportsIndex, typing.SupportsIndex | float | numpy.floating
+    ],
+    *,
+    service: collections.abc.Sequence[typing.SupportsIndex]
+    | numpy.typing.NDArray[numpy.integer]
+    | None = None,
+    plannable: collections.abc.Sequence[typing.SupportsIndex]
+    | numpy.typing.NDArray[numpy.integer]
+    | None = None,
+) -> LspSetPlacement: ...
 
 # reason: sources and destinations are node sets; options is EvaluationOptions (TypeError otherwise)
 # generated: def evaluate_demand(graph: Graph, sources: typing.Any, destinations: typing.Any, options: typing.Any) -> typing.Any:

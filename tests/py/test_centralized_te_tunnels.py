@@ -1,17 +1,20 @@
-"""T2 (CentralizedTE(tunnel_count=TunnelCount(N)), TunnelCount(L, up_to=True)) through the binding: the worked T2
-examples and calls (docs/semantics.md, "T2: the controller's equal tunnels"), the configuration and call checks, sizing, objectives,
-count selection, operations, programs and replays, records, flags and terminations, the
-evaluators, the numeric ranges of T2's sums, zero offers and everything masked, a property test
-against the independent tunnel_oracle.py, and the Python-allocation sweeps of T2's results.
+"""T2 (CentralizedTE(tunnel_count=TunnelCount(N)), TunnelCount(L, up_to=True)) through the binding: the worked
+examples (docs/semantics.md, "T2: tunnels of a controller"), the configuration and call checks, ties,
+operations, programs and replays, records, flags and terminations, the evaluators, the numeric ranges
+of T2's sums, zero offers and everything masked, a property test of whole policies against the
+independent references, and the Python-allocation sweeps of T2's results. test_tunnel_rounds.py
+compares the layouts of several sets with the same reference.
 Expected values are derived by hand from those rules, never taken from a build."""
 
 from __future__ import annotations
 
 import random
-from fractions import Fraction
+from dataclasses import replace
+from types import SimpleNamespace
 
 import pytest
 import tunnel_oracle as orc
+import tunnel_round_oracle as rounds
 from helpers import (
     GLOBAL,
     INF,
@@ -32,6 +35,8 @@ import netgraph_core as ngc
 T = ngc.Termination
 S = ngc.TunnelStatus
 UP, FAILED, BLACKHOLED = S.UP, S.FAILED, S.BLACKHOLED
+SMALL = S.INSUFFICIENT_BANDWIDTH
+PROGRAM = ngc.OutputOptions(program=True)
 LOSSY = ngc.Admission.LOSSY
 LOSSLESS = ngc.Admission.LOSSLESS
 
@@ -83,15 +88,28 @@ def policy(
 
 
 def routes(r):
-    return [list(t.edges) for t in r.program.tunnels]
+    """The edges of every tunnel in program order, None for one that is not set up."""
+    return [t.edges and list(t.edges) for t in r.program.tunnels]
+
+
+def planned(r):
+    return [t.planned_bandwidth for t in r.program.tunnels]
 
 
 def counts(r, m):
     x = [0] * m
     for t in r.program.tunnels:
-        for e in t.edges:
+        for e in t.edges or ():
             x[e] += 1
     return x
+
+
+def heads(p):
+    """(head, design, tunnels, tunnels up, planned units) of every head of a plan."""
+    return [
+        (h.head, h.design_demand, h.tunnel_count, h.tunnels_up, h.bandwidth)
+        for h in p.by_head
+    ]
 
 
 def rows(r):
@@ -117,15 +135,9 @@ def source_rows(r):
 
 def plan_tuple(p):
     return (
-        p.tunnels_per_head,
         p.design_demand,
-        p.design_by_head,
+        heads(p),
         p.total_reserved_bandwidth,
-        p.heads_with_capacity,
-        p.insufficient_resolution,
-        p.max_fractional_bandwidth_per_tunnel,
-        p.max_bandwidth_per_tunnel,
-        p.planned_bandwidth_per_tunnel,
         p.total_planned_bandwidth,
         p.total_tunnel_cost,
         p.headroom_penalty,
@@ -148,7 +160,16 @@ G10_CAPS = {
     "G10 head 2": [28672, 10240, 0, 22528, 13312, 1024, 40960, 13312, 20480,
                 40960, 25600, 24576, 28672, 40960, 16384, 40960, 10240, 20480],
 }  # fmt: skip
-G1_PATHS = [[0, 2]] * 2 + [[1, 3]] * 14
+# Sixteen tunnels of 3072: thirteen fit the wide way and two the narrow one, where the last gets 2048.
+G1_WIDE, G1_NARROW = [1, 3], [0, 2]
+G1_PATHS = (
+    [G1_WIDE] * 4
+    + [G1_NARROW]
+    + [G1_WIDE] * 5
+    + [G1_NARROW]
+    + [G1_WIDE] * 4
+    + [G1_NARROW]
+)
 
 
 def twoh(a, b):
@@ -161,96 +182,118 @@ def one10():
 
 # ---------------------------------------------------------------- the worked examples (X)
 
-# id: (rows, heads, dst, N, D, free capacity or None, prefer_headroom, expected plan fields, routes, lossy offer, delivery,
-#      source loss). Plan fields: (U, u, fluid, F, planned total, route cost, Phi or None, live heads, indices or None).
+# id: (rows, heads, dst, N, D, free capacity or None, planned units, routes, lossless maximum, route cost,
+#      lossy offer, delivery, source loss). All with prefer_headroom.
 EXAMPLES = {
-    "G1 design 49152": (G1, [0], 3, 16, 49152, None, True,
-             (2925, 2925, Fraction(20480, 7), 46812, 46800, 32, 73610035200, (0,), None), G1_PATHS, 49152, 47104, 0),
-    "G1 design 8192": (G1, [0], 3, 16, 8192, None, True,
-                    (2925, 512, Fraction(20480, 7), 46812, 8192, 32, 12884901876, (0,), None), G1_PATHS, None, None, None),
-    "G4 design 61440": (G4, [0], 16, 16, 61440, None, True,
-             (2048, 2048, Fraction(2048), 32768, 32768, 32, 73014444032, (0,), None),
-             [[0, 15], [0, 15]] + [[i, 15 + i] for i in range(1, 15)], 61440, 57856, 0),
-    "heads behind 3 and 8": ([(0, 2, 3, 1), (1, 2, 8, 1)], [0, 1], 2, 2, 6, None, True,
-                (1, 1, Fraction(3, 2), 6, 4, 4, 5905580031, (0, 1), [0, 1, 2, 3]), [[0], [1], [0], [1]], None, None, None),
-    "a cheap link of 2": ([(0, 1, 2, 1), (0, 1, 10, 2)], [0], 1, 2, 2, None, True,
-                      (5, 1, Fraction(5), 2, 2, 2, 6442450944, (0,), None), [[0], [0]], None, None, None),
-    "G10 head 0": (G10, [0], 3, 16, 49152, G10_CAPS["G10 head 0"], True,
-                (6144, 3072, Fraction(6144), 49160, 49152, 40, 38654705652, (0,), None),
-                [[0, 4, 7]] * 4 + [[1, 16, 12]] * 4 + [[2]] * 8, None, None, None),
-    "G10 head 1": (G10, [1], 4, 16, 49152, G10_CAPS["G10 head 1"], True,
-                (4096, 3072, Fraction(4096), 52431, 49152, 43, None, (1,), None),
-                [[3, 1, 16]] * 6 + [[4, 7, 10]] * 5 + [[5]] * 5, None, None, None),
-    "G10 head 2": (G10, [2], 5, 16, 49152, G10_CAPS["G10 head 2"], True,
-                (2560, 2560, Fraction(2560), 40960, 40960, 40, None, (2,), None),
-                [[6, 3, 1]] * 4 + [[7, 10, 13]] * 4 + [[8]] * 8, None, None, None),
-    "a dead head": ([(0, 2, 0, 1), (1, 2, 10, 1)], [0, 1], 2, 2, 10, None, True,
-                     (5, 3, Fraction(5), 0, 6, 2, 3865470565, (1,), [1, 3]), [[1], [1]], 10, 5, 5),
-    "heads behind 2 and 10": ([(0, 2, 2, 1), (1, 2, 10, 1)], [0, 1], 2, 2, None, None, True,
-                           (1, 1, Fraction(1), 4, 4, 4, 7730941132, (0, 1), [0, 1, 2, 3]), [[0], [1], [0], [1]],
-                           None, None, None),
-    "an idle tunnel": ([(0, 1, 10, 1)], [0], 1, 4, 3, None, True,
-                (2, 1, Fraction(5, 2), 10, 4, 4, 4294967294, (0,), None), [[0]] * 4, 3, 3, 0),
-    "a zero design": ([(0, 1, 10, 1)], [0], 1, 2, 0, None, True,
-                       (5, 1, Fraction(5), 10, 2, 2, None, (0,), None), [[0]] * 2, 4, 4, 0),
-    "the remainder on the first link": ([(0, 1, 3, 1), (0, 1, 2, 1)], [0], 1, 2, 5, None, True,
-                           (2, 2, Fraction(2), 5, 4, 2, None, (0,), None), [[0], [1]], None, None, None),
-    "the remainder on the second link": ([(0, 1, 2, 1), (0, 1, 3, 1)], [0], 1, 2, 5, None, True,
-                            (2, 2, Fraction(2), 4, 4, 2, None, (0,), None), [[0], [1]], None, None, None),
-    "a tiny head": ([(0, 2, 1, 1), (1, 2, 100, 1)], [0, 1], 2, 16, None, None, True,
-                     (0, 0, Fraction(1, 16), 0, 0, 0, 0, (0, 1), None), [], None, None, None),
+    "G1 design 49152": (G1, [0], 3, 16, 49152, None, [3072] * 15 + [2048], G1_PATHS, 43695, 32, 49152, 48128, 0),
+    # At 512 each, the sixteenth tunnel uses the wide way as well: 7168 of 40960 after two on 8192.
+    "G1 design 8192": (G1, [0], 3, 16, 8192, None, [512] * 16, [*G1_PATHS[:15], G1_WIDE], 46812, 32, 8192, 8192, 0),
+    "G4 design 61440": (G4, [0], 16, 16, 61440, None, [3840] * 15 + [256],
+                        [[i, 15 + i] for i in range(15)] + [[0, 15]], 32768, 32, 61440, 57856, 0),
+    "heads behind 3 and 8": ([(0, 2, 3, 1), (1, 2, 8, 1)], [0, 1], 2, 2, 6, None, [2, 2, 1, 1],
+                             [[0], [1], [0], [1]], 6, 4, 6, 6, 0),
+    "a cheap link of 2": ([(0, 1, 2, 1), (0, 1, 10, 2)], [0], 1, 2, 2, None, [1, 1], [[0], [0]], 2, 2, 2, 2, 0),
+    "G10 head 0": (G10, [0], 3, 16, 49152, G10_CAPS["G10 head 0"], [3072] * 16,
+                   [[2]] * 8 + [[0, 4, 7], [1, 16, 12]] * 4, 49152, 40, 49152, 49152, 0),
+    "G10 head 1": (G10, [1], 4, 16, 49152, G10_CAPS["G10 head 1"], [3072] * 16,
+                   [[5]] * 5 + [[3, 1, 16], [4, 7, 10]] * 5 + [[3, 1, 16]], 52420, 43, 49152, 49152, 0),
+    "G10 head 2": (G10, [2], 5, 16, 49152, G10_CAPS["G10 head 2"], [3072] * 13 + [2048, 1024, 1024],
+                   [[8]] * 6 + [[7, 10, 13], [6, 3, 1]] * 3 + [[7, 10, 13], [8], [6, 3, 1], [7, 10, 13]],
+                   40967, 41, None, None, None),
+    "a head without capacity": ([(0, 2, 0, 1), (1, 2, 10, 1)], [0, 1], 2, 2, 10, None, [0, 3, 0, 2],
+                                [None, [1], None, [1]], 0, 2, 10, 5, 5),
+    "as much as fits": ([(0, 2, 2, 1), (1, 2, 10, 1)], [0, 1], 2, 2, None, None, [2, 10, 0, 0],
+                        [[0], [1], None, None], 4, 2, None, None, None),
+    "a share of zero": ([(0, 1, 10, 1)], [0], 1, 4, 3, None, [1, 1, 1, 0], [[0]] * 4, 10, 4, 3, 3, 0),
+    "a zero design": ([(0, 1, 10, 1)], [0], 1, 2, 0, None, [0, 0], [[0]] * 2, 10, 2, 4, 4, 0),
+    "the larger share on the first link": ([(0, 1, 3, 1), (0, 1, 2, 1)], [0], 1, 2, 5, None, [3, 2], [[0], [1]],
+                                           5, 2, 5, 5, 0),
+    "the larger share on the second link": ([(0, 1, 2, 1), (0, 1, 3, 1)], [0], 1, 2, 5, None, [3, 2], [[1], [0]],
+                                            5, 2, 5, 5, 0),
+    "a tiny head": ([(0, 2, 1, 1), (1, 2, 100, 1)], [0, 1], 2, 3, 200, None, [1, 34, 0, 33, 0, 33],
+                    [[0], [1], None, [1], None, [1]], 2, 4, 200, 101, 0),
 }  # fmt: skip
+
+
+def reference(rows_, sources, tail, count, design, free=None, **fields):
+    """The pairs of a policy and their layout by the reference; a head needs a route."""
+    pair = rounds.Pair(0, tail, INF if design is None else design, count, **fields)
+    roster = [h for h in sources if rounds.simple_paths(rows_, replace(pair, head=h))]
+    pairs = [
+        replace(
+            pair,
+            head=h,
+            demand=INF if design is None else orc.rr(design, len(roster), i),
+        )
+        for i, h in enumerate(roster)
+    ]
+    free = [row[2] for row in rows_] if free is None else free
+    return pairs, rounds.place(rows_, free, pairs)
+
+
+def check_layout(rows_, r, pairs, want):
+    """Tunnels, plan and penalty are those of the reference; its tunnels in program order."""
+    tunnels = [
+        SimpleNamespace(
+            index=j * len(pairs) + i,
+            head=pair.head,
+            planned=want.lsps[i][j].planned,
+            path=want.lsps[i][j].path,
+            up=want.lsps[i][j].path is not None,
+        )
+        for j in range(max(want.counts, default=0))
+        for i, pair in enumerate(pairs)
+        if j < want.counts[i]
+    ]
+    assert [
+        (t.entry_id, t.head, t.planned_bandwidth, t.edges, t.status, t.weight)
+        for t in r.program.tunnels
+    ] == [
+        (t.index, t.head, t.planned, t.path, UP if t.up else SMALL, int(t.up))
+        for t in tunnels
+    ]
+    assert heads(r.plan) == [
+        (
+            pair.head,
+            pair.demand,
+            want.counts[i],
+            sum(lsp.path is not None for lsp in want.lsps[i]),
+            want.planned(i),
+        )
+        for i, pair in enumerate(pairs)
+    ]
+    assert r.plan.total_reserved_bandwidth == 0
+    assert r.plan.total_planned_bandwidth == sum(t.planned for t in tunnels)
+    assert r.plan.total_tunnel_cost == sum(
+        rows_[e][3] for t in tunnels for e in t.path or ()
+    )
+    if r.plan.headroom_penalty is not None:
+        assert r.plan.headroom_penalty == sum(want.penalties)
+    return tunnels
 
 
 @pytest.mark.parametrize("eid", list(EXAMPLES))
 def test_contract_examples(eid):
-    rows_, heads, dst, N, D, free, hr, want, rts, offer, delivery, loss = EXAMPLES[eid]
+    rows_, sources, dst, N, D, free, units, rts, bound, cost, offer, delivery, loss = (
+        EXAMPLES[eid]
+    )
     g = graph(rows_)
-    fg = ngc.FlowLedger(g, free) if free is not None else ngc.FlowLedger(g)
-    r = policy(g, heads, dst, N, ledger=fg, headroom=hr).replace(
-        INF,
-        design_demand=INF if D is None else D,
-        outputs=ngc.OutputOptions(program=True),
-    )
-    p = r.plan
-    U, u, fluid, F, total, cost, phi, live, indices = want
-    assert (
-        p.max_bandwidth_per_tunnel,
-        p.planned_bandwidth_per_tunnel,
-        p.max_fractional_bandwidth_per_tunnel,
-        p.max_lossless_offer,
-    ) == (U, u, fluid, F)
-    assert (p.total_planned_bandwidth, p.total_tunnel_cost, p.heads_with_capacity) == (
-        total,
-        cost,
-        live,
-    )
-    if phi is not None:
-        assert p.headroom_penalty == phi
-    assert routes(r) == rts
-    if indices is not None:
-        assert [t.entry_id for t in r.program.tunnels] == indices
-    assert all(
-        (t.planned_bandwidth, t.weight, t.status) == (u, 1, UP)
-        for t in r.program.tunnels
-    )
-    assert (r.call_delivered, r.termination) == (
-        F,
-        T.EXHAUSTED,
-    )  # the unlimited query admits F
-    assert p.insufficient_resolution == (U == 0)
+
+    def call(admission, offered):
+        ledger = ngc.FlowLedger(g, free) if free else ngc.FlowLedger(g)
+        return policy(g, sources, dst, N, admission, ledger, headroom=True).replace(
+            offered, design_demand=INF if D is None else D, outputs=PROGRAM
+        )
+
+    r = call(LOSSLESS, INF)
+    assert (planned(r), routes(r)) == (units, rts)
+    assert (r.plan.max_lossless_offer, r.plan.total_tunnel_cost) == (bound, cost)
+    # The unlimited query admits the lossless maximum.
+    assert (r.call_delivered, r.termination) == (bound, T.EXHAUSTED)
+    check_layout(rows_, r, *reference(rows_, sources, dst, N, D, free, headroom=True))
     if offer is None:
         return
-    ly = policy(
-        g,
-        heads,
-        dst,
-        N,
-        LOSSY,
-        ledger=ngc.FlowLedger(g, free) if free else None,
-        headroom=hr,
-    )
-    s = ly.replace(offer, design_demand=D, outputs=ngc.OutputOptions(program=True))
+    s = call(LOSSY, offer)
     assert (s.call_delivered, s.call_source_drops, s.termination) == (
         delivery,
         loss,
@@ -260,34 +303,26 @@ def test_contract_examples(eid):
 
 
 UP_TO = {
-    # id: (rows, heads, dst, L, D, chosen count, routes, lossless delivery of D (None: unlimited, the bound),
-    #      the EXACT(k) bounds F'(k) of the all-live examples)
-    "G1 up to 6": (G1, [0], 3, 6, 49152, 6, [[0, 2]] + [[1, 3]] * 5, 49152, [40960] * 5 + [49152]),
-    "up to, a common size": ([(0, 3, 6, 1), (1, 3, 3, 1), (1, 3, 3, 1)], [0, 1], 3, 2, 12, 2, [[0], [1], [0], [2]], 12,
-                        [7, 12]),
-    "up to, a dead head": ([(0, 2, 0, 1), (1, 2, 10, 1)], [0, 1], 2, 2, 10, 1, [[1]], 0, None),
-    "up to, a tiny head": ([(0, 2, 1, 1), (1, 2, 100, 1)], [0, 1], 2, 3, None, 1, [[0], [1]], 2, [2, 0, 0]),
+    # id: (rows, heads, dst, L, D, tunnels per head, planned units, routes, lossless delivery of D or, unlimited, the bound)
+    "G1 up to 6": (G1, [0], 3, 6, 49152, [6], [8192] * 6, [G1_WIDE] * 4 + [G1_NARROW, G1_WIDE], 49152),
+    "a count for every head": ([(0, 3, 6, 1), (1, 3, 3, 1), (1, 3, 3, 1)], [0, 1], 3, 2, 12, [1, 2], [6, 3, 3],
+                               [[0], [1], [2]], 12),
+    "a head without capacity": ([(0, 2, 0, 1), (1, 2, 10, 1)], [0, 1], 2, 2, 10, [1, 1], [0, 5], [None, [1]], 0),
+    "as much as fits": ([(0, 2, 1, 1), (1, 2, 100, 1)], [0, 1], 2, 3, None, [1, 1], [1, 100], [[0], [1]], 2),
 }  # fmt: skip
 
 
 @pytest.mark.parametrize("eid", list(UP_TO))
 def test_up_to_examples(eid):
-    rows_, heads, dst, L, D, k, rts, delivered, bounds = UP_TO[eid]
-    g = graph(rows_)
-    r = policy(g, heads, dst, L, up_to=True, headroom=True).replace(
-        INF if D is None else D, outputs=ngc.OutputOptions(program=True)
+    rows_, sources, dst, L, D, chosen, units, rts, delivered = UP_TO[eid]
+    r = policy(graph(rows_), sources, dst, L, up_to=True, headroom=True).replace(
+        INF if D is None else D, outputs=PROGRAM
     )
-    assert (r.plan.tunnels_per_head, routes(r), r.call_delivered) == (k, rts, delivered)
-    if bounds is None:
-        return
-    # With every head live, F'(k) is EXACT(k)'s bound at U(k) (an unlimited design).
-    for c, b in enumerate(bounds, 1):
-        assert (
-            policy(g, heads, dst, c, headroom=True)
-            .replace(INF, outputs=ngc.OutputOptions(program=True))
-            .call_delivered
-            == b
-        ), c
+    assert [h.tunnel_count for h in r.plan.by_head] == chosen
+    assert (planned(r), routes(r), r.call_delivered) == (units, rts, delivered)
+    check_layout(
+        rows_, r, *reference(rows_, sources, dst, L, D, up_to=True, headroom=True)
+    )
 
 
 def test_g1_call():
@@ -305,28 +340,18 @@ def test_g1_call():
     fg = ngc.FlowLedger(g)
     p = ngc.FlowPolicy(fg, 0, 3, te16)
     r = p.replace(49152, outputs=ngc.OutputOptions(program=True))
-    assert (
-        r.plan.max_bandwidth_per_tunnel,
-        r.plan.planned_bandwidth_per_tunnel,
-        r.plan.max_lossless_offer,
-    ) == (2925, 2925, 46812)
-    assert r.call_delivered == 47104
+    # The narrow way has two tunnels of 3072 and one of 2048, and each gets a sixteenth, 3072.
+    assert r.call_delivered == 48128
     assert plan_tuple(r.plan) == (
-        16,
         49152,
-        ((0, 49152),),
+        [(0, 49152, 16, 16, 48128)],
         0,
-        (0,),
-        False,
-        Fraction(20480, 7),
-        2925,
-        2925,
-        46800,
+        48128,
         32,
-        73610035200,
-        46812,
+        76879914588,
+        43695,
     )
-    assert [list(t.edges) for t in r.program.tunnels] == G1_PATHS
+    assert routes(r) == G1_PATHS
     assert [
         (
             t.requested_bandwidth,
@@ -336,9 +361,10 @@ def test_g1_call():
             t.weight,
         )
         for t in r.program.tunnels
-    ] == [(0, 0, 2925, UP, 1)] * 16
-    assert [t.delivered for t in r.by_tunnel] == [3072] * 2 + [2926] * 10 + [2925] * 4
-    assert r.call_edge_drops == [(1, 2048)]
+    ] == [(0, 0, 3072, UP, 1)] * 15 + [(0, 0, 2048, UP, 1)]
+    narrow = [t.delivered for t in r.by_tunnel if G1_PATHS[t.entry_id] == G1_NARROW]
+    assert narrow == [2731, 2731, 2730]
+    assert r.call_edge_drops == [(0, 1024)]
     assert r.reservations_changed is False and (
         r.routes_changed,
         r.weights_changed,
@@ -367,7 +393,8 @@ def test_masked_replay_call():
         eligibility=fail,
     )
     r = replay.replace(49152, outputs=ngc.OutputOptions(program=True))
-    assert [t.status for t in r.by_tunnel][:3] == [FAILED, FAILED, UP]
+    broken = [way == G1_NARROW for way in G1_PATHS]
+    assert [t.status for t in r.by_tunnel] == [FAILED if x else UP for x in broken]
     assert r.call_delivered == 40960 and r.plan is None
     stale = ngc.FlowPolicy(
         ngc.FlowLedger(g),
@@ -378,8 +405,8 @@ def test_masked_replay_call():
         ),
     )
     s = stale.replace(49152, outputs=ngc.OutputOptions(program=True))
-    assert [t.status for t in s.by_tunnel] == [BLACKHOLED] * 2 + [UP] * 14
-    assert (s.call_edge_drops, s.call_delivered) == ([(1, 2048), (2, 6144)], 40960)
+    assert [t.status for t in s.by_tunnel] == [BLACKHOLED if x else UP for x in broken]
+    assert (s.call_edge_drops, s.call_delivered) == ([(0, 1024), (2, 8192)], 39936)
     assert [t.status for t in base.tunnels] == [
         UP
     ] * 16  # the program's own statuses stay
@@ -552,13 +579,12 @@ SUPPORTED = [(0, 1, 6, 1), (0, 1, 6, 1), (0, 1, 100, 2)]
 @pytest.mark.parametrize(
     ("excluded", "want"),
     [
-        # T2-support: the support holds links 0 and 1; U = 6, one tunnel on each, the third link
-        # never used, the lossless maximum 12.
-        (None, (6, [1, 1, 0], [[0], [1]], [0, 1], 12)),
-        # T2-support-masked: the mask also excludes link 1: U = 3, both tunnels on link 0.
-        ([1], (3, [2, 0, 0], [[0], [0]], [0, 1], 6)),
-        # T2-support-mask-outside: a mask outside the support changes nothing.
-        ([2], (6, [1, 1, 0], [[0], [1]], [0, 1], 12)),
+        # The support holds links 0 and 1: one tunnel of 6 on each, the third link never used.
+        (None, ([6, 6], [1, 1, 0], [[0], [1]], [0, 1], 12)),
+        # The mask also excludes link 1, and the first tunnel takes all of link 0.
+        ([1], ([6, 0], [1, 0, 0], [[0], None], [0, 1], 6)),
+        # A mask outside the support changes nothing.
+        ([2], ([6, 6], [1, 1, 0], [[0], [1]], [0, 1], 12)),
     ],
 )
 def test_support_examples(excluded, want):
@@ -571,7 +597,7 @@ def test_support_examples(excluded, want):
         INF, outputs=ngc.OutputOptions(program=True)
     )
     got = (
-        r.plan.max_bandwidth_per_tunnel,
+        planned(r),
         counts(r, 3),
         routes(r),
         [t.entry_id for t in r.program.tunnels],
@@ -655,17 +681,13 @@ def test_support_empty_and_masked():
 
 
 def test_support_headroom():
-    # prefer_headroom on the support, N = 2, design 2: U = 6, u = 1; the second tunnel takes e1 (a
-    # second slot on e0 costs more); the penalty is 2 floor(2^32 1 / 6).
+    # prefer_headroom on the support, N = 2, design 2: the second tunnel takes e1, which is still
+    # empty; the penalty is 2 floor(2^32 1 / 6).
     g = graph(SUPPORTED, 2)
     r = ngc.FlowPolicy(ngc.FlowLedger(g), 0, 1, on_sup(g, headroom=True)).replace(
         INF, design_demand=2, outputs=ngc.OutputOptions(program=True)
     )
-    assert (r.plan.max_bandwidth_per_tunnel, r.plan.planned_bandwidth_per_tunnel) == (
-        6,
-        1,
-    )
-    assert counts(r, 3) == [1, 1, 0]
+    assert (planned(r), counts(r, 3)) == ([1, 1], [1, 1, 0])
     assert r.plan.headroom_penalty == 2 * (2**32 // 6) == 1431655764
 
 
@@ -772,24 +794,17 @@ def test_support_is_the_composed_mask(seed):
 
 @pytest.mark.parametrize("on", [False, True])
 def test_prefer_headroom_example(on):
-    # prefer_headroom off and on: two equal-cost parallel links of 10, one head, N = 2, D = 2:
-    # U = 10, u = 1. Off, the canonical tie puts both tunnels on link 0 (bound 10; Lossy 12
-    # delivers 10). On, the second tunnel pays floor(2^32 / 10) on link 1 against
-    # floor(2^32 2 / 10) for a second slot on link 0: Phi = 2 floor(2^32 / 10) = 858993458, bound
-    # 20, Lossy 12 delivers 12. Both plan 2.
+    # prefer_headroom off and on: two equal-cost parallel links of 10, one head, N = 2, D = 2. Off,
+    # the canonical tie puts both tunnels on link 0 (bound 10; Lossy 12 delivers 10). On, the
+    # second tunnel would leave link 0 with 2 / 10 in use against 1 / 10 on link 1:
+    # Phi = 2 floor(2^32 / 10) = 858993458, bound 20, Lossy 12 delivers 12.
     g = graph([(0, 1, 10, 1), (0, 1, 10, 1)])
     r = policy(g, 0, 1, 2, LOSSY, headroom=on).replace(
         12, design_demand=2, outputs=ngc.OutputOptions(program=True)
     )
     p = r.plan
-    assert (
-        p.max_bandwidth_per_tunnel,
-        p.planned_bandwidth_per_tunnel,
-        p.total_planned_bandwidth,
-        p.total_tunnel_cost,
-    ) == (
-        10,
-        1,
+    assert (planned(r), p.total_planned_bandwidth, p.total_tunnel_cost) == (
+        [1, 1],
         2,
         2,
     )
@@ -816,23 +831,22 @@ def test_pooled_up_to_headroom_is_independent_of_ingress_capacity(ingress):
     r = policy(g, 2, 1, 256, headroom=True, up_to=True).replace(
         12, outputs=ngc.OutputOptions(program=True)
     )
-    # Counts below six cannot carry 12. At size 2, all six tunnels fit only as 1+5.
-    # The physical prices are one full slot and floor(S*j/5) for j=1..5.
+    # Up to four tunnels, the shares leave no 2 for the link of 2 (4 x 3) or do not fit the link
+    # of 10. Five have the shares 3, 3, 2, 2, 2. The fourth finds 8 / 10 in use on the wide link
+    # after three and takes the empty narrow one, although that fills it: 2 / 2 = 10 / 10, and the
+    # smaller EdgeId decides. The ingress link does not count.
     s = 2**32
-    assert routes(r) == [[4, 0]] + [[4, 1]] * 5
+    assert (planned(r), routes(r)) == (
+        [3, 3, 2, 2, 2],
+        [[4, 1], [4, 1], [4, 1], [4, 0], [4, 1]],
+    )
     assert plan_tuple(r.plan) == (
-        6,
         12,
-        ((2, 12),),
+        [(2, 12, 5, 5, 12)],
         0,
-        (2,),
-        False,
-        Fraction(2),
-        2,
-        2,
         12,
-        12,
-        s + sum(s * j // 5 for j in range(1, 6)),
+        10,
+        s * 3 // 10 + s * 6 // 10 + s * 8 // 10 + s + s,
         12,
     )
     assert r.call_delivered == 12
@@ -867,8 +881,8 @@ def test_pooled_headroom_does_not_charge_synthetic_ingress(offer, marked):
         if not marked:
             phi += s // offer + 2 * s // offer
     else:
-        want = [[6, 0], [7, 1]]
-        bound = 20
+        want = [[7, 1], [6, 0]]
+        bound = 21
         phi = s // 10 + s // 30 + s // 1011 + s // offer
     assert paths == want
     assert r.plan.total_tunnel_cost == 4
@@ -913,7 +927,7 @@ def test_headroom_exemption_is_not_eligibility_or_capacity():
     out = ngc.OutputOptions(program=True, edge_flows=True)
     r = policy(g, 0, 2, 1, headroom=True).replace(INF, outputs=out)
     assert routes(r) == [[0, 1]]
-    assert r.call_delivered == r.plan.max_bandwidth_per_tunnel == 1
+    assert (r.call_delivered, planned(r)) == (1, [1])
     assert (r.plan.total_tunnel_cost, r.plan.headroom_penalty) == (8, 2**31)
     assert r.edge_flows.tolist() == [1, 1]
     r = policy(
@@ -925,7 +939,8 @@ def test_headroom_exemption_is_not_eligibility_or_capacity():
         0, outputs=out
     )
     assert routes(r) == [[0, 1]]
-    assert r.call_delivered == 0 and r.plan.headroom_penalty == 2**32
+    # A tunnel for no demand takes nothing, and the second link is half used without it.
+    assert r.call_delivered == 0 and r.plan.headroom_penalty == 2**31
 
 
 @pytest.mark.parametrize("headroom", [False, True])
@@ -1021,55 +1036,31 @@ def test_operations_and_design_validation():
             ngc.FlowPolicy(ngc.FlowLedger(g), 0, 1, cfg).replace(5, design_demand=5)
 
 
-# ---------------------------------------------------------------- sizing, objectives and count (U)
+# ---------------------------------------------------------------- order, ties and count (U)
 
 
 def test_headroom_off_and_finite_cost_tie():
-    # G1 without prefer_headroom (the cost tie goes to the smallest keys); PAR412 with and without.
+    # G1 without prefer_headroom: of two ways of equal cost, the smaller keys as long as the share fits.
     g = graph(G1)
-    r = policy(g, 0, 3, 16, LOSSY).replace(
-        49152, outputs=ngc.OutputOptions(program=True)
-    )
-    assert (
-        counts(r, 4),
-        r.plan.max_lossless_offer,
-        r.call_delivered,
-        r.plan.headroom_penalty,
-    ) == ([2, 14, 2, 14], 46812, 47104, None)
-    r = policy(g, 0, 3, 16).replace(
-        INF, design_demand=8192, outputs=ngc.OutputOptions(program=True)
-    )
-    assert (
-        r.plan.planned_bandwidth_per_tunnel,
-        counts(r, 4),
-        r.plan.max_lossless_offer,
-    ) == (
-        512,
-        [16, 0, 16, 0],
-        8192,
-    )
-    r = policy(g, 0, 3, 16, headroom=True).replace(
-        INF, design_demand=8192, outputs=ngc.OutputOptions(program=True)
-    )
-    assert (counts(r, 4), r.plan.max_lossless_offer) == ([2, 14, 2, 14], 46812)
+    r = policy(g, 0, 3, 16, LOSSY).replace(49152, outputs=PROGRAM)
+    assert routes(r) == [G1_NARROW] * 2 + [G1_WIDE] * 13 + [G1_NARROW]
+    assert (r.plan.max_lossless_offer, r.call_delivered) == (43695, 48128)
+    assert r.plan.headroom_penalty is None
+    r = policy(g, 0, 3, 16).replace(INF, design_demand=8192, outputs=PROGRAM)
+    assert (planned(r), routes(r)) == ([512] * 16, [G1_NARROW] * 16)
+    assert r.plan.max_lossless_offer == 8192
+    # Two links of 4 and 12: the second tunnel leaves 2 / 12 in use on the wide one, less than 1 / 4.
     p412 = graph([(0, 1, 4, 1), (0, 1, 12, 1)])
     r = policy(p412, 0, 1, 2, headroom=True).replace(
-        INF, design_demand=2, outputs=ngc.OutputOptions(program=True)
+        INF, design_demand=2, outputs=PROGRAM
     )
-    assert (
-        r.plan.max_bandwidth_per_tunnel,
-        r.plan.planned_bandwidth_per_tunnel,
-        routes(r),
-        r.plan.max_lossless_offer,
-    ) == (6, 1, [[1], [1]], 12)
-    assert r.plan.headroom_penalty == 1073741823
-    r = policy(p412, 0, 1, 2).replace(
-        INF, design_demand=2, outputs=ngc.OutputOptions(program=True)
-    )
+    assert (routes(r), r.plan.max_lossless_offer) == ([[1], [1]], 12)
+    assert r.plan.headroom_penalty == 2**32 // 12 + 2**32 * 2 // 12 == 1073741823
+    r = policy(p412, 0, 1, 2).replace(INF, design_demand=2, outputs=PROGRAM)
     assert (routes(r), r.plan.max_lossless_offer) == ([[0], [0]], 4)
 
 
-# The graphs of T2's three canonical tie rules (u, v, capacity, cost), each derived in tests/cpp's twin.
+# The graphs of T2's tie rules (u, v, capacity, cost).
 ROOT_TIE_A = [
     (0, 2, 1, 1),
     (0, 4, 1, 1),
@@ -1090,15 +1081,6 @@ ROOT_TIE_B = [
 ]
 FEWEST_A = [(0, 1, 1, 1), (0, 2, 1, 2), (1, 2, 1, 1)]
 FEWEST_B = [(0, 1, 1, 1), (0, 3, 1, 3), (1, 2, 1, 1), (2, 3, 1, 1)]
-CUT_A = [(0, 1, 2, 2), (1, 2, 2, 2), (1, 2, 3, 2)]
-CUT_B = [
-    (0, 2, 1, 1),
-    (1, 2, 1, 1),
-    (2, 3, 1, 1),
-    (2, 4, 1, 1),
-    (3, 5, 1, 1),
-    (4, 5, 1, 1),
-]
 
 
 def head_routes(r):
@@ -1107,8 +1089,8 @@ def head_routes(r):
 
 @pytest.mark.parametrize("headroom", [False, True])
 def test_root_key_tie(headroom):
-    # The heads' first walks tie (price 2, four arcs): the smaller head NodeId goes first; the
-    # other head then takes its four-arc walk, not the six-arc one through a reverse arc.
+    # The heads take turns in the order of their NodeIds. Head 0 takes its first way of cost 2, and
+    # head 1 the way that is left.
     r = policy(graph(ROOT_TIE_A), [0, 1], 3, 1, headroom=headroom).replace(
         INF, outputs=ngc.OutputOptions(program=True)
     )
@@ -1133,75 +1115,49 @@ def test_fewest_arcs_before_keys():
     ) == [[1]]
 
 
-def test_cut_into_unit_walks():
-    # Live heads ascending, each walk along positive flow by next node and input position: head 0 cuts first.
-    r = policy(graph(CUT_A), [0, 1], 2, 2).replace(
-        INF, outputs=ngc.OutputOptions(program=True)
-    )
-    assert head_routes(r) == [(0, [0, 1]), (1, [2]), (0, [0, 1]), (1, [2])]
-    r = policy(graph(CUT_B), [0, 1], 5, 1).replace(
-        INF, outputs=ngc.OutputOptions(program=True)
-    )
-    assert head_routes(r) == [(0, [0, 2, 4]), (1, [1, 3, 5])]
-
-
-def test_reverse_arcs_and_preloaded_prices():
-    # A reverse arc: the second unit cancels the first unit's middle link (reverse arcs undo an
-    # earlier choice); a preload: the slot prices read the static capacity, not the free one.
+def test_a_tunnel_does_not_move_an_earlier_one():
+    # The first tunnel takes the cheapest way, 0-1-2-3, and no way is left for the second. A flow
+    # of two units would use 0-1-3 and 0-2-3.
     g = graph([(0, 1, 1, 1), (0, 2, 1, 5), (1, 2, 1, 1), (1, 3, 1, 5), (2, 3, 1, 1)])
-    r = policy(g, 0, 3, 2).replace(INF, outputs=ngc.OutputOptions(program=True))
-    assert (r.plan.max_bandwidth_per_tunnel, routes(r), r.plan.total_tunnel_cost) == (
-        1,
-        [[0, 3], [1, 4]],
-        12,
-    )
+    r = policy(g, 0, 3, 2).replace(2, outputs=PROGRAM)
+    assert (planned(r), routes(r)) == ([1, 0], [[0, 2, 4], None])
+    assert (r.plan.total_tunnel_cost, r.call_delivered) == (3, 1)
+
+
+def test_headroom_counts_what_is_already_used():
+    # Four of ten units are taken: the tunnels of 2 leave 6 / 10 and 8 / 10 in use.
     r = policy(
         one10(), 0, 1, 2, ledger=ngc.FlowLedger(one10(), [6]), headroom=True
-    ).replace(INF, design_demand=4, outputs=ngc.OutputOptions(program=True))
-    assert (
-        r.plan.max_bandwidth_per_tunnel,
-        r.plan.planned_bandwidth_per_tunnel,
-        r.plan.headroom_penalty,
-    ) == (3, 2, 6012954213)
+    ).replace(INF, design_demand=4, outputs=PROGRAM)
+    assert planned(r) == [2, 2]
+    assert r.plan.headroom_penalty == 2**32 * 6 // 10 + 2**32 * 8 // 10 == 6012954213
 
 
-def test_unlimited_design_and_up_to():
-    # An unlimited design (u = U); G1 up to 6 delivers 49152.
+def test_unlimited_design():
+    # Every share is as much as fits, so the first tunnel takes the wide way, the second the narrow
+    # one, and nothing is left. Equal shares then stop at the narrow tunnel.
     g = graph(G1)
-    r = policy(g, 0, 3, 16, headroom=True).replace(INF)
-    assert (
-        r.plan.planned_bandwidth_per_tunnel,
-        r.plan.design_by_head,
-        r.plan.design_demand,
-    ) == (
-        2925,
-        (),
-        INF,
-    )
-    assert (r.call_delivered, r.termination) == (46812, T.EXHAUSTED)
-    r = policy(g, 0, 3, 6, up_to=True, headroom=True).replace(INF)
-    assert (r.plan.tunnels_per_head, r.call_delivered) == (6, 49152)
+    for up, count in ((False, 16), (True, 2)):
+        r = policy(g, 0, 3, 16, headroom=True, up_to=up).replace(INF, outputs=PROGRAM)
+        assert planned(r) == [40960, 8192] + [0] * (count - 2)
+        assert routes(r) == [G1_WIDE, G1_NARROW] + [None] * (count - 2)
+        assert (r.plan.design_demand, heads(r.plan)) == (
+            INF,
+            [(0, INF, count, 2, 49152)],
+        )
+        assert (r.call_delivered, r.termination) == (16385, T.EXHAUSTED)
 
 
 def test_up_to_reaches_the_design_exactly():
-    # Three parallel links of 6, 5 and 4, D = 11, up to 3. k = 1: U = 6, F'(1) = 6. k = 2: U = 5
-    # (one tunnel on the 6-link, one on the 5-link), the bounds 10 and 11 leave the score open,
-    # F'(2) = 11 (z = 11 gives 6 and 5) = D: chosen. k = 3: U = 4, its lower bound min(11, 3 * 4)
-    # already reaches D, so a budget F'(2) one unit low would choose 3.
+    # Three parallel links of 6, 5 and 4, D = 11, up to 3. One tunnel plans 6; two have the shares 6
+    # and 5, which fit the first two links.
     g = graph([(0, 1, 6, 1), (0, 1, 5, 1), (0, 1, 4, 1)])
-    r = policy(g, 0, 1, 3, up_to=True).replace(
-        11, outputs=ngc.OutputOptions(program=True)
-    )
-    assert (
-        r.plan.tunnels_per_head,
-        r.plan.max_bandwidth_per_tunnel,
-        r.plan.planned_bandwidth_per_tunnel,
-    ) == (2, 5, 5)
-    assert (routes(r), r.call_delivered) == ([[0], [1]], 11)
+    r = policy(g, 0, 1, 3, up_to=True).replace(11, outputs=PROGRAM)
+    assert (planned(r), routes(r), r.call_delivered) == ([6, 5], [[0], [1]], 11)
 
 
-def test_all_dead_and_insufficient_resolution():
-    # A plan of zeros without a live head; every head dead, forwarding without tunnels.
+def test_no_head_has_capacity():
+    # Every tunnel is down, and forwarding finds none.
     g = twoh(0, 0)
     for up, count in ((False, 2), (True, 1)):
         for adm in (LOSSY, LOSSLESS):
@@ -1212,27 +1168,29 @@ def test_all_dead_and_insufficient_resolution():
                 outputs=ngc.OutputOptions(program=True, by_source=True),
             )
             assert plan_tuple(r.plan) == (
-                count,
                 10,
-                ((0, 5), (1, 5)),
-                0,
-                (),
-                False,
-                Fraction(0),
-                0,
+                [(0, 5, count, 0, 0), (1, 5, count, 0, 0)],
                 0,
                 0,
                 0,
                 None,
                 0,
             )
-            assert (r.program.tunnels, r.program.sources) == ((), (0, 1))
-            assert r.call_delivered == 0 and p.records() == []
+            assert [(t.status, t.weight) for t in r.program.tunnels] == [(SMALL, 0)] * (
+                2 * count
+            )
+            assert r.program.sources == (0, 1) and r.call_delivered == 0
+            assert [rec.delivered for rec in p.records()] == [0] * (2 * count)
             if adm == LOSSY:
                 assert (r.call_source_drops, r.termination) == (10, T.COMPLETE)
                 assert source_rows(r) == [(0, 5, 5, 0, 5, 0), (1, 5, 5, 0, 5, 0)]
             else:
                 assert (r.unadmitted, r.termination) == (10, T.EXHAUSTED)
+
+
+def test_more_tunnels_than_units():
+    # Head 0 has one unit for sixteen tunnels: the first takes it, and the head uses that one.
+    # A forward keeps the tunnels.
     g = twoh(1, 100)
     for adm in (LOSSY, LOSSLESS):
         p = policy(g, [0, 1], 2, 16, adm)
@@ -1241,46 +1199,35 @@ def test_all_dead_and_insufficient_resolution():
             design_demand=200,
             outputs=ngc.OutputOptions(program=True, by_source=True),
         )
-        assert (
-            r.plan.insufficient_resolution,
-            r.plan.max_fractional_bandwidth_per_tunnel,
-            r.plan.max_bandwidth_per_tunnel,
-        ) == (True, Fraction(1, 16), 0)
-        assert (r.plan.heads_with_capacity, r.program.tunnels, r.call_delivered) == (
-            (0, 1),
-            (),
-            0,
-        )
-        assert p.program is not None and p.program.sources == (0, 1)
+        assert heads(r.plan) == [(0, 100, 16, 1, 1), (1, 100, 16, 16, 100)]
         f = p.forward(10, outputs=ngc.OutputOptions(program=True, by_source=True))
         if adm == LOSSY:
             assert source_rows(r) == [
-                (0, 100, 100, 0, 100, 0),
-                (1, 100, 100, 0, 100, 0),
+                (0, 100, 100, 1, 0, 99),
+                (1, 100, 100, 100, 0, 0),
             ]
-            assert (f.call_source_drops, f.termination) == (10, T.COMPLETE)
-            assert source_rows(f) == [(0, 5, 5, 0, 5, 0), (1, 5, 5, 0, 5, 0)]
+            assert source_rows(f) == [(0, 5, 5, 1, 0, 4), (1, 5, 5, 5, 0, 0)]
         else:
-            assert (r.termination, f.call_delivered, f.termination) == (
-                T.EXHAUSTED,
-                0,
-                T.EXHAUSTED,
-            )
+            assert (r.call_delivered, r.termination) == (2, T.EXHAUSTED)
+            assert (f.call_delivered, f.termination) == (2, T.EXHAUSTED)
         assert f.plan == r.plan or plan_tuple(f.plan) == plan_tuple(r.plan)
 
 
-def test_dead_head_rows_and_records():
-    # A dead head's indices, rows and records; the round order with heads behind 3 and 8.
+def test_rows_and_records_of_a_head_without_capacity():
+    # Its tunnels are down and keep their indices, rows and records; the order of the rounds with
+    # heads behind 3 and 8.
     g = twoh(0, 10)
     p = policy(g, [0, 1], 2, 2, LOSSY)
     r = p.replace(
         10, design_demand=10, outputs=ngc.OutputOptions(program=True, by_source=True)
     )
-    assert [t.entry_id for t in r.program.tunnels] == [1, 3]
+    assert [t.entry_id for t in r.program.tunnels] == [0, 1, 2, 3]
     assert source_rows(r) == [(0, 5, 5, 0, 5, 0), (1, 5, 5, 5, 0, 0)]
-    assert sorted(rec.entry_id for rec in p.records()) == [1, 3]
+    assert sorted(rec.entry_id for rec in p.records()) == [0, 1, 2, 3]
     assert [(t.entry_id, t.status, t.assigned, t.delivered) for t in r.by_tunnel] == [
+        (0, SMALL, 0, 0),
         (1, UP, 3, 3),
+        (2, SMALL, 0, 0),
         (3, UP, 2, 2),
     ]
     r = policy(graph([(0, 2, 3, 1), (1, 2, 8, 1)]), [0, 1], 2, 2).replace(
@@ -1327,17 +1274,17 @@ def test_optimized_one_source():
 
 def test_planned_only_on_t2():
     # The planned bandwidth is T2's alone: 0 on T1's tunnels, on a controller's paths (CentralizedTE,
-    # ShortestPaths OPTIMIZED) and on a supplied program's tunnels; Pinned over a T2 program keeps u.
+    # ShortestPaths OPTIMIZED) and on a supplied program's tunnels; Pinned over a T2 program keeps it.
     g = twoh(2, 10)
 
-    def planned(cfg, call):
+    def values(cfg, call):
         p = ngc.FlowPolicy(ngc.FlowLedger(g), [0, 1], 2, cfg)
         return [t.planned_bandwidth for t in call(p).program.tunnels]
 
     t1 = ngc.FlowPolicyConfig(
         routing=ngc.DistributedTE(ngc.TunnelCount(2)), admission=LOSSY
     )
-    assert planned(
+    assert values(
         t1,
         lambda p: p.replace(
             12,
@@ -1345,14 +1292,14 @@ def test_planned_only_on_t2():
             outputs=ngc.OutputOptions(program=True, by_source=True),
         ),
     ) == [0, 0, 0, 0]
-    assert planned(
+    assert values(
         GLOBAL,
         lambda p: p.place(12, outputs=ngc.OutputOptions(program=True, by_source=True)),
     ) == [0, 0]
     max_flow = ngc.FlowPolicyConfig(
         routing=ngc.ShortestPaths(allocation=ngc.RouteAllocation.OPTIMIZED)
     )
-    assert planned(
+    assert values(
         max_flow,
         lambda p: p.place(12, outputs=ngc.OutputOptions(program=True, by_source=True)),
     ) == [0, 0]
@@ -1366,33 +1313,29 @@ def test_planned_only_on_t2():
         ],
     )
     pinned = ngc.FlowPolicyConfig(routing=ngc.Pinned(supplied), admission=LOSSY)
-    assert planned(
+    assert values(
         pinned,
         lambda p: p.replace(4, outputs=ngc.OutputOptions(program=True, by_source=True)),
     ) == [0, 0]
     laid = (
         policy(g, [0, 1], 2, 2)
-        .replace(INF, outputs=ngc.OutputOptions(program=True, by_source=True))
+        .replace(8, outputs=ngc.OutputOptions(program=True, by_source=True))
         .program
     )
-    assert [t.planned_bandwidth for t in laid.tunnels] == [1, 1, 1, 1]
+    assert [t.planned_bandwidth for t in laid.tunnels] == [2, 2, 0, 2]
     replay = ngc.FlowPolicyConfig(routing=ngc.Pinned(laid), admission=LOSSY)
-    assert planned(
+    assert values(
         replay,
         lambda p: p.replace(4, outputs=ngc.OutputOptions(program=True, by_source=True)),
-    ) == [1, 1, 1, 1]
+    ) == [2, 2, 0, 2]
 
 
 def test_two_heads_equal_against_global():
-    # Heads behind 2 and 10 against the global optimum, N = 2: the common size 1, lossless
-    # bound 4; optimized CentralizedTE delivers 12 on the same network.
+    # Heads behind 2 and 10 with equal offers: head 0 limits both to 2, whatever is planned.
+    # Optimized CentralizedTE delivers 12 on the same network.
     g = twoh(2, 10)
     r = policy(g, [0, 1], 2, 2).replace(INF)
-    assert (
-        r.plan.max_bandwidth_per_tunnel,
-        r.plan.planned_bandwidth_per_tunnel,
-        r.call_delivered,
-    ) == (1, 1, 4)
+    assert (r.plan.total_planned_bandwidth, r.call_delivered) == (12, 4)
     assert (
         ngc.evaluate_demand(g, [0, 1], 2, ngc.EvaluationOptions(GLOBAL)).call_delivered
         == 12
@@ -1412,33 +1355,10 @@ def test_empty_roster_zero_design_forward_and_flags():
             r.program.sources,
             r.program.destinations,
         ) == (T.NO_ROUTE, (), (0,), (2,))
-        assert plan_tuple(r.plan) == (
-            2,
-            5,
-            (),
-            0,
-            (),
-            False,
-            Fraction(0),
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-        )
+        assert plan_tuple(r.plan) == (5, [], 0, 0, 0, 0, 0)
     r = policy(one10(), 0, 1, 2).replace(0, outputs=ngc.OutputOptions(program=True))
-    assert (
-        r.plan.planned_bandwidth_per_tunnel,
-        [t.planned_bandwidth for t in r.program.tunnels],
-        r.call_delivered,
-        r.termination,
-    ) == (
-        1,
-        [1, 1],
-        0,
-        T.COMPLETE,
-    )
+    assert (planned(r), routes(r)) == ([0, 0], [[0], [0]])
+    assert (r.call_delivered, r.termination) == (0, T.COMPLETE)
     g = graph(G1)
     p = policy(g, 0, 3, 16, LOSSY, headroom=True)
     first = p.replace(49152, outputs=ngc.OutputOptions(program=True))
@@ -1458,7 +1378,7 @@ def test_empty_roster_zero_design_forward_and_flags():
     q = policy(g, 0, 3, 16, headroom=True)
     q.replace(49152, outputs=ngc.OutputOptions(program=True))
     assert (
-        q.forward(INF, outputs=ngc.OutputOptions(program=True)).call_delivered == 46812
+        q.forward(INF, outputs=ngc.OutputOptions(program=True)).call_delivered == 43695
     )
     second = p.replace(
         49152, design_demand=8192, outputs=ngc.OutputOptions(program=True)
@@ -1467,14 +1387,8 @@ def test_empty_roster_zero_design_forward_and_flags():
         second.routes_changed,
         second.weights_changed,
         second.reservations_changed,
-    ) == (False, False, False)
-    assert (
-        first.plan.planned_bandwidth_per_tunnel,
-        second.plan.planned_bandwidth_per_tunnel,
-    ) == (
-        2925,
-        512,
-    )
+    ) == (True, False, False)
+    assert (planned(first)[0], planned(second)[0]) == (3072, 512)
 
 
 def test_no_certificates_and_plan_only_for_tunnels():
@@ -1569,7 +1483,7 @@ def test_zero_and_masked():
             outputs=ngc.OutputOptions(program=True, by_source=True),
         )
         assert r.termination == (T.COMPLETE if adm == LOSSY else T.EXHAUSTED)
-        assert (r.program.tunnels, p.records()) == ((), [])
+        assert [t.status for t in r.program.tunnels] == [SMALL] * 4
     p = policy(twoh(1, 100), [0, 1], 2, 16, LOSSY)
     assert (
         p.replace(
@@ -1584,13 +1498,13 @@ def test_zero_and_masked():
     )
     assert source_rows(
         p.forward(10, outputs=ngc.OutputOptions(program=True, by_source=True))
-    ) == [(0, 5, 5, 0, 5, 0), (1, 5, 5, 0, 5, 0)]
+    ) == [(0, 5, 5, 1, 0, 4), (1, 5, 5, 5, 0, 0)]
     for adm in (LOSSY, LOSSLESS):
         p = policy(one10(), 0, 1, 2, adm)
         r = p.replace(0, outputs=ngc.OutputOptions(program=True, by_source=True))
         assert (r.termination, [t.planned_bandwidth for t in r.program.tunnels]) == (
             T.COMPLETE,
-            [1, 1],
+            [0, 0],
         )
         assert [(rec.entry_id, rec.delivered) for rec in p.records()] == [
             (0, 0),
@@ -1634,7 +1548,7 @@ def test_capacity():
     hr16 = t2_config(16, headroom=True)
     assert (
         ngc.evaluate_demand(g, 0, 3, ngc.EvaluationOptions(hr16)).call_delivered
-        == 46812
+        == 16385
     )
     assert (
         ngc.evaluate_demand(
@@ -1647,13 +1561,13 @@ def test_capacity():
         ngc.evaluate_demand(
             g, 0, 3, ngc.EvaluationOptions(ly, design_demand=49152)
         ).call_delivered
-        == 47104
+        == 48128
     )
     assert (
         ngc.evaluate_demand(
             g, 0, 3, ngc.EvaluationOptions(ly, offer=49152)
         ).call_delivered
-        == 47104
+        == 48128
     )
     with pytest.raises(
         ValueError,
@@ -1741,7 +1655,7 @@ def test_lossy_offer_rule(design, offered):
 
 def test_edge_failures():
     # Every allowed link is a candidate; deleting head 0's zero link
-    # removes it from the roster (a negative loss).
+    # removes it from the roster (a negative loss), and head 1 gets the whole design.
     g = twoh(0, 10)
     s = ngc.evaluate_edge_failures(
         g, [0, 1], 2, ngc.EvaluationOptions(t2_config(2), design_demand=10)
@@ -1773,47 +1687,33 @@ def test_ranges():
         == 36893488147419103248
     )
     onemax = graph([(0, 1, L62 - 1, 1)])
-    r = policy(onemax, 0, 1, 1, headroom=True).replace(INF)
-    assert (
-        r.plan.max_bandwidth_per_tunnel,
-        r.plan.planned_bandwidth_per_tunnel,
-        r.plan.total_planned_bandwidth,
-    ) == (
-        L62 - 1,
-        L62 - 1,
-        L62 - 1,
-    )
+    r = policy(onemax, 0, 1, 1, headroom=True).replace(INF, outputs=PROGRAM)
+    assert (planned(r), r.plan.total_planned_bandwidth) == ([L62 - 1], L62 - 1)
     assert (r.plan.headroom_penalty, r.plan.max_lossless_offer, r.call_delivered) == (
         2**32,
         L62 - 1,
         L62 - 1,
     )
     fan = graph([(h, 4, 2**60 - 1, 1) for h in range(4)])
-    r = policy(fan, [0, 1, 2, 3], 4, 16).replace(INF)
-    assert (
-        r.plan.max_bandwidth_per_tunnel,
-        r.plan.total_planned_bandwidth,
-        r.plan.max_lossless_offer,
-    ) == (
-        2**56 - 1,
-        L62 - 64,
+    r = policy(fan, [0, 1, 2, 3], 4, 16).replace(INF, design_demand=L62 - 1)
+    # The shares of the heads are 2^60, 2^60, 2^60 and 2^60 - 1, so three of them lack a unit.
+    assert [h.design_demand for h in r.plan.by_head] == [2**60] * 3 + [2**60 - 1]
+    assert (r.plan.total_planned_bandwidth, r.plan.max_lossless_offer) == (
+        L62 - 4,
         L62 - 4,
     )
     dead = graph([(h, 101, 0, 1) for h in range(100)] + [(100, 101, 2**61, 1)])
     r = policy(dead, list(range(101)), 101, 2, up_to=True).replace(INF)
-    assert (
-        r.plan.tunnels_per_head,
-        r.plan.max_lossless_offer,
-        r.plan.heads_with_capacity,
-    ) == (1, 0, (100,))
+    assert heads(r.plan) == [
+        *((h, INF, 1, 0, 0) for h in range(100)),
+        (100, INF, 1, 1, 2**61),
+    ]
+    assert r.plan.max_lossless_offer == 0
     r = policy(dead, list(range(101)), 101, 1, LOSSY).replace(101)
     assert (r.call_delivered, r.call_source_drops) == (1, 100)
     costmax = graph([(0, 1, 10000, L62 - 1)])
     r = policy(costmax, 0, 1, 10000, headroom=True).replace(INF, design_demand=10000)
-    assert (r.plan.max_bandwidth_per_tunnel, r.plan.planned_bandwidth_per_tunnel) == (
-        1,
-        1,
-    )
+    assert heads(r.plan) == [(0, 10000, 10000, 10000, 10000)]
     assert r.plan.total_tunnel_cost == 10000 * (L62 - 1) == 46116860184273879030000
     assert (
         r.plan.headroom_penalty
@@ -1841,121 +1741,47 @@ def _random_case(rng):
 
 def test_property():
     rng = random.Random(20261019)
-    mark_rng = random.Random(20261020)
-    laid = optimal = bounds = lossy_cmp = upto = live_all = 0
+    lossy_cmp = short = several = 0
     for trial in range(300):
         n, rows_ = _random_case(rng)
-        marks = [i for i in range(len(rows_)) if mark_rng.random() < 0.3]
-        g = headroom_graph(n, rows_, marks)
-        input_positions = g.input_positions().tolist()
-        edges = [rows_[i] for i in input_positions]
-        exempt = {e for e, i in enumerate(input_positions) if i in marks}
+        g = build(n, rows_)
+        edges = [rows_[i] for i in g.input_positions().tolist()]
         sources = sorted(rng.sample(range(n - 1), rng.randint(1, min(2, n - 1))))
-        dests = [n - 1]
-        mask = eligibility = None
-        if rng.random() < 0.3:
-            xe = [rng.randrange(len(rows_))]
-            mask, eligibility = ([], xe), g.eligibility(excluded_edges=xe)
+        banned = [rng.randrange(len(rows_))] if rng.random() < 0.3 else []
+        eligibility = g.eligibility(excluded_edges=banned)
         caps = [c for _, _, c, _ in edges]
-        free = [rng.randint(0, c) for c in caps] if rng.random() < 0.4 else list(caps)
-        hr = rng.random() < 0.5
-        N = rng.randint(1, 3)
-        up = rng.random() < 0.3
-        D = rng.choice([None, rng.randint(0, 14)])
-        fg = ngc.FlowLedger(g, free)
-        p = ngc.FlowPolicy(
-            fg, sources, dests, t2_config(N, headroom=hr, up_to=up), eligibility
-        )
-        r = p.replace(
-            INF,
-            design_demand=INF if D is None else D,
-            outputs=ngc.OutputOptions(program=True),
-        )
-        want = orc.t2(
-            edges,
-            sources,
-            dests,
-            N,
-            D,
-            up_to=up,
-            V=free,
-            mask=mask,
-            headroom=hr,
-            exempt=exempt,
-            inputs=input_positions,
-        )
-        where = (trial, rows_, sources, free, N, up, D, hr, mask, marks)
-        pl = r.plan
-        assert (
-            pl.tunnels_per_head,
-            list(pl.heads_with_capacity),
-            pl.max_bandwidth_per_tunnel,
-            pl.max_fractional_bandwidth_per_tunnel,
-        ) == (
-            want.count,
-            want.live,
-            want.U,
-            want.fluid,
-        ), where
-        assert (pl.planned_bandwidth_per_tunnel, pl.insufficient_resolution) == (
-            want.u,
-            want.insufficient,
-        ), where
-        got = [(t.entry_id, t.head, list(t.edges)) for t in r.program.tunnels]
-        assert got == [(t.index, t.head, t.path) for t in want.tunnels], where
-        assert (pl.total_tunnel_cost, pl.headroom_penalty if hr else 0) == (
-            want.J,
-            want.phi,
-        ), where
-        assert pl.max_lossless_offer == want.F == r.call_delivered, where
-        laid += 1
-        if want.U:
-            # U maximal: U + 1 does not fit; J then Phi minimal over every count vector at u.
-            ok = orc.allowed(edges, mask)
-            k = want.count
-            assert not orc.t2_fits(
-                edges, ok, want.roster, want.live, dests, k, Fraction(want.U + 1), free
-            ), where
-            best = orc.t2_best_objectives(
-                edges, ok, want.live, dests, k, want.u, free, hr, exempt
-            )
-            assert (want.J, want.phi) == best, where
-            optimal += 1
-            K = len(want.live) * k
-            if want.u == want.U and want.live == want.roster:
-                # The remainder bound 0 <= F - K U < K.
-                assert 0 <= want.F - K * want.U < K, where
-                bounds += 1
-        if up:
-            upto += 1
-        if want.live and want.live == want.roster:
-            live_all += 1
-        # Lossy: the oracle's loss rule, conservation, the layout independent of the offer.
+        free = [rng.randint(0, c) for c in caps] if rng.random() < 0.4 else caps
+        hr, up = rng.random() < 0.5, rng.random() < 0.3
+        N, D = rng.randint(1, 3), rng.choice([None, rng.randint(0, 14)])
         offer = rng.randint(0, 14)
-        lp = ngc.FlowPolicy(
-            ngc.FlowLedger(g, free),
-            sources,
-            dests,
-            t2_config(N, LOSSY, hr, up),
-            eligibility,
-        )
-        lr = lp.replace(
-            offer,
-            design_demand=INF if D is None else D,
-            outputs=ngc.OutputOptions(program=True),
-        )
-        assert [(t.entry_id, list(t.edges)) for t in lr.program.tunnels] == [
-            (a, c) for a, _, c in got
-        ], where
+        where = (trial, rows_, sources, banned, free, N, up, D, hr, offer)
+        pairs, want = reference(
+            edges, sources, n - 1, N, D, free,
+            up_to=up, headroom=hr, banned=frozenset(banned),
+        )  # fmt: skip
+
+        r, lr = (
+            policy(
+                g, sources, n - 1, N, admission, ngc.FlowLedger(g, free), eligibility, hr, up
+            ).replace(amount, design_demand=INF if D is None else D, outputs=PROGRAM)
+            for admission, amount in ((LOSSLESS, INF), (LOSSY, offer))
+        )  # fmt: skip
+        tunnels = check_layout(edges, r, pairs, want)
+        roster = [pair.head for pair in pairs]
+        if roster:
+            bound = orc.lossless_bound(edges, roster, tunnels, free)
+            assert r.plan.max_lossless_offer == bound == r.call_delivered, where
+        short += D is not None and r.plan.total_planned_bandwidth < D
+        several += len(roster) > 1
+        # Lossy: the oracle's loss rule, conservation, the layout independent of the offer.
+        check_layout(edges, lr, pairs, want)
         assert (
             lr.offered
             == lr.source_drops + sum(x for _, x in lr.edge_drops) + lr.delivered
         ), where
-        if want.roster:
+        if roster:
             try:
-                delivered, lost, per, _ = orc.lossy(
-                    edges, want.roster, want.tunnels, offer, free
-                )
+                delivered, lost, per, _ = orc.lossy(edges, roster, tunnels, offer, free)
             except AssertionError:
                 continue
             assert (lr.call_delivered, lr.call_source_drops) == (delivered, lost), where
@@ -1963,21 +1789,7 @@ def test_property():
                 (t.assigned, t.delivered, t.total_edge_drops) for t in lr.by_tunnel
             ] == per, where
             lossy_cmp += 1
-    assert (
-        laid > 250
-        and optimal > 120
-        and bounds > 40
-        and lossy_cmp > 150
-        and upto > 50
-        and live_all > 100
-    ), (
-        laid,
-        optimal,
-        bounds,
-        lossy_cmp,
-        upto,
-        live_all,
-    )
+    assert lossy_cmp > 150 and short > 50 and several > 50, (lossy_cmp, short, several)
 
 
 # ---------------------------------------------------------------- Python allocation failures
@@ -2033,8 +1845,8 @@ print("failures", k)
     "getter",
     [
         "r.plan",
-        "r.plan.max_fractional_bandwidth_per_tunnel",
-        "r.plan.heads_with_capacity",
+        "r.plan.by_head",
+        "r.plan.by_head[0].design_demand",
         "r.plan.total_tunnel_cost",
         "r.plan.headroom_penalty",
         "r.program.tunnels",

@@ -45,9 +45,13 @@ PUBLIC = {
     "replay_forwarding",
     "Claim",
     "LspSet",
+    "PlacedLspSet",
+    "LspSetPlacement",
     "PriorityPlacement",
+    "place_lsp_sets",
     "place_priority",
     "TunnelFlow",
+    "HeadPlan",
     "TunnelPlan",
     "FlowPolicyConfig",
     "OutputOptions",
@@ -570,11 +574,7 @@ def test_t2_members():
         gl, "source_allocation", "support", "tunnel_count", "prefer_headroom"
     )
     for name in (
-        "heads_with_capacity",
-        "insufficient_resolution",
-        "max_fractional_bandwidth_per_tunnel",
-        "max_bandwidth_per_tunnel",
-        "planned_bandwidth_per_tunnel",
+        "by_head",
         "total_planned_bandwidth",
         "total_tunnel_cost",
         "headroom_penalty",
@@ -609,6 +609,7 @@ def test_repr_labels_name_current_attributes():
         ("PredecessorDAG", "entries"),
         ("SpfResult", "dag_entries"),
         ("Pinned", "tunnels"),
+        ("TunnelPlan", "heads"),
     }
     g = ngc.Graph(4, [0, 0, 1, 2], [1, 2, 3, 3], [8, 8, 8, 8], [1, 1, 1, 1], 1.0)
     cfg = ngc.FlowPolicyConfig(
@@ -662,7 +663,11 @@ def test_repr_labels_name_current_attributes():
             assert (name, label) in counts or hasattr(type(obj), label), (text, label)
     # Check exact field labels in each representation.
     assert repr(r).startswith("PlacementResult(call_delivered=4, termination=")
-    assert repr(r.plan) == "TunnelPlan(tunnels_per_head=2, total_reserved_bandwidth=4)"
+    assert repr(r.plan) == "TunnelPlan(heads=1, total_reserved_bandwidth=4)"
+    assert (
+        repr(r.plan.by_head[0])
+        == "HeadPlan(head=0, tunnel_count=2, tunnels_up=2, bandwidth=4)"
+    )
     assert repr(r.program.tunnels[0]).startswith("Tunnel(entry_id=0, ")
     assert repr(r.by_tunnel[0]).startswith("TunnelFlow(entry_id=0, ")
     assert repr(p.records()[0]).startswith("FlowRecord(flow_id=(")

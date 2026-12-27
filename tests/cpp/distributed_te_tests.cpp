@@ -299,7 +299,9 @@ TEST(T1Setup, RoundOrder) {
   EXPECT_EQ(heads, v({0, 1, 0, 1}));
   EXPECT_EQ(indices, (std::vector<std::int32_t> {0, 1, 2, 3}));
   EXPECT_EQ(locals, (std::vector<std::int32_t> {0, 0, 1, 1}));
-  EXPECT_EQ(split.plan->design_by_head, (std::vector<std::pair<NodeId, Counter128>> {{0, {0, 3}}, {1, {0, 2}}}));
+  ASSERT_EQ(split.plan->by_head.size(), 2U);
+  EXPECT_EQ(split.plan->by_head[0].design_demand, (Counter128 {0, 3}));
+  EXPECT_EQ(split.plan->by_head[1].design_demand, (Counter128 {0, 2}));
   EXPECT_EQ(requests(*p->replace(10, 10, OutputOptions {.program = true}).program), (Amounts {3, 3, 2, 2}));
 }
 
@@ -424,14 +426,16 @@ TEST(T1Setup, OtherOwnersHolds) {
 }
 
 // TWOH(10, 10), N = 2, D = 10 with node 0 masked: the roster is [1] (requests 5, 5,
-// design_by_head ((1, 10))); source 0 keeps a zero by_source row (Lossy: offered 0).
+// all of the design for head 1); source 0 keeps a zero by_source row (Lossy: offered 0).
 TEST(T1Setup, MaskedSource) {
   const auto g = twoh(10, 10);
   const auto mask = g->eligibility(std::vector<NodeId> {0}, {});
   auto p = make(g, {0, 1}, {2}, t1(2, LOSSY), &mask);
   const auto r = p->replace(10, 10, OutputOptions {.program = true, .by_source = true});
   EXPECT_EQ(requests(*r.program), (Amounts {5, 5}));
-  EXPECT_EQ(r.plan->design_by_head, (std::vector<std::pair<NodeId, Counter128>> {{1, {0, 10}}}));
+  ASSERT_EQ(r.plan->by_head.size(), 1U);
+  EXPECT_EQ(r.plan->by_head[0].head, 1);
+  EXPECT_EQ(r.plan->by_head[0].design_demand, (Counter128 {0, 10}));
   EXPECT_EQ(source_rows(r), (std::vector<SourceRow> {{0, 0, 0, 0, 0, 0}, {1, 10, 10, 10, 0, 0}}));
   EXPECT_EQ(vec(r.program->sources()), v({0, 1}));
 }
@@ -558,9 +562,8 @@ TEST(T1Operations, ContractCall) {
   EXPECT_EQ(r.call_delivered, 6);
   EXPECT_EQ(r.call_source_drops, 6);
   EXPECT_EQ(r.plan->total_reserved_bandwidth, 6);
-  EXPECT_EQ(r.plan->tunnels_per_head, 2);
   EXPECT_EQ(r.plan->design_demand, (Counter128 {0, 12}));
-  EXPECT_EQ(r.plan->design_by_head, (std::vector<std::pair<NodeId, Counter128>> {{0, {0, 6}}, {1, {0, 6}}}));
+  EXPECT_EQ(r.plan->by_head, (std::vector<HeadPlan> {{0, Counter128 {0, 6}, 2, 0, 0}, {1, Counter128 {0, 6}, 2, 2, 6}}));
   EXPECT_EQ(*r.edge_reservations, (Amounts {0, 6}));
   EXPECT_EQ(rows(r), (Rows {{0, 0, NB, 0, 0, 0}, {1, 1, UP, 3, 3, 0}, {2, 0, NB, 0, 0, 0}, {3, 1, UP, 3, 3, 0}}));
   EXPECT_EQ(source_rows(r), (std::vector<SourceRow> {{0, 6, 6, 0, 6, 0}, {1, 6, 6, 6, 0, 0}}));
@@ -651,7 +654,7 @@ TEST(T1Operations, InfiniteOffer) {
 }
 
 // EMPTY (node 0 has no edge), N = 2: replace(5, 5) Lossy is NO_ROUTE with the empty
-// program (sources (0,), destinations (2,), no tunnel), the plan (count 2, design 5, no head, no
+// program (sources (0,), destinations (2,), no tunnel), the plan (design 5, no head, no
 // hold), the 5 lost outside every row; replace(0, 5), evaluate(0, 5) and forward(0) are Complete.
 TEST(T1Operations, EmptyRoster) {
   const auto g = ordered(3, {{1, 2, 5, 1}});
@@ -662,7 +665,7 @@ TEST(T1Operations, EmptyRoster) {
   EXPECT_EQ(vec(r.program->sources()), v({0}));
   EXPECT_EQ(vec(r.program->destinations()), v({2}));
   EXPECT_TRUE(r.program->tunnels().empty());
-  EXPECT_TRUE(r.plan == (TunnelPlan {2, Counter128 {0, 5}, {}, 0}));
+  EXPECT_TRUE(r.plan == (TunnelPlan {Counter128 {0, 5}, {}, 0}));
   EXPECT_EQ(r.call_source_drops, 5);
   EXPECT_EQ(source_rows(r), (std::vector<SourceRow> {{0, 0, 0, 0, 0, 0}}));
   EXPECT_TRUE(p->records().empty());

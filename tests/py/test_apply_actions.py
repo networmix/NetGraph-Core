@@ -550,7 +550,7 @@ def test_single_path_service_bound():
     ):
         a = World(g).add(0, 3, t2(LL), mask)
         r = a.replace(9, design_demand=1, outputs=ALL)
-        assert r.plan.planned_bandwidth_per_tunnel == (1 if width else 0)
+        assert r.plan.total_planned_bandwidth == (1 if width else 0)
         assert r.call_delivered == width and r.edge_flows.tolist() == loads
 
     # The cheap path has width 4; the other has width 6. Both carry more than their design.
@@ -565,10 +565,10 @@ def test_single_path_service_bound():
             assert r.call_delivered == width and r.edge_flows.tolist() == loads
             if model is t1:
                 assert r.edge_reservations.tolist() == holds
-                assert r.plan.planned_bandwidth_per_tunnel is None
+                assert r.plan.total_planned_bandwidth is None
             else:
                 assert r.edge_reservations.tolist() == [0, 0, 0, 0]
-                assert r.plan.planned_bandwidth_per_tunnel == design
+                assert r.plan.total_planned_bandwidth == design
 
 
 def test_earlier_actions_are_served_first():

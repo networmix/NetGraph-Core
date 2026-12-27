@@ -18,6 +18,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <numeric>
 #include <optional>
 #include <set>
 #include <string>
@@ -368,9 +369,8 @@ struct T2In {
 };
 struct T2Out {
   TunnelPlan plan;
-  Ints counts;
+  Amounts planned;
   Routes paths;
-  std::vector<std::int32_t> entry_ids;
   Amount delivered {0};  // Lossless: the design's delivery (the design, or the bound without one)
   Amount lossy_delivery {0};
   Amount lossy_source_drops {0};
@@ -391,12 +391,9 @@ T2Out t2(const T2In& in) {
   T2Out out;
   out.plan = *r.plan;
   out.delivered = r.call_delivered;
-  out.counts.assign(n.m(), 0);
   for (const auto& t : r.program->tunnels()) {
-    const Ints ps = n.positions(*t.edges);
-    for (auto e : ps) ++out.counts[static_cast<std::size_t>(e)];
-    out.paths.push_back(ps);
-    out.entry_ids.push_back(t.entry_id);
+    out.planned.push_back(t.planned_bandwidth);
+    out.paths.push_back(t.edges ? n.positions(*t.edges) : Ints {});
   }
   if (in.lossy_offer.has_value()) {
     auto ly = policy(n, in.heads, in.destinations, {cte, LY}, mask, ledger_of(n, in.cap));
@@ -406,7 +403,6 @@ T2Out t2(const T2In& in) {
   }
   return out;
 }
-std::pair<Amount, Amount> fraction(Amount num, Amount den = 1) { return {num, den}; }
 Counter128 c128(std::uint64_t x) { return Counter128 {0, x}; }
 
 // ---------------------------------------------------------------- programs of explicit routes
@@ -1380,18 +1376,13 @@ TEST(ContractExamples, T1_split) {
 
 // ================================================================ T2
 
-void expect_t2_core(const T2Out& r, Amount U, const Ints& counts, std::pair<Amount, Amount> fluid, Amount max_lossless) {
-  EXPECT_EQ(r.plan.max_bandwidth_per_tunnel, U);
-  EXPECT_EQ(r.counts, counts);
-  EXPECT_EQ(r.plan.max_fractional_bandwidth_per_tunnel, fluid);
+// The planned units and the path of every tunnel in program order (an empty path: not set up), and
+// the largest offer that the tunnels carry whole.
+void expect_t2(const T2Out& r, const Amounts& planned, const Routes& paths, Amount max_lossless) {
+  EXPECT_EQ(r.planned, planned);
+  EXPECT_EQ(r.paths, paths);
+  EXPECT_EQ(r.plan.total_planned_bandwidth, std::accumulate(planned.begin(), planned.end(), Amount {0}));
   EXPECT_EQ(r.plan.max_lossless_offer, max_lossless);
-}
-Routes repeat(const Routes& parts, const std::vector<int>& times) {
-  Routes out;
-  for (std::size_t i = 0; i < parts.size(); ++i) {
-    for (int t = 0; t < times[i]; ++t) out.push_back(parts[i]);
-  }
-  return out;
 }
 
 TEST(ContractExamples, C_G1) {
@@ -1399,24 +1390,23 @@ TEST(ContractExamples, C_G1) {
   in.prefer_headroom = true;
   in.lossy_offer = 49152;
   const auto r = t2(in);
-  expect_t2_core(r, 2925, {2, 14, 2, 14}, fraction(20480, 7), 46812);
-  EXPECT_EQ(r.lossy_delivery, 47104);
-  EXPECT_EQ(r.paths, repeat({{0, 2}, {1, 3}}, {2, 14}));
-  EXPECT_EQ(r.plan.headroom_penalty, c128(73610035200));
-  EXPECT_EQ(r.plan.total_planned_bandwidth, 46800);
+  expect_t2(r, {3072, 3072, 3072, 3072, 3072, 3072, 3072, 3072, 3072, 3072, 3072, 3072, 3072, 3072, 3072, 2048},
+            {{1, 3}, {1, 3}, {1, 3}, {1, 3}, {0, 2}, {1, 3}, {1, 3}, {1, 3}, {1, 3}, {1, 3}, {0, 2}, {1, 3}, {1, 3}, {1, 3}, {1, 3}, {0, 2}}, 43695);
   EXPECT_EQ(r.plan.total_tunnel_cost, c128(32));
-  EXPECT_EQ(r.plan.planned_bandwidth_per_tunnel, 2925);
+  EXPECT_EQ(r.plan.headroom_penalty, c128(76879914588));
+  EXPECT_EQ(r.lossy_delivery, 48128);
+  EXPECT_EQ(r.lossy_source_drops, 0);
+  EXPECT_EQ(r.plan.by_head, (std::vector<HeadPlan> {{0, c128(49152), 16, 16, 48128}}));
 }
 TEST(ContractExamples, C_G1_finite) {
   T2In in {kG1, v({0}), v({3}), 16, 8192};
   in.prefer_headroom = true;
   const auto r = t2(in);
-  expect_t2_core(r, 2925, {2, 14, 2, 14}, fraction(20480, 7), 46812);
-  EXPECT_EQ(r.paths, repeat({{0, 2}, {1, 3}}, {2, 14}));
-  EXPECT_EQ(r.plan.headroom_penalty, c128(12884901876));
-  EXPECT_EQ(r.plan.total_planned_bandwidth, 8192);
+  expect_t2(r, {512, 512, 512, 512, 512, 512, 512, 512, 512, 512, 512, 512, 512, 512, 512, 512},
+            {{1, 3}, {1, 3}, {1, 3}, {1, 3}, {0, 2}, {1, 3}, {1, 3}, {1, 3}, {1, 3}, {1, 3}, {0, 2}, {1, 3}, {1, 3}, {1, 3}, {1, 3}, {1, 3}}, 46812);
   EXPECT_EQ(r.plan.total_tunnel_cost, c128(32));
-  EXPECT_EQ(r.plan.planned_bandwidth_per_tunnel, 512);
+  EXPECT_EQ(r.plan.headroom_penalty, c128(12884901876));
+  EXPECT_EQ(r.plan.by_head, (std::vector<HeadPlan> {{0, c128(8192), 16, 16, 8192}}));
 }
 TEST(ContractExamples, C_G4) {
   std::vector<InEdge> e;
@@ -1426,260 +1416,242 @@ TEST(ContractExamples, C_G4) {
   in.prefer_headroom = true;
   in.lossy_offer = 61440;
   const auto r = t2(in);
-  Ints counts(30, 1);
-  counts[0] = 2;
-  counts[15] = 2;
-  expect_t2_core(r, 2048, counts, fraction(2048), 32768);
-  EXPECT_EQ(r.plan.planned_bandwidth_per_tunnel, 2048);
-  Routes paths = {{0, 15}, {0, 15}};
-  for (std::int64_t i = 1; i < 15; ++i) paths.push_back({i, 15 + i});
-  EXPECT_EQ(r.paths, paths);
-  EXPECT_EQ(r.lossy_delivery, 57856);
-  EXPECT_EQ(r.plan.headroom_penalty, c128(73014444032));
-  EXPECT_EQ(r.plan.total_planned_bandwidth, 32768);
+  expect_t2(r, {3840, 3840, 3840, 3840, 3840, 3840, 3840, 3840, 3840, 3840, 3840, 3840, 3840, 3840, 3840, 256},
+            {{0, 15}, {1, 16}, {2, 17}, {3, 18}, {4, 19}, {5, 20}, {6, 21}, {7, 22}, {8, 23}, {9, 24}, {10, 25}, {11, 26}, {12, 27}, {13, 28}, {14, 29}, {0, 15}}, 32768);
   EXPECT_EQ(r.plan.total_tunnel_cost, c128(32));
+  EXPECT_EQ(r.plan.headroom_penalty, c128(129385889792));
+  EXPECT_EQ(r.lossy_delivery, 57856);
+  EXPECT_EQ(r.lossy_source_drops, 0);
+  EXPECT_EQ(r.plan.by_head, (std::vector<HeadPlan> {{0, c128(61440), 16, 16, 57856}}));
 }
 TEST(ContractExamples, C_equal) {
   T2In in {{{0, 2, 3, 1}, {1, 2, 8, 1}}, v({0, 1}), v({2}), 2, 6};
   in.prefer_headroom = true;
   const auto r = t2(in);
-  expect_t2_core(r, 1, {2, 2}, fraction(3, 2), 6);
-  EXPECT_EQ(r.paths, (Routes {{0}, {1}, {0}, {1}}));
-  EXPECT_EQ(r.plan.headroom_penalty, c128(5905580031));
-  EXPECT_EQ(r.plan.total_planned_bandwidth, 4);
+  expect_t2(r, {2, 2, 1, 1},
+            {{0}, {1}, {0}, {1}}, 6);
   EXPECT_EQ(r.plan.total_tunnel_cost, c128(4));
-  EXPECT_EQ(r.plan.planned_bandwidth_per_tunnel, 1);
+  EXPECT_EQ(r.plan.headroom_penalty, c128(9842633386));
+  EXPECT_EQ(r.plan.by_head, (std::vector<HeadPlan> {{0, c128(3), 2, 2, 3}, {1, c128(3), 2, 2, 3}}));
 }
 TEST(ContractExamples, C_finite_cost) {
   T2In in {{{0, 1, 2, 1}, {0, 1, 10, 2}}, v({0}), v({1}), 2, 2};
   in.prefer_headroom = true;
   const auto r = t2(in);
-  expect_t2_core(r, 5, {2, 0}, fraction(5), 2);
-  EXPECT_EQ(r.paths, (Routes {{0}, {0}}));
-  EXPECT_EQ(r.plan.headroom_penalty, c128(6442450944));
-  EXPECT_EQ(r.plan.total_planned_bandwidth, 2);
+  expect_t2(r, {1, 1},
+            {{0}, {0}}, 2);
   EXPECT_EQ(r.plan.total_tunnel_cost, c128(2));
-  EXPECT_EQ(r.plan.planned_bandwidth_per_tunnel, 1);
+  EXPECT_EQ(r.plan.headroom_penalty, c128(6442450944));
+  EXPECT_EQ(r.plan.by_head, (std::vector<HeadPlan> {{0, c128(2), 2, 2, 2}}));
 }
 TEST(ContractExamples, C_G10_0) {
   T2In in {kG10, v({0}), v({3}), 16, 49152};
   in.prefer_headroom = true;
   in.cap = Amounts {40960, 40960, 24576, 40960, 40960, 16384, 40960, 40960, 20480, 40960, 40960, 24576, 40960, 40960, 16384, 40960, 40960, 20480};
   const auto r = t2(in);
-  expect_t2_core(r, 6144, {4, 4, 8, 0, 4, 0, 0, 4, 0, 0, 0, 0, 4, 0, 0, 0, 4, 0}, fraction(6144), 49160);
-  EXPECT_EQ(r.paths, repeat({{0, 4, 7}, {1, 16, 12}, {2}}, {4, 4, 8}));
-  EXPECT_EQ(r.plan.headroom_penalty, c128(38654705652));
-  EXPECT_EQ(r.plan.total_planned_bandwidth, 49152);
+  expect_t2(r, {3072, 3072, 3072, 3072, 3072, 3072, 3072, 3072, 3072, 3072, 3072, 3072, 3072, 3072, 3072, 3072},
+            {{2}, {2}, {2}, {2}, {2}, {2}, {2}, {2}, {0, 4, 7}, {1, 16, 12}, {0, 4, 7}, {1, 16, 12}, {0, 4, 7}, {1, 16, 12}, {0, 4, 7}, {1, 16, 12}}, 49152);
   EXPECT_EQ(r.plan.total_tunnel_cost, c128(40));
-  EXPECT_EQ(r.plan.planned_bandwidth_per_tunnel, 3072);
+  EXPECT_EQ(r.plan.headroom_penalty, c128(38654705652));
+  EXPECT_EQ(r.plan.by_head, (std::vector<HeadPlan> {{0, c128(49152), 16, 16, 49152}}));
 }
 TEST(ContractExamples, C_G10_1) {
   T2In in {kG10, v({1}), v({4}), 16, 49152};
   in.prefer_headroom = true;
   in.cap = Amounts {28672, 28672, 0, 40960, 28672, 16384, 40960, 28672, 20480, 40960, 40960, 24576, 28672, 40960, 16384, 40960, 28672, 20480};
   const auto r = t2(in);
-  expect_t2_core(r, 4096, {0, 6, 0, 6, 5, 5, 0, 5, 0, 0, 5, 0, 0, 0, 0, 0, 6, 0}, fraction(4096), 52431);
-  EXPECT_EQ(r.paths, repeat({{3, 1, 16}, {4, 7, 10}, {5}}, {6, 5, 5}));
-  EXPECT_EQ(r.plan.total_planned_bandwidth, 49152);
+  expect_t2(r, {3072, 3072, 3072, 3072, 3072, 3072, 3072, 3072, 3072, 3072, 3072, 3072, 3072, 3072, 3072, 3072},
+            {{5}, {5}, {5}, {5}, {5}, {3, 1, 16}, {4, 7, 10}, {3, 1, 16}, {4, 7, 10}, {3, 1, 16}, {4, 7, 10}, {3, 1, 16}, {4, 7, 10}, {3, 1, 16}, {4, 7, 10}, {3, 1, 16}}, 52420);
   EXPECT_EQ(r.plan.total_tunnel_cost, c128(43));
-  EXPECT_EQ(r.plan.planned_bandwidth_per_tunnel, 3072);
+  EXPECT_EQ(r.plan.headroom_penalty, c128(75215614759));
+  EXPECT_EQ(r.plan.by_head, (std::vector<HeadPlan> {{1, c128(49152), 16, 16, 49152}}));
 }
 TEST(ContractExamples, C_G10_2) {
   T2In in {kG10, v({2}), v({5}), 16, 49152};
   in.prefer_headroom = true;
   in.cap = Amounts {28672, 10240, 0, 22528, 13312, 1024, 40960, 13312, 20480, 40960, 25600, 24576, 28672, 40960, 16384, 40960, 10240, 20480};
   const auto r = t2(in);
-  expect_t2_core(r, 2560, {0, 4, 0, 4, 0, 0, 4, 4, 8, 0, 4, 0, 0, 4, 0, 0, 0, 0}, fraction(2560), 40960);
-  EXPECT_EQ(r.paths, repeat({{6, 3, 1}, {7, 10, 13}, {8}}, {4, 4, 8}));
-  EXPECT_EQ(r.plan.total_planned_bandwidth, 40960);
-  EXPECT_EQ(r.plan.total_tunnel_cost, c128(40));
-  EXPECT_EQ(r.plan.planned_bandwidth_per_tunnel, 2560);
+  expect_t2(r, {3072, 3072, 3072, 3072, 3072, 3072, 3072, 3072, 3072, 3072, 3072, 3072, 3072, 2048, 1024, 1024},
+            {{8}, {8}, {8}, {8}, {8}, {8}, {7, 10, 13}, {6, 3, 1}, {7, 10, 13}, {6, 3, 1}, {7, 10, 13}, {6, 3, 1}, {7, 10, 13}, {8}, {6, 3, 1}, {7, 10, 13}}, 40967);
+  EXPECT_EQ(r.plan.total_tunnel_cost, c128(41));
+  EXPECT_EQ(r.plan.headroom_penalty, c128(83859236442));
+  EXPECT_EQ(r.plan.by_head, (std::vector<HeadPlan> {{2, c128(49152), 16, 16, 44032}}));
 }
-// The plan's alg-internal supply budget (21) is no public field; every public one is checked.
 TEST(ContractExamples, T2_dead_head) {
   T2In in {{{0, 2, 0, 1}, {1, 2, 10, 1}}, v({0, 1}), v({2}), 2, 10};
   in.prefer_headroom = true;
   in.lossy_offer = 10;
   const auto r = t2(in);
-  EXPECT_EQ(r.entry_ids, (std::vector<std::int32_t> {1, 3}));
-  EXPECT_EQ(r.plan.design_by_head, (std::vector<std::pair<NodeId, Counter128>> {{0, {0, 5}}, {1, {0, 5}}}));
-  EXPECT_EQ(r.plan.heads_with_capacity, std::optional<std::vector<NodeId>>(v({1})));
-  expect_t2_core(r, 5, {0, 2}, fraction(5), 0);
-  EXPECT_EQ(r.plan.planned_bandwidth_per_tunnel, 3);
-  EXPECT_EQ(r.paths, (Routes {{1}, {1}}));
-  EXPECT_EQ(r.plan.total_planned_bandwidth, 6);
+  expect_t2(r, {0, 3, 0, 2},
+            {{}, {1}, {}, {1}}, 0);
   EXPECT_EQ(r.plan.total_tunnel_cost, c128(2));
-  EXPECT_EQ(r.plan.headroom_penalty, c128(3865470565));
+  EXPECT_EQ(r.plan.headroom_penalty, c128(3435973836));
   EXPECT_EQ(r.lossy_delivery, 5);
   EXPECT_EQ(r.lossy_source_drops, 5);
+  EXPECT_EQ(r.plan.by_head, (std::vector<HeadPlan> {{0, c128(5), 2, 0, 0}, {1, c128(5), 2, 2, 5}}));
 }
 TEST(ContractExamples, T2_two_heads_equal) {
   T2In in {{{0, 2, 2, 1}, {1, 2, 10, 1}}, v({0, 1}), v({2}), 2};
   in.prefer_headroom = true;
   const auto r = t2(in);
-  EXPECT_EQ(r.entry_ids, (std::vector<std::int32_t> {0, 1, 2, 3}));
-  EXPECT_TRUE(r.plan.design_by_head.empty());
-  expect_t2_core(r, 1, {2, 2}, fraction(1), 4);
-  EXPECT_EQ(r.plan.planned_bandwidth_per_tunnel, 1);
-  EXPECT_EQ(r.paths, (Routes {{0}, {1}, {0}, {1}}));
-  EXPECT_EQ(r.plan.total_planned_bandwidth, 4);
-  EXPECT_EQ(r.plan.total_tunnel_cost, c128(4));
-  EXPECT_EQ(r.plan.headroom_penalty, c128(7730941132));
+  expect_t2(r, {2, 10, 0, 0},
+            {{0}, {1}, {}, {}}, 4);
+  EXPECT_EQ(r.plan.total_tunnel_cost, c128(2));
+  EXPECT_EQ(r.plan.headroom_penalty, c128(8589934592));
+  EXPECT_EQ(r.plan.by_head, (std::vector<HeadPlan> {{0, {}, 2, 1, 2}, {1, {}, 2, 1, 10}}));
 }
 TEST(ContractExamples, T2_idle) {
   T2In in {{{0, 1, 10, 1}}, v({0}), v({1}), 4, 3};
   in.prefer_headroom = true;
   in.lossy_offer = 3;
   const auto r = t2(in);
-  expect_t2_core(r, 2, {4}, fraction(5, 2), 10);
-  EXPECT_EQ(r.plan.planned_bandwidth_per_tunnel, 1);
-  EXPECT_EQ(r.plan.total_planned_bandwidth, 4);
-  EXPECT_EQ(r.plan.headroom_penalty, c128(4294967294));
+  expect_t2(r, {1, 1, 1, 0},
+            {{0}, {0}, {0}, {0}}, 10);
+  EXPECT_EQ(r.plan.total_tunnel_cost, c128(4));
+  EXPECT_EQ(r.plan.headroom_penalty, c128(3865470564));
   EXPECT_EQ(r.lossy_delivery, 3);
+  EXPECT_EQ(r.lossy_source_drops, 0);
+  EXPECT_EQ(r.plan.by_head, (std::vector<HeadPlan> {{0, c128(3), 4, 4, 3}}));
 }
 TEST(ContractExamples, T2_zero_design) {
   T2In in {{{0, 1, 10, 1}}, v({0}), v({1}), 2, 0};
   in.prefer_headroom = true;
   in.lossy_offer = 4;
   const auto r = t2(in);
-  expect_t2_core(r, 5, {2}, fraction(5), 10);
-  EXPECT_EQ(r.plan.planned_bandwidth_per_tunnel, 1);
-  EXPECT_EQ(r.plan.total_planned_bandwidth, 2);
+  expect_t2(r, {0, 0},
+            {{0}, {0}}, 10);
+  EXPECT_EQ(r.plan.total_tunnel_cost, c128(2));
+  EXPECT_EQ(r.plan.headroom_penalty, c128(0));
   EXPECT_EQ(r.lossy_delivery, 4);
+  EXPECT_EQ(r.lossy_source_drops, 0);
+  EXPECT_EQ(r.plan.by_head, (std::vector<HeadPlan> {{0, c128(0), 2, 2, 0}}));
 }
 TEST(ContractExamples, T2_remainder_first) {
   T2In in {{{0, 1, 3, 1}, {0, 1, 2, 1}}, v({0}), v({1}), 2, 5};
   in.prefer_headroom = true;
   const auto r = t2(in);
-  expect_t2_core(r, 2, {1, 1}, fraction(2), 5);
-  EXPECT_EQ(r.plan.planned_bandwidth_per_tunnel, 2);
-  EXPECT_EQ(r.paths, (Routes {{0}, {1}}));
-  EXPECT_EQ(r.plan.total_planned_bandwidth, 4);
+  expect_t2(r, {3, 2},
+            {{0}, {1}}, 5);
+  EXPECT_EQ(r.plan.total_tunnel_cost, c128(2));
+  EXPECT_EQ(r.plan.headroom_penalty, c128(8589934592));
+  EXPECT_EQ(r.plan.by_head, (std::vector<HeadPlan> {{0, c128(5), 2, 2, 5}}));
 }
 TEST(ContractExamples, T2_remainder_second) {
   T2In in {{{0, 1, 2, 1}, {0, 1, 3, 1}}, v({0}), v({1}), 2, 5};
   in.prefer_headroom = true;
   const auto r = t2(in);
-  expect_t2_core(r, 2, {1, 1}, fraction(2), 4);
-  EXPECT_EQ(r.plan.planned_bandwidth_per_tunnel, 2);
-  EXPECT_EQ(r.paths, (Routes {{0}, {1}}));
-  EXPECT_EQ(r.plan.total_planned_bandwidth, 4);
+  expect_t2(r, {3, 2},
+            {{1}, {0}}, 5);
+  EXPECT_EQ(r.plan.total_tunnel_cost, c128(2));
+  EXPECT_EQ(r.plan.headroom_penalty, c128(8589934592));
+  EXPECT_EQ(r.plan.by_head, (std::vector<HeadPlan> {{0, c128(5), 2, 2, 5}}));
 }
 TEST(ContractExamples, T2_tiny_head) {
   T2In in {{{0, 2, 1, 1}, {1, 2, 100, 1}}, v({0, 1}), v({2}), 16};
   in.prefer_headroom = true;
   const auto r = t2(in);
-  EXPECT_EQ(r.plan.heads_with_capacity, std::optional<std::vector<NodeId>>(v({0, 1})));
-  expect_t2_core(r, 0, {0, 0}, fraction(1, 16), 0);
-  EXPECT_TRUE(r.paths.empty());
-  EXPECT_EQ(r.plan.insufficient_resolution, std::optional<bool>(true));
+  expect_t2(r, {1, 100, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0},
+            {{0}, {1}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}}, 2);
+  EXPECT_EQ(r.plan.total_tunnel_cost, c128(2));
+  EXPECT_EQ(r.plan.headroom_penalty, c128(8589934592));
+  EXPECT_EQ(r.plan.by_head, (std::vector<HeadPlan> {{0, {}, 16, 1, 1}, {1, {}, 16, 1, 100}}));
 }
 TEST(ContractExamples, T2_prefer_headroom_off) {
   T2In in {{{0, 1, 10, 1}, {0, 1, 10, 1}}, v({0}), v({1}), 2, 2};
   in.lossy_offer = 12;
   const auto r = t2(in);
-  EXPECT_EQ(r.plan.max_bandwidth_per_tunnel, 10);
-  EXPECT_EQ(r.plan.planned_bandwidth_per_tunnel, 1);
-  EXPECT_EQ(r.counts, (Ints {2, 0}));
-  EXPECT_EQ(r.plan.max_lossless_offer, 10);
+  expect_t2(r, {1, 1},
+            {{0}, {0}}, 10);
+  EXPECT_EQ(r.plan.total_tunnel_cost, c128(2));
+  EXPECT_FALSE(r.plan.headroom_penalty.has_value());
   EXPECT_EQ(r.lossy_delivery, 10);
+  EXPECT_EQ(r.lossy_source_drops, 0);
+  EXPECT_EQ(r.plan.by_head, (std::vector<HeadPlan> {{0, c128(2), 2, 2, 2}}));
 }
 TEST(ContractExamples, T2_prefer_headroom_on) {
   T2In in {{{0, 1, 10, 1}, {0, 1, 10, 1}}, v({0}), v({1}), 2, 2};
   in.prefer_headroom = true;
   in.lossy_offer = 12;
   const auto r = t2(in);
-  EXPECT_EQ(r.plan.max_bandwidth_per_tunnel, 10);
-  EXPECT_EQ(r.plan.planned_bandwidth_per_tunnel, 1);
-  EXPECT_EQ(r.counts, (Ints {1, 1}));
+  expect_t2(r, {1, 1},
+            {{0}, {1}}, 20);
+  EXPECT_EQ(r.plan.total_tunnel_cost, c128(2));
   EXPECT_EQ(r.plan.headroom_penalty, c128(858993458));
-  EXPECT_EQ(r.plan.max_lossless_offer, 20);
   EXPECT_EQ(r.lossy_delivery, 12);
+  EXPECT_EQ(r.lossy_source_drops, 0);
+  EXPECT_EQ(r.plan.by_head, (std::vector<HeadPlan> {{0, c128(2), 2, 2, 2}}));
 }
 TEST(ContractExamples, T2_support) {
   T2In in {kSup, v({0}), v({1}), 2};
   in.support = Ints {0, 1};
   const auto r = t2(in);
-  EXPECT_EQ(r.plan.max_bandwidth_per_tunnel, 6);
-  EXPECT_EQ(r.counts, (Ints {1, 1, 0}));
-  EXPECT_EQ(r.plan.max_lossless_offer, 12);
+  expect_t2(r, {6, 6},
+            {{0}, {1}}, 12);
+  EXPECT_EQ(r.plan.total_tunnel_cost, c128(2));
+  EXPECT_FALSE(r.plan.headroom_penalty.has_value());
+  EXPECT_EQ(r.plan.by_head, (std::vector<HeadPlan> {{0, {}, 2, 2, 12}}));
 }
 TEST(ContractExamples, T2_support_masked) {
   T2In in {kSup, v({0}), v({1}), 2};
   in.support = Ints {0, 1};
   in.excluded = {1};
   const auto r = t2(in);
-  EXPECT_EQ(r.plan.max_bandwidth_per_tunnel, 3);
-  EXPECT_EQ(r.counts, (Ints {2, 0, 0}));
-  EXPECT_EQ(r.paths, (Routes {{0}, {0}}));
-  EXPECT_EQ(r.entry_ids, (std::vector<std::int32_t> {0, 1}));
-  EXPECT_EQ(r.plan.max_lossless_offer, 6);
+  expect_t2(r, {6, 0},
+            {{0}, {}}, 6);
+  EXPECT_EQ(r.plan.total_tunnel_cost, c128(1));
+  EXPECT_FALSE(r.plan.headroom_penalty.has_value());
+  EXPECT_EQ(r.plan.by_head, (std::vector<HeadPlan> {{0, {}, 2, 1, 6}}));
 }
 TEST(ContractExamples, T2_support_mask_outside) {
   T2In in {kSup, v({0}), v({1}), 2};
   in.support = Ints {0, 1};
   in.excluded = {2};
   const auto r = t2(in);
-  EXPECT_EQ(r.plan.max_bandwidth_per_tunnel, 6);
-  EXPECT_EQ(r.counts, (Ints {1, 1, 0}));
-  EXPECT_EQ(r.paths, (Routes {{0}, {1}}));
-  EXPECT_EQ(r.entry_ids, (std::vector<std::int32_t> {0, 1}));
-  EXPECT_EQ(r.plan.max_lossless_offer, 12);
-}
-
-// "Up to L": the chosen count, the delivery of the design (the bound without one) and the paths.
-// Each count's bound is the lossless maximum of that count's program (every head live here).
-std::vector<Amount> upto_bounds(const T2In& base, std::int64_t limit) {
-  std::vector<Amount> out;
-  for (std::int64_t k = 1; k <= limit; ++k) {
-    T2In in = base;
-    in.per_head = k;
-    in.up_to = false;
-    T2In unlimited = in;
-    unlimited.design_demand = std::nullopt;
-    out.push_back(*t2(unlimited).plan.max_lossless_offer);
-  }
-  return out;
+  expect_t2(r, {6, 6},
+            {{0}, {1}}, 12);
+  EXPECT_EQ(r.plan.total_tunnel_cost, c128(2));
+  EXPECT_FALSE(r.plan.headroom_penalty.has_value());
+  EXPECT_EQ(r.plan.by_head, (std::vector<HeadPlan> {{0, {}, 2, 2, 12}}));
 }
 TEST(ContractExamples, C_G1_UP_TO) {
   T2In in {kG1, v({0}), v({3}), 6, 49152};
   in.prefer_headroom = true;
   in.up_to = true;
   const auto r = t2(in);
-  EXPECT_EQ(r.plan.tunnels_per_head, 6);
+  EXPECT_EQ(r.planned, (Amounts {8192, 8192, 8192, 8192, 8192, 8192}));
+  EXPECT_EQ(r.paths, (Routes {{1, 3}, {1, 3}, {1, 3}, {1, 3}, {0, 2}, {1, 3}}));
   EXPECT_EQ(r.delivered, 49152);
-  EXPECT_EQ(upto_bounds(in, 6), (Amounts {40960, 40960, 40960, 40960, 40960, 49152}));  // = the scores (design above)
+  EXPECT_EQ(r.plan.by_head, (std::vector<HeadPlan> {{0, c128(49152), 6, 6, 49152}}));
 }
 TEST(ContractExamples, T2_UP_TO_common) {
   T2In in {{{0, 3, 6, 1}, {1, 3, 3, 1}, {1, 3, 3, 1}}, v({0, 1}), v({3}), 2, 12};
   in.prefer_headroom = true;
   in.up_to = true;
   const auto r = t2(in);
-  EXPECT_EQ(r.plan.tunnels_per_head, 2);
+  EXPECT_EQ(r.planned, (Amounts {6, 3, 3}));
+  EXPECT_EQ(r.paths, (Routes {{0}, {1}, {2}}));
   EXPECT_EQ(r.delivered, 12);
-  EXPECT_EQ(r.paths, (Routes {{0}, {1}, {0}, {2}}));
-  EXPECT_EQ(upto_bounds(in, 2), (Amounts {7, 12}));  // = the scores (design 12)
+  EXPECT_EQ(r.plan.by_head, (std::vector<HeadPlan> {{0, c128(6), 1, 1, 6}, {1, c128(6), 2, 2, 6}}));
 }
-// With a dead head the count-selection scores (its supply budget 21 and live share 5) are internal;
-// the public outcome: one tunnel per head, delivery 0 (the dead head's share blocks), path [1].
 TEST(ContractExamples, T2_UP_TO_dead_head) {
   T2In in {{{0, 2, 0, 1}, {1, 2, 10, 1}}, v({0, 1}), v({2}), 2, 10};
   in.prefer_headroom = true;
   in.up_to = true;
   const auto r = t2(in);
-  EXPECT_EQ(r.plan.tunnels_per_head, 1);
+  EXPECT_EQ(r.planned, (Amounts {0, 5}));
+  EXPECT_EQ(r.paths, (Routes {{}, {1}}));
   EXPECT_EQ(r.delivered, 0);
-  EXPECT_EQ(r.paths, (Routes {{1}}));
+  EXPECT_EQ(r.plan.by_head, (std::vector<HeadPlan> {{0, c128(5), 1, 0, 0}, {1, c128(5), 1, 1, 5}}));
 }
 TEST(ContractExamples, T2_tiny_head_UP_TO) {
   T2In in {{{0, 2, 1, 1}, {1, 2, 100, 1}}, v({0, 1}), v({2}), 3};
   in.prefer_headroom = true;
   in.up_to = true;
   const auto r = t2(in);
-  EXPECT_EQ(r.plan.tunnels_per_head, 1);
-  EXPECT_EQ(r.delivered, 2);
+  EXPECT_EQ(r.planned, (Amounts {1, 100}));
   EXPECT_EQ(r.paths, (Routes {{0}, {1}}));
-  EXPECT_EQ(upto_bounds(in, 3), (Amounts {2, 0, 0}));  // = the scores (no design)
+  EXPECT_EQ(r.delivered, 2);
+  EXPECT_EQ(r.plan.by_head, (std::vector<HeadPlan> {{0, {}, 1, 1, 1}, {1, {}, 1, 1, 100}}));
 }
 
 // ================================================================ programs
@@ -2009,7 +1981,7 @@ TEST(ContractExamples, TERM_T1_all_down) {
 TEST(ContractExamples, TERM_T2_all_dead) {
   const Net n({{0, 2, 0, 1}, {1, 2, 0, 1}});
   const auto r = termination(n, v({0, 1}), v({2}), centralized(SourceAllocation::Equal, {}, TunnelCount {2}), 10, design_of(10));
-  EXPECT_EQ(r.tunnels, 0U);
+  EXPECT_EQ(r.tunnels, 4U);
   EXPECT_EQ(r.lossy, "COMPLETE");
   EXPECT_EQ(r.lossless, "EXHAUSTED");
   EXPECT_EQ(r.source_drops, (Amounts {5, 5}));
@@ -2026,15 +1998,6 @@ TEST(ContractExamples, TERM_zero_weight_route) {
   EXPECT_EQ(r.lossy, "NO_ACTIVE_WEIGHT");
   EXPECT_EQ(r.lossless, "NO_ACTIVE_WEIGHT");
   EXPECT_EQ(r.source_drops, (Amounts {4}));
-}
-TEST(ContractExamples, T2_no_tunnels_forward) {
-  const Net n({{0, 2, 1, 1}, {1, 2, 100, 1}});
-  const auto r = termination(n, v({0, 1}), v({2}), centralized(SourceAllocation::Equal, {}, TunnelCount {16}), 10, kUnlimited);
-  EXPECT_EQ(r.tunnels, 0U);
-  EXPECT_EQ(r.lossy, "COMPLETE");
-  EXPECT_EQ(r.lossless, "EXHAUSTED");
-  EXPECT_EQ(r.source_drops, (Amounts {5, 5}));
-  EXPECT_EQ(r.forward_error, "");
 }
 
 // ================================================================ texts

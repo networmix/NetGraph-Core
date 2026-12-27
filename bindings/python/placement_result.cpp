@@ -42,17 +42,9 @@ py::object counter_or_none(const std::optional<Counter128>& c) {
   return c.has_value() ? counter_int(*c) : py::object(py::none());
 }
 
-// fractions.Fraction, imported once when the module is registered: TunnelPlan.max_fractional_bandwidth_per_tunnel only
-// calls it (an import inside a getter can absorb a failed allocation and still succeed).
-py::gil_safe_call_once_and_store<py::object>& fraction_class() {
-  PYBIND11_CONSTINIT static py::gil_safe_call_once_and_store<py::object> storage;
-  return storage;
-}
-
 } // namespace
 
 void register_placement_result(py::module_& m) {
-  fraction_class().call_once_and_store_result([] { return py::module_::import("fractions").attr("Fraction"); });
   py::enum_<Termination>(m, "Termination",
                          "How a call ended.\n"
                          "\n"
@@ -100,7 +92,7 @@ void register_placement_result(py::module_& m) {
       .def_property_readonly("entry_id", int_reader(&TunnelFlow::entry_id), "the entry_id of the tunnel in its program")
       .def_property_readonly("head", int_reader(&TunnelFlow::head), "the source node of the tunnel")
       .def_property_readonly("status", field_object(&TunnelFlow::status),
-                    "the TunnelStatus: UP, the reason why T1 could not set the tunnel up, or FAILED or BLACKHOLED\n"
+                    "the TunnelStatus: UP, the reason why the tunnel is not set up, or FAILED or BLACKHOLED\n"
                     "in a failure study")
       .def_property_readonly(
 
@@ -113,44 +105,36 @@ void register_placement_result(py::module_& m) {
         return "TunnelFlow(entry_id=" + std::to_string(r.entry_id) + ", delivered=" + std::to_string(r.delivered) + ")";
       });
 
+  py::class_<HeadPlan>(m, "HeadPlan", "The tunnels of one head in a TunnelPlan.")
+      .def_property_readonly("head", int_reader(&HeadPlan::head), "the source node of the tunnels")
+      .def_property_readonly(
+          "design_demand", [](const HeadPlan& p) { return inf_or(p.design_demand); },
+          "the head's share of the design demand, or float('inf') if the design is unlimited")
+      .def_property_readonly("tunnel_count", int_reader(&HeadPlan::tunnel_count), "the number of its tunnels; with up_to, the count that was chosen")
+      .def_property_readonly("tunnels_up", int_reader(&HeadPlan::tunnels_up), "how many of them are up")
+      .def_property_readonly("bandwidth", int_reader(&HeadPlan::bandwidth),
+                    "what its tunnels are planned with together, for T2, or hold, for T1; less than\n"
+                    "design_demand if some share does not fit")
+      .def("__repr__", [](const HeadPlan& p) {
+        return "HeadPlan(head=" + std::to_string(p.head) + ", tunnel_count=" + std::to_string(p.tunnel_count) +
+               ", tunnels_up=" + std::to_string(p.tunnels_up) + ", bandwidth=" + std::to_string(p.bandwidth) + ")";
+      });
+
   py::class_<TunnelPlan>(m, "TunnelPlan",
-                         "How T1 or T2 set up its tunnels: the design demand, the shares of the heads and, for T2, the\n"
-                         "sizes and the capacity they leave. The fields that only T2 has are None for T1.\n"
+                         "How T1 or T2 set up its tunnels: the design demand, and for each head its share, its\n"
+                         "tunnels and their bandwidth. The fields that only T2 has are None for T1.\n"
                          "\n"
                          "The plan describes the network at the time of the setup. forward returns it unchanged, even\n"
                          "if capacity has been taken by others since.")
-      .def_property_readonly("tunnels_per_head", int_reader(&TunnelPlan::tunnels_per_head), "the number of tunnels per head; with up_to, the count that was chosen")
       .def_property_readonly(
-
           "design_demand", [](const TunnelPlan& p) { return inf_or(p.design_demand); },
-          "the demand for which the tunnels were sized, or float('inf') if it is unlimited")
+          "the demand for which the tunnels were set up, or float('inf') if it is unlimited")
       .def_property_readonly(
-          "design_by_head", [](const TunnelPlan& p) { return pairs_tuple(p.design_by_head); },
-          "the design demand of each head as ((head, units), ...), ascending; empty if the design is\n"
-          "unlimited")
+          "by_head", [](const TunnelPlan& p) { return tuple_of(p.by_head); },
+          "the HeadPlan of each head, in ascending node ID")
       .def_property_readonly("total_reserved_bandwidth", int_reader(&TunnelPlan::total_reserved_bandwidth),
                     "the bandwidth held by T1 tunnels, each counted once; 0 for T2")
-      .def_property_readonly(
-          "heads_with_capacity",
-          [](const TunnelPlan& p) -> py::object {
-            return p.heads_with_capacity.has_value() ? py::object(ints_tuple(*p.heads_with_capacity)) : py::object(py::none());
-          },
-          "T2: the heads that have a path of free capacity to a destination, ascending; the others get\n"
-          "no tunnels")
-      .def_readonly("insufficient_resolution", &TunnelPlan::insufficient_resolution,
-                    "T2: True if some heads have a path of free capacity, but not one whole unit per tunnel fits,\n"
-                    "so that there are no tunnels")
-      .def_property_readonly(
-          "max_fractional_bandwidth_per_tunnel",
-          [](const TunnelPlan& p) -> py::object {
-            if (!p.max_fractional_bandwidth_per_tunnel.has_value()) return py::none();
-            const auto& [n, d] = *p.max_fractional_bandwidth_per_tunnel;
-            return fraction_object(fraction_class().get_stored(), n, d);
-          },
-          "T2: the largest common size as an exact fractions.Fraction; 0 if no head has free capacity")
-      .def_property_readonly("max_bandwidth_per_tunnel", optional_int_reader(&TunnelPlan::max_bandwidth_per_tunnel), "T2: the largest common size in whole units; 0 if there are no tunnels")
-      .def_property_readonly("planned_bandwidth_per_tunnel", optional_int_reader(&TunnelPlan::planned_bandwidth_per_tunnel), "T2: the size at which the tunnels were laid out")
-      .def_property_readonly("total_planned_bandwidth", optional_int_reader(&TunnelPlan::total_planned_bandwidth), "T2: the planned size summed over all tunnels")
+      .def_property_readonly("total_planned_bandwidth", optional_int_reader(&TunnelPlan::total_planned_bandwidth), "T2: the planned bandwidth of all tunnels")
       .def_property_readonly(
           "total_tunnel_cost",
           [](const TunnelPlan& p) -> py::object { return p.total_tunnel_cost.has_value() ? counter_int(*p.total_tunnel_cost) : py::none(); },
@@ -168,7 +152,7 @@ void register_placement_result(py::module_& m) {
                     "T2: the largest offer that the tunnels carry without loss; a head without tunnels limits it,\n"
                     "because it cannot carry its share")
       .def("__repr__", [](const TunnelPlan& p) {
-        return "TunnelPlan(tunnels_per_head=" + std::to_string(p.tunnels_per_head) + ", total_reserved_bandwidth=" + std::to_string(p.total_reserved_bandwidth) + ")";
+        return "TunnelPlan(heads=" + std::to_string(p.by_head.size()) + ", total_reserved_bandwidth=" + std::to_string(p.total_reserved_bandwidth) + ")";
       });
 
   py::class_<PlacementResult>(

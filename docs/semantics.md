@@ -17,7 +17,7 @@ matter only when a call is refused.
 | How is traffic split, admitted or lost? | [Splitting and admission](#splitting-and-admission), [the result](#the-result) |
 | What happens after a failure, before and after routing converges? | [Failure studies](#failure-studies) |
 | How do demands share links? | [Shared capacity](#shared-capacity), [several demands at once](#several-demands-at-once), [priorities](#placing-one-controlled-priority) |
-| How do I plan tunnels? | [T1](#t1-tunnels-set-up-by-their-heads), [T2](#t2-the-controllers-equal-tunnels), [shared LSP sets](#shared-lsp-sets) |
+| How do I plan tunnels? | [T1](#t1-tunnels-set-up-by-their-heads), [T2](#t2-tunnels-of-a-controller), [shared LSP sets](#shared-lsp-sets) |
 | Why was my call refused? | [Exceptions](#exception-classes), [validation order and error texts](#validation-order-and-error-texts) |
 | How does this look in C++? | [C++ names](#c-names) |
 
@@ -268,7 +268,7 @@ The three edges, sorted by source, cost and destination, are 0 -> 1 (cost 1), 0 
   graph, including one built from equal arrays.
 - `headroom_exempt_input_positions` lists input positions of edges that stand for no physical link,
   for example edges from an artificial node that pools several sources. The [headroom objective of
-  T2](#t2-the-controllers-equal-tunnels) ignores them. Their costs, capacities and eligibility apply
+  T2](#t2-tunnels-of-a-controller) ignores them. Their costs, capacities and eligibility apply
   as usual.
 
 Node IDs and EdgeIds are 32-bit, so a graph has at most `2^31 - 1` nodes and as many edges. A flow
@@ -382,7 +382,7 @@ the baseline and to every failed network. If you omit it, the meaning depends on
 | `ShortestPaths` `EQUAL` or `WEIGHTED` | the largest amount delivered without loss | the [first-hop experiment](#splitting-and-admission) |
 | `ShortestPaths` `OPTIMIZED`, `CentralizedTE` without a tunnel count | the optimum | not supported |
 | T1, which always needs a finite `design_demand` | the largest amount those tunnels carry without loss | an error |
-| T2 | the same, for tunnels of the given design or, without a design, of unlimited size | the design demand is offered; without a finite one, an error |
+| T2 | the same, for tunnels of the given design or, without a design, for [as much as fits](#t2-tunnels-of-a-controller) | the design demand is offered; without a finite one, an error |
 | `Pinned` | the largest amount the program carries without loss | an error |
 
 With T2, a missing `design_demand` means the offer if there is one. Pass no offer instead of
@@ -428,8 +428,8 @@ possible without any other edge. All other configurations list every allowed edg
 capacity, since an edge of capacity 0 can still attract routes and keep a source in the roster.
 
 Each deletion follows the model of the baseline. `ShortestPaths` and the controllers compute new
-routes, T1 sets up its tunnels again for the same design, and T2 repeats sizing, count choice and
-layout. A supplied `support` stays fixed. `Pinned` [replays its program](#replay-under-a-failure)
+routes, T1 sets up its tunnels again for the same design, and T2 lays its
+tunnels again. A supplied `support` stays fixed. `Pinned` [replays its program](#replay-under-a-failure)
 without the edge, so a tunnel that used it fails.
 
 The offer changes the question that a failure study asks. The next example uses ECMP with `LOSSY`
@@ -697,7 +697,7 @@ in an evaluator and in a [policy on a shared ledger](#policies).
 
 - `ShortestPaths` forwards over shortest paths, as routers with an interior gateway protocol do.
 - `CentralizedTE` is a controller that may use any route, or only the edges of a `support`. With a
-  tunnel count it is T2 and lays out equal tunnels.
+  tunnel count it is T2 and lays out tunnels.
 - `DistributedTE` is T1: each head sets up its own tunnels.
 - `Pinned` forwards over a program that already exists and computes no routes.
 
@@ -1085,17 +1085,14 @@ ceilings. Minimizing the total count does not maximize the number of routes that
 one route with two marks and another with none count the same as two routes with one mark each, and
 ordinary cost then decides.
 
-Marks must not make a tunnel policy deliver less. Whenever T1 or T2 computes tunnels with marks, it
-also computes the ordinary result without them, on the same state and for the same offer. If the
-ordinary result admits more under `LOSSLESS`, or delivers more under `LOSSY`, the policy uses it as
-a whole, including its tunnel count. No mixture of the two is tried.
+Marks must not make tunnels worth less. If T1 with marks does not admit the whole offer, it also
+computes its tunnels without them on the same state, and uses those if they admit more under
+`LOSSLESS` or deliver more under `LOSSY`. If a tunnel of T2 with marks gets less than its share, the
+controller also lays the tunnels without them, and uses those if they are planned with more in
+total. No mixture of the two is tried. The choice of T2 follows the design and not the offer.
 
-For example, T2 with `TunnelCount(2, up_to=True)` and a design and offer of 8 on the two links above
-plans two tunnels instead of one, because that puts 4 planned units on the marked link instead of 8.
-If the unmarked link has capacity 2 and cost 1, the marked one capacity 10 and cost 2, the design is
-3 and the offer 10, the marked layout would deliver only 4 under `LOSSLESS` or 7 under `LOSSY`. One
-tunnel on the marked link delivers all 10, so the ordinary result is used. With the same design and
-an offer of 3, both deliver everything, and the marked layout with its two tunnels stays.
+For example, T2 with `TunnelCount(2, up_to=True)` and a design of 8 on the two links above lays two
+tunnels instead of one, because that puts 4 planned units on the marked link instead of 8.
 
 ## The result
 
@@ -1122,7 +1119,7 @@ that `call_source_drops` leaves out.
 | `source_drops`, `edge_drops` | units lost outside edges, and per edge |
 | `by_tunnel` | one `TunnelFlow` per tunnel of the program |
 | `call_path_refused` | in a [priority](#placing-one-controlled-priority), the units that explicit weights refuse even with unlimited capacity |
-| `plan` | the `TunnelPlan` of [T1](#t1-tunnels-set-up-by-their-heads) or [T2](#t2-the-controllers-equal-tunnels), otherwise `None` |
+| `plan` | the `TunnelPlan` of [T1](#t1-tunnels-set-up-by-their-heads) or [T2](#t2-tunnels-of-a-controller), otherwise `None` |
 | `total_cost` | for controllers without tunnels, the sum of cost times flow over the edges, otherwise `None` |
 | `marginal_cost_curve` | for an unrestricted optimizing controller, [the cost of each further unit](#cost-curve-and-minimum-cut) |
 
@@ -1252,7 +1249,7 @@ print(r.call_delivered, r.termination.name, r.routes_changed, r.weights_changed,
 
 Similarly, a controller that moves traffic to other routes sets `routes_changed` even if it delivers
 no more, and one that only changes the amount on a path sets `weights_changed`. When T2 changes the
-planned size of its tunnels and nothing else, no flag is set. Of the policy calls, only `replace`
+planned bandwidth of its tunnels and nothing else, no flag is set. Of the policy calls, only `replace`
 and `evaluate` of T1 can set `reservations_changed`.
 
 ### Cost curve and minimum cut
@@ -1346,11 +1343,11 @@ tunnels. Split routes are not listed, so a program without tunnels can still car
 | --- | --- |
 | `entry_id` | its number in the program, also used by `FlowRecord` and `TunnelFlow` |
 | `head`, `local_index` | its source, and its position among the entries of that source |
-| `destination`, `edges`, `path_cost` | its path; `None` for a T1 tunnel that could not be set up |
+| `destination`, `edges`, `path_cost` | its path; `None` for a tunnel that could not be set up |
 | `status` | `UP`, `INSUFFICIENT_BANDWIDTH` or `COST_CEILING_EXCEEDED` |
 | `weight` | its weight in the split |
 | `requested_bandwidth`, `reserved_bandwidth` | what a T1 tunnel asked for and what it holds; 0 in other programs |
-| `planned_bandwidth` | the size of a T2 tunnel; 0 in other programs |
+| `planned_bandwidth` | what a T2 tunnel is planned with; 0 in other programs |
 
 Entry numbers identify an entry within one program only. A program has no format for storing it or
 sending it to another process.
@@ -1714,7 +1711,7 @@ epoch, which a later `place` continues. `forward` needs an installed program. `P
 program never changes, uses `replace` instead.
 
 `design_demand` applies to T1 and T2 only and defaults to the offer. T1 needs a finite design, while
-T2 accepts `float('inf')` and then makes its tunnels as large as possible.
+T2 accepts `float('inf')` and then plans each tunnel with as much as still fits.
 
 ```python
 g = graph(2, [(0, 1, 10, 1), (0, 1, 10, 1)])
@@ -1916,16 +1913,17 @@ who places the tunnels and whether bandwidth is held:
 
 | | T1: `DistributedTE` | T2: `CentralizedTE` with `tunnel_count` |
 | --- | --- | --- |
-| Placement | each head finds paths for its own tunnels, one at a time | one controller lays out all the tunnels together |
-| Size of a tunnel | the head's design share divided by its tunnel count | one common size for all heads, as large as fits, up to what the design needs |
-| Bandwidth | held on every link of the path | planned, never held |
-| If the network is too small | single tunnels stay down | all tunnels become smaller |
+| Placement | each head finds paths for its own tunnels, one at a time | one controller finds the paths, one tunnel at a time, for all heads and all LSP sets of a priority |
+| Bandwidth of a tunnel | the head's design share divided by its tunnel count | the same |
+| What the network does with it | holds it on every link of the path | nothing: it is only planned |
+| If it fits on no path | the tunnel stays down | the tunnel is planned with the largest bandwidth that fits |
+| Tunnel count | given | given, or chosen for each head up to a limit |
 
 In both models the offer is split equally among the heads of the roster, and each head's share
 equally among its tunnels that are up. What one head cannot carry is never moved to another head:
 `LOSSY` loses it, and `LOSSLESS` [stops
 there](#equal-source-allocation-and-a-source-that-cannot-pass-anything). A tunnel can carry more
-than its hold or planned size if there is capacity.
+than its hold or planned bandwidth if there is capacity.
 
 Both models set up their tunnels in `replace` and `evaluate`, for the `design_demand` or, without
 one, for the offer. They have no incremental `place`. An offer of 0 still sets up the tunnels of a
@@ -1934,7 +1932,7 @@ holds. There is one record per tunnel, and `result.plan` is a `TunnelPlan` that 
 A tunnel count is at most 10000, and tunnels of one head may share links or whole paths.
 
 **An upper bound.** A tunnel delivers at most the smallest residual capacity on its path, whatever
-its planned size. A head therefore delivers at most its tunnel count times the capacity of its
+it is planned with. A head therefore delivers at most its tunnel count times the capacity of its
 widest path. Six demands with one head and one tunnel each, whose widest paths have 800 Gb/s,
 deliver at most 4,800 Gb/s together. They can deliver less, because their paths may compete for the
 same links. Excluding links only removes paths, so the bound also holds after a failure.
@@ -1968,7 +1966,8 @@ pol = ngc.FlowPolicy(ledger, [0, 1], 2, lossy_t1)
 r = pol.replace(12, design_demand=12, outputs=ngc.OutputOptions(program=True))
 print([t.status.name for t in r.program.tunnels])
 print([(t.entry_id, t.head, t.requested_bandwidth, t.reserved_bandwidth, t.edges) for t in r.program.tunnels])
-print(r.call_delivered, r.call_source_drops, r.plan.total_reserved_bandwidth, r.plan.design_by_head)
+print(r.call_delivered, r.call_source_drops, r.plan.total_reserved_bandwidth)
+print(r.plan.by_head)
 print(ledger.reserved().tolist(), ledger.unreserved().tolist(), ledger.residual().tolist())
 r = pol.forward(8)
 print(r.call_delivered, r.call_source_drops, r.reservations_changed, ledger.reserved().tolist())
@@ -1977,7 +1976,8 @@ print(r.call_delivered, r.call_source_drops, r.reservations_changed, ledger.rese
 ```text
 ['INSUFFICIENT_BANDWIDTH', 'UP', 'INSUFFICIENT_BANDWIDTH', 'UP']
 [(0, 0, 3, 0, None), (1, 1, 3, 3, (1,)), (2, 0, 3, 0, None), (3, 1, 3, 3, (1,))]
-6 6 6 ((0, 6), (1, 6))
+6 6 6
+(HeadPlan(head=0, tunnel_count=2, tunnels_up=0, bandwidth=0), HeadPlan(head=1, tunnel_count=2, tunnels_up=2, bandwidth=6))
 [0, 6] [2, 4] [2, 4]
 4 4 False [0, 6]
 ```
@@ -2023,24 +2023,28 @@ Some details of setup matter in special cases:
   `parallel_edges=False`.
 
 Tunnels are numbered in the order of setup, so tunnel `j` of the head at position `i` among `H`
-heads has `entry_id` `j * H + i`. The plan contains `tunnels_per_head`, `design_demand`,
-`design_by_head` with each head's share, and `total_reserved_bandwidth`, where each tunnel counts
-once.
+heads has `entry_id` `j * H + i`. The plan contains `design_demand`, `total_reserved_bandwidth`,
+where each tunnel counts once, and `by_head` with a `HeadPlan` per head: its share of the design as
+`design_demand`, its `tunnel_count`, how many are up as `tunnels_up`, and the `bandwidth` that they
+hold together.
 
 A `Pinned` policy that replays a T1 program holds nothing.
 
-### T2: the controller's equal tunnels
+### T2: tunnels of a controller
 
 `CentralizedTE(source_allocation=ngc.SourceAllocation.EQUAL, tunnel_count=TunnelCount(N))` lays out
-N tunnels for each head, all of one common size. The controller works in this order:
+N tunnels for each head. The design demand is divided equally among the heads and each share equally
+among the N tunnels of the head, in whole units. The heads take turns: in each round, every head in
+ascending node ID lays its next tunnel. The controller remembers what is left of each link:
 
-1. It finds the largest whole-unit size at which all the tunnels fit side by side on the capacity
-   that is free for the policy.
-2. For a finite design demand it reduces the size to what the largest head share needs, but not
-   below one unit.
-3. At that size it chooses the paths with the fewest [marked edges](#last-resort-te-edges), then the
-   lowest total cost, then, with `prefer_headroom=True`, the most even use of the links. A fixed
-   order of the paths decides any tie.
+1. The tunnel takes the cheapest path on which every link has its share left.
+2. If there is none, the tunnel is planned with the largest bandwidth that one path still has, on the
+   cheapest path that has it. If nothing is left on any path, the tunnel stays down.
+3. The controller subtracts what the tunnel is planned with from every link of the path.
+
+An earlier tunnel is never moved, so the result can be less than the network could carry with other
+paths. Several [LSP sets](#shared-lsp-sets) of one priority are laid in the same way, on one common
+remainder.
 
 ```python
 g = graph(4, [(0, 1, 4, 1), (0, 2, 10, 1), (1, 3, 4, 1), (2, 3, 10, 1)])
@@ -2048,85 +2052,100 @@ four = ngc.FlowPolicyConfig(routing=ngc.CentralizedTE(source_allocation=ngc.Sour
                                                       tunnel_count=ngc.TunnelCount(4)),
                             admission=ngc.Admission.LOSSY)
 r = ngc.FlowPolicy(ngc.FlowLedger(g), 0, 3, four).replace(16, outputs=ngc.OutputOptions(program=True))
-p = r.plan
-print(p.max_fractional_bandwidth_per_tunnel, p.max_bandwidth_per_tunnel, p.total_planned_bandwidth,
-      p.max_lossless_offer)
-print([t.edges for t in r.program.tunnels], [row.assigned for row in r.by_tunnel], r.call_delivered,
-      r.call_edge_drops)
+print([(t.edges, t.planned_bandwidth) for t in r.program.tunnels])
+print(r.plan.by_head, r.plan.max_lossless_offer)
+print([row.assigned for row in r.by_tunnel], r.call_delivered, r.call_edge_drops)
 ```
 
 ```text
-10/3 3 12 14
-[(0, 2), (1, 3), (1, 3), (1, 3)] [4, 4, 4, 4] 14 [(1, 2)]
+[((0, 2), 4), ((1, 3), 4), ((1, 3), 4), ((1, 3), 2)]
+(HeadPlan(head=0, tunnel_count=4, tunnels_up=4, bandwidth=14),) 14
+[4, 4, 4, 4] 14 [(1, 2)]
 ```
 
-One head has four tunnels and two branches of capacity 4 and 10. With one tunnel on the narrow
-branch and three on the wide one, the common size can be 10/3, and no other division allows more. In
-whole units it is 3, so the plan is 4 x 3 = 12. The program can still carry 14 without loss, because
-`RR(14, 4) = (4, 4, 3, 3)` gives the narrow branch 4 and the wide one 10. The offer of 16 gives each
-tunnel 4 units, and the wide branch drops 2 of its 12.
+One head has four tunnels and two branches of capacity 4 and 10 for a design of 16, so each share is
+4. The first tunnel fills the narrow branch, and two more take the wide one. The last finds 2 units
+there and is planned with 2. The head still divides its traffic equally among its tunnels: the wide
+branch gets 12 units and drops 2.
 
-**Heads without capacity.** A head that has no path of free capacity is **dead**. It keeps its place
-in the roster and its share of the traffic, gets no tunnels and loses the share. The other heads are
-**live**. Because the size is common, one weak head limits the tunnels of all; use separate policies
-for heads that should be sized separately. If not even one unit per tunnel fits, no head gets
-tunnels, and `insufficient_resolution` is true in the plan. A smaller `q` or fewer tunnels can help.
+**When less fits than is asked.** The plan shows the shortage. In `by_head`, `bandwidth` is what the
+tunnels of a head are planned with together, and it is less than its `design_demand` if some share
+did not fit. This alone is not a loss: the head sends its whole traffic over the tunnels that are up,
+and links lose only what exceeds their capacity. If no tunnel of a head with a positive design gets
+a unit, all of them are down, the head keeps its share of the offer and loses it.
 
 ```python
 lossy_t2 = lambda tunnel_count: ngc.FlowPolicyConfig(
     routing=ngc.CentralizedTE(source_allocation=ngc.SourceAllocation.EQUAL, tunnel_count=tunnel_count),
     admission=ngc.Admission.LOSSY)
-dead = graph(3, [(0, 2, 0, 1), (1, 2, 10, 1)])
-r = ngc.FlowPolicy(ngc.FlowLedger(dead), [0, 1], 2, lossy_t2(ngc.TunnelCount(2))).replace(10, outputs=ngc.OutputOptions(program=True))
-print(r.plan.heads_with_capacity, [t.entry_id for t in r.program.tunnels], r.plan.planned_bandwidth_per_tunnel, r.call_delivered, r.call_source_drops)
+no_capacity = graph(3, [(0, 2, 0, 1), (1, 2, 10, 1)])
+r = ngc.FlowPolicy(ngc.FlowLedger(no_capacity), [0, 1], 2, lossy_t2(ngc.TunnelCount(2))).replace(10, outputs=ngc.OutputOptions(program=True))
+print([(t.entry_id, t.status.name, t.planned_bandwidth) for t in r.program.tunnels])
+print(r.call_delivered, r.call_source_drops, r.plan.max_lossless_offer)
 tiny = graph(3, [(0, 2, 1, 1), (1, 2, 100, 1)])
-r = ngc.FlowPolicy(ngc.FlowLedger(tiny), [0, 1], 2, lossy_t2(ngc.TunnelCount(16))).replace(200, outputs=ngc.OutputOptions(program=True))
-print(r.plan.insufficient_resolution, r.plan.max_fractional_bandwidth_per_tunnel, r.program.tunnels, r.call_source_drops)
-r = ngc.FlowPolicy(ngc.FlowLedger(tiny), [0, 1], 2, lossy_t2(ngc.TunnelCount(3, up_to=True))).replace(200, outputs=ngc.OutputOptions(program=True))
-print(r.plan.tunnels_per_head, [t.edges for t in r.program.tunnels], r.call_delivered)
+r = ngc.FlowPolicy(ngc.FlowLedger(tiny), [0, 1], 2, lossy_t2(ngc.TunnelCount(16))).replace(200)
+print([(h.head, h.tunnels_up, h.bandwidth) for h in r.plan.by_head], r.call_delivered, r.call_edge_drops)
 ```
 
 ```text
-(1,) [1, 3] 3 5 5
-True 1/16 () 200
-1 [(0,), (1,)] 101
+[(0, 'INSUFFICIENT_BANDWIDTH', 0), (1, 'UP', 3), (2, 'INSUFFICIENT_BANDWIDTH', 0), (3, 'UP', 2)]
+5 5 0
+[(0, 1, 1), (1, 16, 100)] 101 [(0, 99)]
 ```
 
-In the first call, head 0 is dead and loses its share of 5. Tunnel numbers follow the same rule as
-for T1, so its numbers 0 and 2 are missing. In the second, head 0 has a link of 1, which 16 tunnels
-cannot share in whole units, and the whole offer is lost. In the third, the controller may use fewer
-tunnels and finds that one per head fits. Head 0 delivers 1 of its 100 units, and head 1 all 100.
+In the first call, head 0 has a link without capacity and loses its share of 5. Tunnels are numbered
+as for T1. In the second, head 0 has a link of 1 for 16 tunnels. The first tunnel gets the unit and
+the others are down, so the head sends its 100 units over one tunnel and 1 arrives. Head 1 is not
+affected.
 
-**Up to L tunnels.** With `TunnelCount(L, up_to=True)` the controller chooses one count from 1 to L
-for all heads. It takes the count whose tunnels carry the most of the design demand of the live
-heads without loss. If several counts carry the same amount, it takes the smallest, or, if edges are
-marked as last resort, first the one with the fewest planned units on them. This choice depends on
-the design and not on the offer, and it does not promise that the whole design fits. With
-last-resort edges, however, the offer decides [whether the result with or without marks is
-used](#last-resort-te-edges), and the two can have different counts.
+**A demand of zero.** A tunnel whose share is 0 is laid on the cheapest path, whatever is left
+there, and takes nothing from the links. Thus a design of 0, or a design of 3 for 4 tunnels, still
+has all its tunnels.
+
+**Up to L tunnels.** With `TunnelCount(L, up_to=True)` the controller chooses the count of every head
+by itself:
+
+1. Every head starts with one tunnel, and the tunnels are laid.
+2. If some share did not fit, every head with such a share gets one more tunnel, unless it is at its
+   limit. If all of these are at their limits, the heads in their way get one more: those with planned
+   bandwidth on a link that ends the search of a head for its smallest missing share. All tunnels are
+   then laid again.
+3. This repeats while some head can get another tunnel. Of all layouts tried, the controller uses the
+   one with the most planned bandwidth in total, then the least of it on [last-resort
+   edges](#last-resort-te-edges), then the fewest tunnels.
+
+A head whose tunnels are planned on last-resort edges also gets more tunnels, since smaller ones may
+fit elsewhere. Every step adds a tunnel, so `H` heads need at most `1 + H * (L - 1)` layouts.
 
 ```python
-g = graph(3, [(0, 2, 6, 1), (1, 2, 3, 1), (1, 2, 3, 1)])
+g = graph(4, [(0, 2, 6, 1), (1, 2, 3, 1), (1, 2, 3, 1), (2, 3, 20, 1)])
 for limit in (1, 2):
     up_to = ngc.FlowPolicyConfig(routing=ngc.CentralizedTE(source_allocation=ngc.SourceAllocation.EQUAL,
                                                            tunnel_count=ngc.TunnelCount(limit, up_to=True)))
-    r = ngc.FlowPolicy(ngc.FlowLedger(g), [0, 1], 2, up_to).replace(12)
-    print(limit, r.plan.tunnels_per_head, r.call_delivered)
+    r = ngc.FlowPolicy(ngc.FlowLedger(g), [0, 1], 3, up_to).replace(12)
+    print(limit, [(h.tunnel_count, h.bandwidth) for h in r.plan.by_head], r.call_delivered)
 ```
 
 ```text
-1 1 7
-2 2 12
+1 [(1, 6), (1, 3)] 7
+2 [(1, 6), (2, 6)] 12
 ```
 
-Head 0 has one link of 6 and head 1 two links of 3, for a design of 12. With one tunnel per head,
-head 1 can use only one of its links, and the equal shares fit up to a total of 7. With two tunnels
-everything fits.
+Head 0 has one link of 6 and head 1 two links of 3, for a design of 12. With a limit of 1, head 1 can
+use only one of its links, and the equal shares fit up to a total of 7. With a limit of 2, head 1 gets
+its second tunnel and everything fits. Head 0 keeps one.
 
-**Headroom.** `prefer_headroom=True` spreads tunnels over links of equal cost. Each tunnel placed on
-a link adds the fraction of the link's capacity that is then in use, so links that are already busy
-become more expensive. The sum over all tunnels and links, scaled by `2^32` and rounded down for
-each tunnel, is the `headroom_penalty` of the plan.
+**An unlimited design.** With `design_demand=float('inf')`, or without a design and an offer in an
+evaluator, each tunnel in turn is planned with the largest bandwidth that is left on a path. The first
+tunnels therefore take the most, and later ones can stay down. This answers what the controller could
+plan. It is not the largest equal division, so for the traffic that N equal tunnels can carry, give
+the design that they should be laid for.
+
+**Headroom.** Among paths of equal cost, the smallest numbers decide. With `prefer_headroom=True`,
+the use of the links decides first: each link of a path counts with the fraction of its capacity that
+is in use after the tunnel is added, and the path with the smallest sum is taken. The sum over all
+tunnels, scaled by `2^32` and rounded down for each tunnel and link, is the `headroom_penalty` of the
+plan.
 
 ```python
 par = graph(2, [(0, 1, 10, 1), (0, 1, 10, 1)])
@@ -2144,45 +2163,21 @@ True [(0,), (1,)] 858993458 20 12
 ```
 
 Two tunnels of 1 unit are planned on two links of 10. Without the objective, both go to the first
-link, which then limits the traffic to 10. With it, a second tunnel on the first link would add 2/10
-and one on the second link only 1/10, so they spread, and all 12 units arrive.
+link, which then limits the traffic to 10. With it, a second tunnel on the first link would count
+2/10 and one on the second link only 1/10, so they spread, and all 12 units arrive.
 
 **The plan** has the fields of a T1 plan, with nothing reserved, and these:
 
 | Field | Meaning |
 | --- | --- |
-| `heads_with_capacity` | the live heads |
-| `max_fractional_bandwidth_per_tunnel` | the largest common size as an exact `Fraction` |
-| `max_bandwidth_per_tunnel` | the same in whole units; 0 if there are no tunnels |
-| `insufficient_resolution` | whether there are live heads, but not one unit per tunnel |
-| `planned_bandwidth_per_tunnel`, `total_planned_bandwidth` | the size used, and its sum over the tunnels |
+| `total_planned_bandwidth` | the planned bandwidth of all tunnels |
 | `total_tunnel_cost` | the sum of the path costs of all tunnels, whether or not they carry traffic |
 | `headroom_penalty` | the penalty above, or `None` without `prefer_headroom` |
 | `max_lossless_offer` | the largest offer that the program carries without loss |
 
-With `up_to`, `tunnels_per_head` is the chosen count, or 1 if no head is live. `design_by_head` is
-empty for an unlimited design. If a head is dead, its share limits `max_lossless_offer` to the few
-units that the round robin gives to the heads before it.
-
-```python
-g = graph(3, [(0, 2, 3, 1), (1, 2, 8, 1)])
-two = ngc.FlowPolicyConfig(routing=ngc.CentralizedTE(source_allocation=ngc.SourceAllocation.EQUAL,
-                                                     tunnel_count=ngc.TunnelCount(2)))
-r = ngc.FlowPolicy(ngc.FlowLedger(g), [0, 1], 2, two).replace(6, outputs=ngc.OutputOptions(program=True))
-p = r.plan
-print(p.max_fractional_bandwidth_per_tunnel, p.max_bandwidth_per_tunnel, p.planned_bandwidth_per_tunnel,
-      p.max_lossless_offer)
-print([(t.entry_id, t.head, t.local_index) for t in r.program.tunnels], r.call_delivered)
-```
-
-```text
-3/2 1 1 6
-[(0, 0, 0), (1, 1, 0), (2, 0, 1), (3, 1, 1)] 6
-```
-
-Two heads have links of 3 and 8 and two tunnels each. The link of head 0 allows tunnels of 3/2,
-which is 1 in whole units. A total of 6 gives each head 3 units, which is all that head 0 can carry,
-so the lossless bound is 6.
+With `up_to`, `tunnel_count` in `by_head` is the chosen count. `design_demand` is infinity for an
+unlimited design. A head without tunnels limits `max_lossless_offer` to the few units that the round
+robin gives to the heads before it.
 
 The plan describes the network at the time of the layout. `forward` returns it unchanged, even if
 other demands have used the capacity since:
@@ -2190,9 +2185,10 @@ other demands have used the capacity since:
 ```python
 g = graph(2, [(0, 1, 10, 1)])
 ledger = ngc.FlowLedger(g)
-t2 = ngc.FlowPolicy(ledger, 0, 1, ngc.FlowPolicyConfig(routing=ngc.CentralizedTE(
-    source_allocation=ngc.SourceAllocation.EQUAL, tunnel_count=ngc.TunnelCount(2))))
-print(t2.replace(0, design_demand=float("inf")).plan.max_lossless_offer)
+two = ngc.FlowPolicyConfig(routing=ngc.CentralizedTE(source_allocation=ngc.SourceAllocation.EQUAL,
+                                                     tunnel_count=ngc.TunnelCount(2)))
+t2 = ngc.FlowPolicy(ledger, 0, 1, two)
+print(t2.replace(0, design_demand=10).plan.max_lossless_offer)
 ngc.FlowPolicy(ledger, 0, 1, config(ngc.ShortestPaths())).place(8)
 r = t2.forward(10)
 print(r.call_delivered, r.plan.max_lossless_offer)
@@ -2214,30 +2210,28 @@ te16 = ngc.FlowPolicyConfig(routing=ngc.CentralizedTE(source_allocation=ngc.Sour
                             admission=ngc.Admission.LOSSY)
 pol = ngc.FlowPolicy(ngc.FlowLedger(g), 0, 3, te16)
 r = pol.replace(49152, outputs=ngc.OutputOptions(program=True))
-p = r.plan
-print(p.max_bandwidth_per_tunnel, p.planned_bandwidth_per_tunnel, p.max_fractional_bandwidth_per_tunnel, p.max_lossless_offer, r.call_delivered)
-print(p.total_planned_bandwidth, p.total_tunnel_cost, p.headroom_penalty, p.heads_with_capacity, p.insufficient_resolution)
-print([t.edges for t in r.program.tunnels][:3], [t.planned_bandwidth for t in r.program.tunnels][:3])
+narrow = [t.entry_id for t in r.program.tunnels if t.edges == (0, 2)]
+print(narrow, [t.planned_bandwidth for t in r.program.tunnels][-2:], r.plan.total_planned_bandwidth)
+print(r.plan.max_lossless_offer, r.call_delivered, r.call_edge_drops)
 fail = g.eligibility(excluded_edges=[2])
 replay = ngc.FlowPolicy(ngc.FlowLedger(g), 0, 3,
                         ngc.FlowPolicyConfig(routing=ngc.Pinned(pol.program), admission=ngc.Admission.LOSSY),
                         eligibility=fail)
 s = replay.replace(49152)
-print([t.status.name for t in s.by_tunnel][:3], s.call_delivered)
+print([t.entry_id for t in s.by_tunnel if t.status.name == "FAILED"], s.call_delivered)
 ```
 
 ```text
-2925 2925 20480/7 46812 47104
-46800 32 73610035200 (0,) False
-[(0, 2), (0, 2), (1, 3)] [2925, 2925, 2925]
-['FAILED', 'FAILED', 'UP'] 40960
+[4, 10, 15] [3072, 2048] 48128
+43695 48128 [(0, 1024)]
+[4, 10, 15] 40960
 ```
 
-The branches have capacities of 8192 and 40960 units. Two tunnels go on the narrow branch and 14 on
-the wide one, which limits the common size to 40960/14 = 20480/7, or 2925 whole units. The offer of
-49152 gives each tunnel 3072. The narrow branch carries its 6144, and the wide one is offered 43008
-and carries 40960, for a total of 47104. In the replay, the two tunnels of the failed branch are
-`FAILED`, and the head sends everything over the other 14.
+The branches have capacities of 8192 and 40960 units, and each share is 3072. The objective spreads
+the tunnels in proportion to the capacities. Thirteen fit on the wide branch and two on the narrow
+one, and the last is planned with the 2048 units that are left there. The head gives it 3072 all the
+same, so the narrow branch gets 9216 units and drops 1024. In the replay, the three tunnels of the
+failed branch are `FAILED`, and the head sends everything over the other 13.
 
 **A support** restricts every step to the edges of a `PredecessorDAG`, as if all the other edges
 were excluded:
@@ -2249,24 +2243,22 @@ on_support = ngc.CentralizedTE(source_allocation=ngc.SourceAllocation.EQUAL, sup
                                tunnel_count=ngc.TunnelCount(2))
 for mask in (None, sup.eligibility(excluded_edges=[1])):
     pol = ngc.FlowPolicy(ngc.FlowLedger(sup), 0, 1, ngc.FlowPolicyConfig(routing=on_support), mask)
-    r = pol.replace(float("inf"), outputs=ngc.OutputOptions(program=True))
-    print(r.plan.max_bandwidth_per_tunnel, [t.edges for t in r.program.tunnels], r.plan.max_lossless_offer)
+    r = pol.replace(10, outputs=ngc.OutputOptions(program=True))
+    print([(t.edges, t.planned_bandwidth) for t in r.program.tunnels], r.call_delivered)
 ```
 
 ```text
-6 [(0,), (1,)] 12
-3 [(0,), (0,)] 6
+[((0,), 5), ((1,), 5)] 10
+[((0,), 5), ((0,), 1)] 6
 ```
 
 The support contains the two cheap links. Each gets one tunnel, and when the second link is
 excluded, both tunnels use the first. The third link is never used, although it has the most
 capacity.
 
-**Which links form a tunnel.** The layout decides how many tunnels each link carries. The links are
-then joined into paths in a fixed way: for each head in ascending node ID, a path follows the
-remaining tunnels at every hop to the lowest next node ID and then to the link that comes first in
-the input. Finally, the paths of each head are numbered in the order of their EdgeId sequences. The
-pairing determines which tunnels fail together:
+**Which links form a tunnel.** If several paths remain equal, the one with fewer links is used, and
+then the one with the smallest sequence of EdgeIds. Parallel links of equal cost are thus used in the
+order of the input. The paths decide which tunnels fail together:
 
 ```python
 g = graph(3, [(0, 1, 5, 2), (0, 1, 5, 1), (1, 2, 5, 1), (1, 2, 5, 1)])
@@ -2282,24 +2274,20 @@ for failed in [("a1", "b1"), ("a1", "b2")]:
 ```
 
 ```text
-[['a2', 'b2'], ['a1', 'b1']]
-5
+[['a2', 'b1'], ['a1', 'b2']]
 0
+5
 ```
 
-The two tunnels pair `a1` with `b1` and `a2` with `b2`, following the order of the input. If `a1`
-and `b1` fail, only one tunnel is lost and half of the traffic arrives. If `a1` and `b2` fail, both
-tunnels are broken.
+The first tunnel takes the cheaper `a2` and then `b1`, the first of two equal links. The second gets
+`a1` and `b2`. If `a1` and `b1` fail, both tunnels are broken. If `a1` and `b2` fail, only one tunnel
+is lost and half of the traffic arrives.
 
-**Exact rules for equal layouts.** If two layouts have the same number of marked edges, cost and
-penalty, the controller uses the one found by adding the tunnels one at a time. Each addition takes
-the cheapest change to the layout, where rerouting an earlier tunnel is allowed. Changes of equal
-price are ordered by the number of edges and root or destination arcs they touch, then by the
-smallest sequence of keys: `(0, EdgeId, direction)` for an edge, `(1, head, direction)` for the
-start at a head and `(2, destination, direction)` for the end at a destination, where the direction
-is 0 for adding and 1 for removing. On a link of capacity `B` with free capacity `V`, the `j`-th
-tunnel of size `u` adds the penalty `floor(2^32 * (B - V + j * u) / B)`. A link marked as
-[headroom-exempt](#the-graph) adds none.
+**The exact order of paths.** The paths on which every link has the bandwidth of the tunnel left are
+compared by the number of [marked edges](#last-resort-te-edges), then the cost, then the headroom sum
+if it is asked for, then the number of links, then the sequence of EdgeIds. For a tunnel of `u` units,
+a link of capacity `B` with `V` units left counts `floor(2^32 * (B - V + u) / B)` in the headroom sum,
+a link of capacity 0 counts `2^32`, and one marked as [headroom-exempt](#the-graph) counts nothing.
 
 ## Priorities
 
@@ -2310,7 +2298,8 @@ graph and two capacity budgets and does not use a ledger.
 
     Claim(sources, destinations, offer, routing, *, eligibility=None, lsp_sets=None,
           synthetic_ingress=())
-    place_priority(graph, claims, *, lsp_sets=None, service=None, reservable=None, outputs=None)
+    place_priority(graph, claims, *, lsp_sets=None, designs=None, service=None, reservable=None,
+                   plannable=None, outputs=None)
 
 `claims` maps a rank, which is a nonnegative integer, to each `Claim`. A claim has a finite offer
 and a routing model, which is passed directly without a `FlowPolicyConfig`, since a priority is
@@ -2371,15 +2360,44 @@ claims. A set avoids everything that it or any of its members excludes, so use s
 claims with incompatible restrictions.
 
 The sets are planned in rank order. The design demand of a set is the sum of the offers that may use
-it, and a set without demand gets no tunnels.
+it. For a T2 set, `designs` can give another demand to plan for, by the rank of the set: units, or
+infinity for as much as fits. This serves claims that may use several sets, because each of these
+sets would otherwise be planned for the whole offer. A T1 set without demand gets no tunnels,
+and the tunnels of a T2 set are then laid with nothing.
 
 - **T1 sets** hold only the traffic that their tunnels actually carry. The planned width only
   selects the paths. If the requested width does not fit beside the other sets, a set can plan the
   largest width that would fit on its own. Before a tunnel takes traffic, every link on its path
   must have unreserved bandwidth of at least the load and of at least `min_unreserved_bandwidth`,
   but only the load is held.
-- **T2 sets** hold nothing. The `max_lossless_offer` of their plan refers to the capacity at the
+- **T2 sets** hold nothing and are [laid together](#t2-tunnels-of-a-controller): in each round,
+  every head of every set lays its next tunnel, by the rank of the set and then the node ID, on what
+  all tunnels before it have left. The `max_lossless_offer` of a plan refers to the capacity at the
   start of the priority.
+
+T2 sets are laid on `plannable`, which is `service` unless you pass it. The result returns what is
+left of it for the next priority: less the plans of the T2 sets, whatever they carry, and less the
+traffic of claims that use no T2 set. A lower priority thus does not plan on bandwidth that a higher
+one was planned with but does not use at the moment.
+
+```python
+g = graph(2, [(0, 1, 6, 1), (0, 1, 10, 2)])
+one = ngc.CentralizedTE(source_allocation=ngc.SourceAllocation.EQUAL, tunnel_count=ngc.TunnelCount(1))
+sets = {0: ngc.LspSet(0, 1, one), 1: ngc.LspSet(0, 1, one)}
+claims = {i: ngc.Claim(0, 1, 5, ngc.ShortestPaths(), lsp_sets={0: [i]}) for i in range(2)}
+p = ngc.place_priority(g, claims, lsp_sets=sets, outputs=ngc.OutputOptions(edge_flows=True))
+print([row.edge_flows.tolist() for row in p.rows.values()], p.plannable.tolist())
+```
+
+```text
+[[5, 0], [0, 5]] [1, 5]
+```
+
+The second set finds 1 unit left on the cheap link and takes the other.
+
+`place_lsp_sets(graph, lsp_sets, designs, *, service=None, plannable=None)` lays the T2 sets of one
+priority without claims. `designs` has an entry for every set. The result maps each rank in `sets` to
+the `program` and `plan` of the set, and has the remaining `plannable`.
 
 The units that a source sends into a set are numbered from zero, claim after claim in rank order, and
 unit `x` takes the usable tunnel at position `x mod n` of the `n` that the source has, in the order of
@@ -2726,7 +2744,7 @@ namespace `netgraph::core`.
 | `flow_record.hpp` | `FlowId`, `Counter128`, `FlowRecord` |
 | `flow_ledger.hpp` | `FlowLedger` |
 | `flow_policy.hpp` | `FlowPolicy`, its configuration and result types, `Termination`, `ForwardingConvergenceError`; `apply_actions`, `BatchMode`, `Place`, `Replace`, `Forward`, `Action` |
-| `priority_placement.hpp` | `ClaimId`, `LspSetId`, `Claim`, `LspSet`, `PriorityPlacement`, `place_priority` |
+| `priority_placement.hpp` | `ClaimId`, `LspSetId`, `Claim`, `LspSet`, `PriorityPlacement`, `place_priority`, `PlacedLspSet`, `LspSetPlacement`, `place_lsp_sets` |
 | `forwarding_replay.hpp` | `ForwardingReplay`, `ForwardingDelivery`, `replay_forwarding`, `ContendedThroughTailError` |
 | `shortest_path_cache.hpp` | `ShortestPathCache`, `ShortestPathCacheMiss` |
 | `evaluators.hpp` | `evaluate_demand`, `evaluate_pairs`, `evaluate_edge_failures`, `EvaluationOptions`, `SensitivityEntry`, `SensitivityResult` |
@@ -2743,7 +2761,6 @@ points:
 | Absent results | an empty `std::optional`, or a null `std::shared_ptr` for a program, support or black-hole mask |
 | Unreachable cost | `kUnreachable` in `min_route_cost` and `target_cost` |
 | Counters that can exceed 64 bits | `Counter128` |
-| Fractional size of a T2 tunnel | a reduced pair of numerator and denominator |
 | `CostStretch` | constructed from numerator and denominator |
 | Weight vectors | `std::shared_ptr<const std::vector<Amount>>` |
 | Replay capacities | `std::nullopt` for the capacities of the graph; a supplied span needs one entry per edge |

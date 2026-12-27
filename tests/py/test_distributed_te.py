@@ -257,11 +257,11 @@ def test_twoh_call():
     assert [t.status for t in r.program.tunnels] == [NB, UP, NB, UP]
     assert (r.call_delivered, r.call_source_drops) == (6, 6)
     assert r.plan.total_reserved_bandwidth == 6
-    assert (r.plan.tunnels_per_head, r.plan.design_demand, r.plan.design_by_head) == (
-        2,
-        12,
-        ((0, 6), (1, 6)),
-    )
+    assert r.plan.design_demand == 12
+    assert [
+        (h.head, h.design_demand, h.tunnel_count, h.tunnels_up, h.bandwidth)
+        for h in r.plan.by_head
+    ] == [(0, 6, 2, 0, 0), (1, 6, 2, 2, 6)]
     f = p.forward(8, outputs=ngc.OutputOptions(program=True))
     assert (f.call_delivered, f.call_source_drops, f.delivery_delta) == (4, 4, -2)
     assert [t.assigned for t in f.by_tunnel] == [0, 2, 0, 2]
@@ -703,7 +703,8 @@ def test_infinite_offer_masked_source_and_empty_roster():
     ).replace(
         10, design_demand=10, outputs=ngc.OutputOptions(program=True, by_source=True)
     )
-    assert (requests(r), r.plan.design_by_head) == ([5, 5], ((1, 10),))
+    (head,) = r.plan.by_head
+    assert (requests(r), head.head, head.design_demand) == ([5, 5], 1, 10)
     assert source_rows(r) == [(0, 0, 0, 0, 0, 0), (1, 10, 10, 10, 0, 0)]
     # EMPTY.
     empty = build(3, [(1, 2, 5, 1)])
@@ -723,11 +724,10 @@ def test_infinite_offer_masked_source_and_empty_roster():
         (),
     )
     assert (
-        r.plan.tunnels_per_head,
         r.plan.design_demand,
-        r.plan.design_by_head,
+        r.plan.by_head,
         r.plan.total_reserved_bandwidth,
-    ) == (2, 5, (), 0)
+    ) == (5, (), 0)
     assert (r.call_source_drops, source_rows(r)) == (5, [(0, 0, 0, 0, 0, 0)])
     for z in (
         p.replace(
@@ -1678,7 +1678,8 @@ print("failures", k)
         "fg.reserved()",
         "fg.unreserved()",
         "r.plan",
-        "r.plan.design_by_head",
+        "r.plan.by_head",
+        "r.plan.by_head[0].design_demand",
         "ca.tunnel_count",
         "t0.status",
         # A repr is called on the type: repr() on Python 3.13 and older returns the default repr

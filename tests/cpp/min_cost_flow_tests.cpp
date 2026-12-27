@@ -130,14 +130,12 @@ TEST(FlowCore, SubsetMasksResetReusedScratch) {
                                                                       : std::vector<Amount>{7, 5, 7}));
     EXPECT_EQ(result.marginal_cost_curve, empty ? curve({}) : chain ? curve({{30, 7}})
                                                                        : curve({{30, 7}, {100, 5}}));
-    EXPECT_EQ(detail::max_flow_subset(g, edges, caps, sources, destinations, detail::kMaxFlowCap), expected);
     const std::vector<Amount> supplies = {3};
     const auto limited = detail::solve_subset(g, edges, caps, sources, destinations, 4, supplies);
     EXPECT_EQ(limited.flow_value, empty ? 0 : 3);
     EXPECT_EQ(limited.edge_flows, (empty ? std::vector<Amount>{} : chain ? std::vector<Amount>{3, 3}
                                                                        : std::vector<Amount>{3, 0, 3}));
     EXPECT_EQ(limited.marginal_cost_curve, empty ? curve({}) : curve({{30, 3}}));
-    EXPECT_EQ(detail::max_flow_subset(g, edges, caps, sources, destinations, 4, supplies), empty ? 0 : 3);
   }
 }
 
@@ -1056,12 +1054,14 @@ TEST(LastResort, CountedLayoutsFallBackToPreserveAdmission) {
   const std::size_t t1_marks[] = {3, 4};
   check({{0, 1, 1, 1}, {1, 2, 1, 1}, {2, 3, 1, 1}, {0, 2, 1, 1}, {1, 3, 1, 1}}, 3, t1_marks,
         {1, 0, 1, 1, 1}, 2, true);
-  const std::size_t t2_marks[] = {1};
-  check({{0, 1, 5, 1}, {1, 2, 5, 1}, {1, 2, 4, 2}}, 2, t2_marks, {5, 5, 0}, 5, false);
+  // The tunnel on the clean way 0-1-2-3 blocks both marked links for the second one.
+  const std::size_t t2_marks[] = {1, 2};
+  check({{0, 1, 4, 1}, {1, 3, 4, 1}, {0, 2, 4, 1}, {2, 3, 4, 1}, {1, 2, 4, 1}}, 3, t2_marks,
+        {4, 4, 4, 4, 0}, 8, false);
 }
 
 
-TEST(LastResort, UpToRanksBestCountsByMarkedUnits) {
+TEST(LastResort, UpToAddsATunnelToUseTheMarkLess) {
   const auto g = std::make_shared<const Graph>(make_graph(2, {{0, 1, 10, 1}, {0, 1, 4, 2}}));
   const EdgeId cheap[] = {0};
   CentralizedTE te {SourceAllocation::Optimized};
@@ -1071,40 +1071,13 @@ TEST(LastResort, UpToRanksBestCountsByMarkedUnits) {
   const NodeId src[] = {0}, dst[] = {1};
   const OutputOptions outputs {.edge_flows = true};
   FlowPolicy policy(ledger, src, dst, {te});
-  const auto r = policy.evaluate(8, std::nullopt, outputs);
-  ASSERT_TRUE(r.plan);
-  EXPECT_EQ(r.call_delivered, 8);
-  EXPECT_EQ(r.edge_flows, (std::vector<Amount> {4, 4}));
-  EXPECT_EQ(r.plan->tunnels_per_head, 2);
-  const auto fallback = policy.evaluate(10, std::optional<std::optional<Amount>> {std::in_place, 8}, outputs);
-  ASSERT_TRUE(fallback.plan);
-  EXPECT_EQ(fallback.call_delivered, 10);
-  EXPECT_EQ(fallback.edge_flows, (std::vector<Amount> {10, 0}));
-  EXPECT_EQ(fallback.plan->tunnels_per_head, 1);
-}
-
-
-TEST(LastResort, UpToFallbackUsesOrdinaryPolicyCount) {
-  const auto g = std::make_shared<const Graph>(make_graph(2, {{0, 1, 2, 1}, {0, 1, 10, 2}}));
-  const EdgeId dear[] = {1};
-  CentralizedTE te {SourceAllocation::Optimized};
-  te.tunnel_count = TunnelCount {2, true};
-  te.last_resort = std::make_shared<const Eligibility>(g->eligibility({}, dear));
-  FlowLedger ledger(g);
-  const NodeId src[] = {0}, dst[] = {1};
-  const OutputOptions outputs {.edge_flows = true};
-  const std::optional<std::optional<Amount>> design {std::in_place, 3};
-  for (const auto admission : {Admission::Lossless, Admission::Lossy}) {
-    FlowPolicy policy(ledger, src, dst, {te, admission});
-    const auto marked = policy.evaluate(0, design, outputs);
-    ASSERT_TRUE(marked.plan);
-    EXPECT_EQ(marked.plan->tunnels_per_head, 2);
-    EXPECT_EQ(marked.plan->max_lossless_offer, 4);
-    const auto r = policy.evaluate(10, design, outputs);
+  // One tunnel of 8 needs the marked link. Of two, one of 4 fits the clean link.
+  for (const Amount offer : {8, 10}) {
+    // The layout follows the design and not the offer.
+    const auto r = policy.evaluate(offer, std::optional<std::optional<Amount>> {std::in_place, 8}, outputs);
     ASSERT_TRUE(r.plan);
-    EXPECT_EQ(r.call_delivered, 10);
-    EXPECT_EQ(r.edge_flows, (std::vector<Amount> {0, 10}));
-    EXPECT_EQ(r.plan->tunnels_per_head, 1);
-    EXPECT_EQ(r.plan->planned_bandwidth_per_tunnel, 3);
+    EXPECT_EQ(r.call_delivered, 8);
+    EXPECT_EQ(r.edge_flows, (std::vector<Amount> {4, 4}));
+    EXPECT_EQ(r.plan->by_head, (std::vector<HeadPlan> {{0, Counter128 {0, 8}, 2, 2, 8}}));
   }
 }

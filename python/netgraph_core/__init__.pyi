@@ -69,7 +69,10 @@ __all__: list[str] = [
     "replay_forwarding",
     "Claim",
     "LspSet",
+    "PlacedLspSet",
+    "LspSetPlacement",
     "PriorityPlacement",
+    "place_lsp_sets",
     "place_priority",
     "AbsoluteCost",
     "CostStretch",
@@ -84,6 +87,7 @@ __all__: list[str] = [
     "PlacementResult",
     "SourceFlow",
     "TunnelFlow",
+    "HeadPlan",
     "TunnelPlan",
     "FlowPolicy",
     "Place",
@@ -913,7 +917,7 @@ class Tunnel:
       supplied route it is the supplied weight.
     - requested_bandwidth and reserved_bandwidth are what a T1 tunnel asked for and what it
       holds on every link of its path. They are 0 in other programs.
-    - planned_bandwidth is the size of a T2 tunnel, which is never held. It is 0 in other
+    - planned_bandwidth is what a T2 tunnel is planned with, which is never held. It is 0 in other
       programs.
     """
 
@@ -1680,7 +1684,7 @@ class TunnelFlow:
     @property
     def status(self) -> TunnelStatus:
         """
-        the TunnelStatus: UP, the reason why T1 could not set the tunnel up, or FAILED or BLACKHOLED
+        the TunnelStatus: UP, the reason why the tunnel is not set up, or FAILED or BLACKHOLED
         in a failure study
         """
 
@@ -1690,10 +1694,48 @@ class TunnelFlow:
         the units of the tunnel that were dropped on edges
         """
 
+class HeadPlan:
+    """
+    The tunnels of one head in a TunnelPlan.
+    """
+
+    def __init__(self, _no_public_constructor: typing.Never, /) -> None: ...
+    def __repr__(self) -> str: ...
+    @property
+    def bandwidth(self) -> int:
+        """
+        what its tunnels are planned with together, for T2, or hold, for T1; less than
+        design_demand if some share does not fit
+        """
+
+    @property
+    def design_demand(self) -> int | float:
+        """
+        the head's share of the design demand, or float('inf') if the design is unlimited
+        """
+
+    @property
+    def head(self) -> int:
+        """
+        the source node of the tunnels
+        """
+
+    @property
+    def tunnel_count(self) -> int:
+        """
+        the number of its tunnels; with up_to, the count that was chosen
+        """
+
+    @property
+    def tunnels_up(self) -> int:
+        """
+        how many of them are up
+        """
+
 class TunnelPlan:
     """
-    How T1 or T2 set up its tunnels: the design demand, the shares of the heads and, for T2, the
-    sizes and the capacity they leave. The fields that only T2 has are None for T1.
+    How T1 or T2 set up its tunnels: the design demand, and for each head its share, its
+    tunnels and their bandwidth. The fields that only T2 has are None for T1.
 
     The plan describes the network at the time of the setup. forward returns it unchanged, even
     if capacity has been taken by others since.
@@ -1702,16 +1744,15 @@ class TunnelPlan:
     def __init__(self, _no_public_constructor: typing.Never, /) -> None: ...
     def __repr__(self) -> str: ...
     @property
-    def design_by_head(self) -> tuple[tuple[int, int], ...]:
+    def by_head(self) -> tuple[HeadPlan, ...]:
         """
-        the design demand of each head as ((head, units), ...), ascending; empty if the design is
-        unlimited
+        the HeadPlan of each head, in ascending node ID
         """
 
     @property
     def design_demand(self) -> int | float:
         """
-        the demand for which the tunnels were sized, or float('inf') if it is unlimited
+        the demand for which the tunnels were set up, or float('inf') if it is unlimited
         """
 
     @property
@@ -1723,32 +1764,6 @@ class TunnelPlan:
         """
 
     @property
-    def heads_with_capacity(self) -> tuple[int, ...] | None:
-        """
-        T2: the heads that have a path of free capacity to a destination, ascending; the others get
-        no tunnels
-        """
-
-    @property
-    def insufficient_resolution(self) -> bool | None:
-        """
-        T2: True if some heads have a path of free capacity, but not one whole unit per tunnel fits,
-        so that there are no tunnels
-        """
-
-    @property
-    def max_bandwidth_per_tunnel(self) -> int | None:
-        """
-        T2: the largest common size in whole units; 0 if there are no tunnels
-        """
-
-    @property
-    def max_fractional_bandwidth_per_tunnel(self) -> fractions.Fraction | None:
-        """
-        T2: the largest common size as an exact fractions.Fraction; 0 if no head has free capacity
-        """
-
-    @property
     def max_lossless_offer(self) -> int | None:
         """
         T2: the largest offer that the tunnels carry without loss; a head without tunnels limits it,
@@ -1756,15 +1771,9 @@ class TunnelPlan:
         """
 
     @property
-    def planned_bandwidth_per_tunnel(self) -> int | None:
-        """
-        T2: the size at which the tunnels were laid out
-        """
-
-    @property
     def total_planned_bandwidth(self) -> int | None:
         """
-        T2: the planned size summed over all tunnels
+        T2: the planned bandwidth of all tunnels
         """
 
     @property
@@ -1777,12 +1786,6 @@ class TunnelPlan:
     def total_tunnel_cost(self) -> int | None:
         """
         T2: the sum of the path costs of all tunnels
-        """
-
-    @property
-    def tunnels_per_head(self) -> int:
-        """
-        the number of tunnels per head; with up_to, the count that was chosen
         """
 
 class PlacementResult:
@@ -2031,7 +2034,8 @@ class LspSet:
 
     routing is a DistributedTE or CentralizedTE model with a tunnel count. The tunnels avoid
     everything that this set or a claim using it excludes. They are planned for the sum of the
-    offers that may use them.
+    offers that may use them, or for the design given to place_priority. All the sets of a priority with a controller are laid together:
+    in each round, every head of every set lays one tunnel, in the order of the ranks.
     """
 
     def __init__(
@@ -2062,6 +2066,14 @@ class PriorityPlacement:
         """
 
     @property
+    def plannable(self) -> numpy.typing.NDArray[numpy.int64]:
+        """
+        What controllers of the next priority may plan their tunnels on, in units per EdgeId: minus
+        the plans of the tunnels of a controller, whatever they carry, and minus the traffic of
+        the other claims. Pass it to the call for the next priority.
+        """
+
+    @property
     def reservable(self) -> numpy.typing.NDArray[numpy.int64]:
         """
         The reservable bandwidth that remains, in units per EdgeId. Pass it to the call for the next
@@ -2079,6 +2091,42 @@ class PriorityPlacement:
         """
         The free capacity that remains, in units per EdgeId. Pass it to the call for the next
         priority.
+        """
+
+class PlacedLspSet:
+    """
+    The tunnels of one LSP set, from place_lsp_sets.
+    """
+
+    def __init__(self, _no_public_constructor: typing.Never, /) -> None: ...
+    @property
+    def plan(self) -> TunnelPlan:
+        """
+        the TunnelPlan
+        """
+
+    @property
+    def program(self) -> ForwardingProgram:
+        """
+        the ForwardingProgram with the tunnels
+        """
+
+class LspSetPlacement:
+    """
+    The result of place_lsp_sets.
+    """
+
+    def __init__(self, _no_public_constructor: typing.Never, /) -> None: ...
+    @property
+    def plannable(self) -> numpy.typing.NDArray[numpy.int64]:
+        """
+        What the plans leave of plannable, in units per EdgeId.
+        """
+
+    @property
+    def sets(self) -> collections.abc.Mapping[int, PlacedLspSet]:
+        """
+        The PlacedLspSet of each set by rank (read-only).
         """
 
 class ForwardingReplay:
@@ -2938,15 +2986,46 @@ def ksp(
     excluded. Raises TypeError for a wrong type and ValueError for any other invalid argument.
     """
 
+def place_lsp_sets(
+    graph: Graph,
+    lsp_sets: collections.abc.Mapping[typing.SupportsIndex, LspSet],
+    designs: collections.abc.Mapping[
+        typing.SupportsIndex, typing.SupportsIndex | float | numpy.floating
+    ],
+    *,
+    service: collections.abc.Sequence[typing.SupportsIndex]
+    | numpy.typing.NDArray[numpy.integer]
+    | None = None,
+    plannable: collections.abc.Sequence[typing.SupportsIndex]
+    | numpy.typing.NDArray[numpy.integer]
+    | None = None,
+) -> LspSetPlacement:
+    """
+    Lays the tunnels of one priority's controllers as place_priority does, without claims.
+
+    lsp_sets maps ranks to LspSet values with CentralizedTE routing, and designs maps the same
+    ranks to the demand for which each set is laid, in units, or float('inf') for as much as
+    fits. plannable is the bandwidth on which the tunnels are laid, by default service, which
+    is by default the capacities of the graph. service is only used for the
+    max_lossless_offer of the plans.
+    """
+
 def place_priority(
     graph: Graph,
     claims: collections.abc.Mapping[typing.SupportsIndex, Claim],
     *,
     lsp_sets: collections.abc.Mapping[typing.SupportsIndex, LspSet] | None = None,
+    designs: collections.abc.Mapping[
+        typing.SupportsIndex, typing.SupportsIndex | float | numpy.floating
+    ]
+    | None = None,
     service: collections.abc.Sequence[typing.SupportsIndex]
     | numpy.typing.NDArray[numpy.integer]
     | None = None,
     reservable: collections.abc.Sequence[typing.SupportsIndex]
+    | numpy.typing.NDArray[numpy.integer]
+    | None = None,
+    plannable: collections.abc.Sequence[typing.SupportsIndex]
     | numpy.typing.NDArray[numpy.integer]
     | None = None,
     outputs: OutputOptions | None = None,
@@ -2958,8 +3037,13 @@ def place_priority(
 
     claims and lsp_sets map ranks, which are nonnegative integers, to Claim and LspSet values.
     service and reservable are the free capacity and the reservable bandwidth per EdgeId, by
-    default the capacities of the graph. The result contains what remains of both; pass them to
-    the call for the next priority.
+    default the capacities of the graph. plannable is the bandwidth on which the tunnels of a
+    controller are laid, by default the service. The result contains what remains of all three;
+    pass them to the call for the next priority.
+
+    designs maps ranks of LSP sets with a controller to the demand for which they are laid, in
+    units, or float('inf') for as much as fits. Other sets are planned for the sum of the offers
+    that may use them, so an offer with a choice of sets counts in each of them.
 
     With OutputOptions(program=True) the result also keeps the forwarding, so that
     replay_forwarding can use it to study a failure.

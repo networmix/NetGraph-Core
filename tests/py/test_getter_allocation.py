@@ -162,6 +162,7 @@ def values():
         "TunnelFlow": t1_result.by_tunnel[0],
         "PlacementResult.T2": t2_result,
         "TunnelPlan.T2": t2_result.plan,
+        "HeadPlan": t2_result.plan.by_head[0],
         "PlacementResult.exact": exact,
         "ForwardingProgram": ngc.ForwardingProgram.from_dag(
             g, [0], [3], dag_of(g, [0, 1, 2, 3])
@@ -269,16 +270,9 @@ def wide_values():
     t2_result = ngc.FlowPolicy(
         ngc.FlowLedger(g), 297, 299, ngc.FlowPolicyConfig(routing=t2)
     ).replace(2**40, outputs=ngc.OutputOptions(program=True, by_source=True))
-    out["TunnelPlan.T2"] = t2_result.plan  # fluid optimum 2^37/25
+    out["TunnelPlan.T2"] = t2_result.plan
+    out["HeadPlan.T2"] = t2_result.plan.by_head[0]
     out["Tunnel.T2"] = t2_result.program.tunnels[-1]
-    # One link of capacity c split over 300 tunnels: the fluid optimum c/300.
-    for name, c in (("TunnelPlan.T2.thin", 1), ("TunnelPlan.T2.wide", cap + 1)):
-        link = build(2, [(0, 1, c, 1)])
-        out[name] = (
-            ngc.FlowPolicy(ngc.FlowLedger(link), 0, 1, ngc.FlowPolicyConfig(routing=t2))
-            .replace(1, outputs=ngc.OutputOptions(program=True, by_source=True))
-            .plan
-        )
     path = ngc.ksp(g, 297, 299, ngc.KspOptions(1))[0][1]
     out["RouteDefinition"] = ngc.RouteDefinition(297, path, weight=cap)
     cache = ngc.ShortestPathCache(g)
@@ -444,10 +438,7 @@ def test_wide_values_hold_uncached_numbers():
     want = number_properties()
     assert len(want) > 50
     assert sorted(want - set(seen)) == []
-    fractions = {
-        ("CostStretch", "factor"),
-        ("TunnelPlan", "max_fractional_bandwidth_per_tunnel"),
-    }
+    fractions = {("CostStretch", "factor")}
     assert fractions <= want
     every = {(True, True), (True, False), (False, True)}
     assert sorted(k for k in fractions if not every <= seen[k]) == []

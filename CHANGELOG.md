@@ -7,24 +7,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.16.0] - YYYY-MM-DD
 
-In this release a controller (`CentralizedTE`) combines links into tunnels by a different rule, so
-deliveries after a failure can differ from those of 0.15.0. If you compare results across versions,
-calculate the old ones again. NetGraph 0.29.0 requires `netgraph-core>=0.15.0,<0.16`, so upgrade
-NetGraph to 0.30.0 together with this release.
+A controller (`CentralizedTE`) with a tunnel count now lays its tunnels one at a time, and one without a
+count combines links into paths by a different rule, so its results differ from those of 0.15.0. Claims
+that share an LSP set put their units on other tunnels, which can change the delivery of a claim after a
+failure by a unit for each tunnel. If you compare results across versions, calculate the old ones again.
+NetGraph 0.29.0 requires `netgraph-core>=0.15.0,<0.16`, so upgrade NetGraph to 0.30.0 together with this
+release.
 
 ### Changed
 
+- **Tunnels of a controller**: **BREAKING** `CentralizedTE` with a tunnel count now lays tunnels in rounds. Each head in turn lays its next tunnel for an equal share of its design demand, on the cheapest path that has this much left after the tunnels before it. If the share fits nowhere, the tunnel is planned with the largest bandwidth that fits. Before, all tunnels of all heads had one common size, which the weakest head limited, and equal tunnels could stay on a link that was too narrow for them while another path had room. For example, with links of 4 and 10, four tunnels and a demand of 16, the tunnels were planned with 3 each and are now planned with 4, 4, 4 and 2. See [tunnels of a controller](https://github.com/networmix/NetGraph-Core/blob/v0.16.0/docs/semantics.md#t2-tunnels-of-a-controller).
+- **`TunnelCount(limit, up_to=True)`**: **BREAKING** Every head now gets its own count. It starts with one tunnel, and heads whose shares do not fit get more, up to the limit. Before, all heads had the same count.
+- **`prefer_headroom`**: **BREAKING** The use of the links now decides between equal-cost paths of each tunnel in turn, and not between whole layouts.
+- **Tunnels without a path**: **BREAKING** A tunnel of a controller that gets no bandwidth is now in the program with the status `INSUFFICIENT_BANDWIDTH` and without `edges`. Before, such a head had no tunnels at all.
+- **`last_resort` of a controller with tunnels**: **BREAKING** The layout without marks is now used if it plans more bandwidth in total. Before, the offer of each call decided. `DistributedTE` keeps that rule.
+- **Unlimited design of a controller**: **BREAKING** With `design_demand=float('inf')`, or in an evaluator without a design and an offer, each tunnel in turn takes the largest bandwidth that is left on a path, so the first tunnels are the largest and later ones can stay down. For the traffic that equal tunnels can carry, give the design that they should be laid for.
+- **`TunnelPlan`**: **BREAKING** `by_head` replaces `design_by_head`, `tunnels_per_head` and `heads_with_capacity`. Each `HeadPlan` has the design share of a head, its tunnel count, the tunnels that are up and their bandwidth. `max_bandwidth_per_tunnel`, `planned_bandwidth_per_tunnel`, `max_fractional_bandwidth_per_tunnel` and `insufficient_resolution` are gone, because tunnels no longer have a common size. Read `planned_bandwidth` of each tunnel in the program.
+- **LSP sets of a controller in one priority**: **BREAKING** `place_priority` now lays all of them together, on one common remainder. Before, each set was laid as if it had the links to itself. In C++, `place_priority` takes `designs` after `lsp_sets` and `plannable` after `reservable`.
 - **Shared LSP sets**: **BREAKING** `place_priority` and the replay of its result now number the units that the claims of a set send from one head, claim after claim, and unit `x` takes tunnel `x mod n` of the `n` in use. Before, each tunnel was divided among the claims by highest averages. The totals of the tunnels do not change. See [shared LSP sets](https://github.com/networmix/NetGraph-Core/blob/v0.16.0/docs/semantics.md#shared-lsp-sets).
-- **Tunnels of a controller**: **BREAKING** When `CentralizedTE` forms its tunnels, it now follows links to the lowest next node ID first, and parallel links in the order of your input. Before, links of lower cost came first. This decides which links fail together, so delivery after a failure can change, and sometimes delivery without one. For example, two tunnels cross the parallel links `a1` and `a2` and then `b1` and `b2`, and `a1` costs more than `a2`. The tunnels used to be `a1` with `b2` and `a2` with `b1`, and are now `a1` with `b1` and `a2` with `b2`. With an offer of 10 units, losing `a1` and `b1` used to stop all traffic and now leaves 5 units, while losing `a1` and `b2` used to leave 5 units and now stops all traffic. See [T2: the controller's equal tunnels](docs/semantics.md#t2-the-controllers-equal-tunnels).
+- **Paths of a controller without a tunnel count**: **BREAKING** When `CentralizedTE` cuts its flow into paths, it now follows links to the lowest next node ID first, and parallel links in the order of your input. Before, links of lower cost came first. This decides which links fail together, so delivery after a failure can change. For example, two paths cross the parallel links `a1` and `a2` and then `b1` and `b2`, and `a1` costs more than `a2`. The paths used to be `a1` with `b2` and `a2` with `b1`, and are now `a1` with `b1` and `a2` with `b2`. With an offer of 10 units, losing `a1` and `b1` used to stop all traffic and now leaves 5 units, while losing `a1` and `b2` used to leave 5 units and now stops all traffic. See [CentralizedTE](https://github.com/networmix/NetGraph-Core/blob/v0.16.0/docs/semantics.md#centralizedte).
 - **Search in Python**: **BREAKING** `SpfOptions` no longer has `min_residual`. To leave out edges with little free capacity, set their entries in `residual` to zero.
 - **Graph in Python**: **BREAKING** `Graph.max_edge_cost` and `Graph.edge_cost_gcd` are gone. Calculate them from the costs that you pass to `Graph`.
 - **`ForwardingConvergenceError`**: **BREAKING** This exception is now a `RuntimeError` and no longer a `ValueError`, because the input is valid. Code that catches `ValueError` for it has to name the new class. In C++ it derives from `std::runtime_error`.
 - **Replay in C++**: **BREAKING** To use the capacities of the graph, pass `std::nullopt` to `replay_forwarding` in place of an empty span. The overload for a braced list is gone, so put the rows into a `std::vector<ForwardingReplay>`.
-- **Tunnel plans in C++**: **BREAKING** `design_demand` and `design_by_head` of `TunnelPlan` hold their amounts as `Counter128`.
+- **Tunnel plans in C++**: **BREAKING** `design_demand` of `TunnelPlan` holds its amount as `Counter128`.
 - **Replay of shared LSP sets**: When a replay is refused because several claims compete for a link behind a shared tunnel, the exception is now a `ContendedThroughTailError`. It is still a `ValueError`, and its `edge` and `claims` name the link and the ranks of the claims.
 
 ### Added
 
+- **Plans across priorities**: `PriorityPlacement.plannable` is the bandwidth that the LSP sets of a controller have left for the next priority to plan on. It counts their plans and not the traffic that they carry. Pass it to `place_priority` as `plannable`.
+- **`designs` of `place_priority`**: gives an LSP set of a controller another demand to plan for than the sum of the offers that may use it.
+- **`place_lsp_sets`**: lays the LSP sets of a controller for given designs, without claims.
 - **`ForwardingConvergenceError.edges`**: lists the edges of the cycle whose losses did not settle. In C++, the constructor takes them as its second argument.
 
 ### Fixed

@@ -41,12 +41,9 @@ public:
   std::vector<EdgeId> edges;
 };
 
-// The number of tunnels per head, from 1 to 10000. With up_to, which only T2 accepts, the
-// controller chooses one count from 1 to per_head for all heads: the one whose tunnels carry the
-// most of the design demand of the heads that have capacity, then the one with the fewest planned
-// units on last-resort edges, then the smallest. The choice does not promise that the whole design
-// fits. With last_resort, the offer decides whether the tunnels found with or without marks are
-// used, and the two can have different counts.
+// The number of tunnels per head, from 1 to 10000. With up_to, which only T2 accepts, per_head is a
+// limit, and the controller chooses the count of every head by itself. It starts with one tunnel and
+// adds tunnels while some share does not fit whole.
 struct TunnelCount {
   std::int64_t per_head {1};
   bool up_to {false};
@@ -83,8 +80,8 @@ struct DistributedTE {
   bool parallel_edges {true};
   // Marks the edges that it excludes for use as a last resort; it may exclude only edges. A path
   // with fewer marked edges is preferred to a cheaper one, within the cost ceiling. If the
-  // solution without marks admits more under Lossless, or delivers more under Lossy, a T1 or T2
-  // policy uses that one.
+  // solution without marks admits more under Lossless, or delivers more under Lossy, a T1 policy
+  // uses that one. T2 uses it if it plans more bandwidth.
   std::shared_ptr<const Eligibility> last_resort {};
 };
 // A controller that sees the whole network and can use any route, or only the edges of support.
@@ -93,11 +90,11 @@ struct DistributedTE {
 // total cost. A place solves for the amount already delivered plus the new offer. The program
 // contains one tunnel for each path of the solution, weighted by its amount.
 //
-// With tunnel_count (T2) it gives every head the same number of tunnels of one common size: the
-// largest whole number of units at which all of them fit, or less if the design demand needs less.
-// It then chooses the paths with the lowest total cost and, with prefer_headroom, the most even
-// use of the links. A head without a path of free capacity gets no tunnels and loses its share.
-// The planned size is never held.
+// With tunnel_count (T2) it lays tunnels in rounds: each head in turn lays its next tunnel for an
+// equal share of its design demand. The path is the cheapest one with that much capacity left after
+// the tunnels before it. If the share fits on no path, the tunnel is planned with the largest
+// bandwidth that still has one. With prefer_headroom, the path whose links are less used is taken
+// among paths of equal cost. The planned bandwidth is never held.
 //
 // The source allocation has to be stated, so there is no default constructor.
 struct CentralizedTE {
@@ -197,8 +194,8 @@ struct SourceFlow {
 };
 
 // The traffic of one tunnel in the epoch: a second view of the traffic that SourceFlow reports by
-// source. assigned is what the head sent over the tunnel. status is Up, the reason why T1 could
-// not set the tunnel up, or Failed or Blackholed in a forwarding with a failure.
+// source. assigned is what the head sent over the tunnel. status is Up, the reason why the
+// tunnel could not be set up, or Failed or Blackholed in a forwarding with a failure.
 struct TunnelFlow {
   std::int32_t entry_id {0};
   NodeId head {0};
@@ -209,28 +206,30 @@ struct TunnelFlow {
   friend bool operator==(const TunnelFlow&, const TunnelFlow&) = default;
 };
 
+// The tunnels of one head in a TunnelPlan.
+struct HeadPlan {
+  NodeId head {0};
+  // The head's share of the design demand; nullopt if the design is unlimited.
+  std::optional<Counter128> design_demand {};
+  // The number of its tunnels, which with up_to is the count that was chosen, and how many are up.
+  std::int64_t tunnel_count {0};
+  std::int64_t tunnels_up {0};
+  // What its tunnels are planned with together, for T2, or hold, for T1. Less than design_demand if
+  // some share does not fit.
+  Amount bandwidth {0};
+  friend bool operator==(const HeadPlan&, const HeadPlan&) = default;
+};
+
 // How T1 or T2 set up its tunnels. The plan describes the network at the time of the setup, and
 // forward returns it unchanged. The fields that T1 does not have are nullopt.
 struct TunnelPlan {
-  // With up_to, the count that was chosen.
-  std::int64_t tunnels_per_head {0};
-  // nullopt if the design is unlimited; design_by_head, the share of each head in ascending
-  // NodeId, is then empty.
+  // nullopt if the design is unlimited.
   std::optional<Counter128> design_demand {};
-  std::vector<std::pair<NodeId, Counter128>> design_by_head {};
+  // In ascending NodeId.
+  std::vector<HeadPlan> by_head {};
   // The bandwidth held by T1 tunnels, each counted once; 0 for T2.
   Amount total_reserved_bandwidth {0};
-  // T2 only, from here on. The heads that have a path of free capacity to a destination, in
-  // ascending NodeId; the others get no tunnels.
-  std::optional<std::vector<NodeId>> heads_with_capacity {};
-  // There are such heads, but not one whole unit per tunnel fits, so there are no tunnels.
-  std::optional<bool> insufficient_resolution {};
-  // The largest common size as a reduced fraction, 0 / 1 without a head with capacity, and the
-  // same in whole units.
-  std::optional<std::pair<Amount, Amount>> max_fractional_bandwidth_per_tunnel {};
-  std::optional<Amount> max_bandwidth_per_tunnel {};
-  // The size at which the tunnels were laid out, and its sum over all tunnels.
-  std::optional<Amount> planned_bandwidth_per_tunnel {};
+  // T2 only, from here on. The planned bandwidth of all tunnels.
   std::optional<Amount> total_planned_bandwidth {};
   // The sum of the path costs of all tunnels.
   std::optional<Counter128> total_tunnel_cost {};
