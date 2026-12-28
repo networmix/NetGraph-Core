@@ -2496,6 +2496,7 @@ All required successful cases and all candidates tied at their group's largest p
 are marked in `kept`. Their nonzero `loads` list case, scope, edge and units. With
 `paths=True`, `tunnels` lists case, priority, set, planned units, offset into the edge
 column `paths` and length (-1 for a down tunnel).
+Requesting paths lays out the whole graph together and is slower on independent components.
 
 ### A round of local controller layouts
 
