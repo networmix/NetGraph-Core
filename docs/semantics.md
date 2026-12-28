@@ -2491,7 +2491,7 @@ reports `drops` as triples of row, edge and units. If forwarding fails to conver
 `failures` maps the case to priority index, message, edges and reason.
 
 Pass `loads=(required, groups, candidates)` with three integers per case in separate
-sequences. Required and candidate flags are zero or one and group numbers are nonnegative.
+sequences. Required and candidate flags are booleans or integers 0 and 1. Group numbers are nonnegative integers.
 All required successful cases and all candidates tied at their group's largest positive loss
 are marked in `kept`. Their nonzero `loads` list case, scope, edge and units. With
 `paths=True`, `tunnels` lists case, priority, set, planned units, offset into the edge

@@ -29,12 +29,30 @@ std::vector<LspPriority> demands(const py::sequence& priorities) {
   return result;
 }
 
+std::vector<Amount> selection_flags(const py::handle& values) {
+  constexpr auto name = "load selection";
+  if (py::isinstance<py::array>(values)) {
+    const auto array = py::reinterpret_borrow<py::array>(values);
+    if (array.dtype().kind() != 'b') return integer_sequence<Amount>(values, name);
+    reject_missing(array, name);
+  }
+  std::vector<Amount> mask;
+  mask.reserve(sequence_length(values, name));
+  for (auto v : py::reinterpret_borrow<py::sequence>(values)) {
+    if (is_bool(v))
+      mask.push_back(py::cast<StrictBool>(v) ? 1 : 0);
+    else
+      mask.push_back(integer_value(v, 0, 1, name));
+  }
+  return mask;
+}
+
 std::vector<LspCase> failures(const py::tuple& input, const py::object& selection) {
   if (input.size() != 6) throw py::value_error("expected controls, nodes, edges, marks, excused nodes and capacities");
   const auto control = integer_sequence<Amount>(input[0], "controls");
   std::vector<LspCase> result(control.size());
   for (std::size_t j = 0; j < result.size(); ++j) {
-    if (control[j] < 0) throw py::value_error("negative control");
+    if (control[j] < 0) throw py::value_error("case " + std::to_string(j) + ": negative control");
     result[j].control = static_cast<std::size_t>(control[j]);
   }
   for (int k = 1; k < 6; ++k) {
@@ -42,9 +60,9 @@ std::vector<LspCase> failures(const py::tuple& input, const py::object& selectio
     const std::size_t width = k == 5 ? 3 : 2;
     if (data.size() % width) throw py::value_error("incomplete case change");
     for (std::size_t j = 0; j < data.size(); j += width) {
-      if (data[j] < 0 || std::cmp_greater_equal(data[j], result.size())) throw py::value_error("invalid case index");
+      if (data[j] < 0 || std::cmp_greater_equal(data[j], result.size())) throw py::value_error("invalid case index " + std::to_string(data[j]));
       if (data[j + 1] < 0 || data[j + 1] > std::numeric_limits<EdgeId>::max())
-        throw py::value_error("invalid node or edge");
+        throw py::value_error("case " + std::to_string(data[j]) + ": invalid node or edge");
       const auto index = static_cast<EdgeId>(data[j + 1]);
       auto& c = result[data[j]];
       if (k == 1) c.nodes.push_back(index);
@@ -58,10 +76,10 @@ std::vector<LspCase> failures(const py::tuple& input, const py::object& selectio
     const auto selectors = selection.cast<py::tuple>();
     if (selectors.size() != 3) throw py::value_error("expected required, groups and candidates");
     for (int k = 0; k < 3; ++k) {
-      const auto flags = integer_sequence<Amount>(selectors[k], "load selection");
+      const auto flags = k == 1 ? integer_sequence<Amount>(selectors[k], "load selection") : selection_flags(selectors[k]);
       if (flags.size() != result.size()) throw py::value_error("expected one selection per case");
       for (std::size_t j = 0; j < flags.size(); ++j) {
-        if (flags[j] < 0 || (k != 1 && flags[j] > 1)) throw py::value_error("invalid load selection");
+        if (flags[j] < 0 || (k != 1 && flags[j] > 1)) throw py::value_error("case " + std::to_string(j) + ": invalid load selection");
         if (k == 0) result[j].keep = flags[j] != 0;
         if (k == 1) result[j].group = flags[j];
         if (k == 2) result[j].candidate = flags[j] != 0;

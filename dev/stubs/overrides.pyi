@@ -1122,11 +1122,11 @@ def place_lsp_cases(
     | numpy.typing.NDArray[numpy.integer],
     loads: tuple[
         collections.abc.Sequence[typing.SupportsIndex]
-        | numpy.typing.NDArray[numpy.integer],
+        | numpy.typing.NDArray[numpy.integer | numpy.bool_],
         collections.abc.Sequence[typing.SupportsIndex]
         | numpy.typing.NDArray[numpy.integer],
         collections.abc.Sequence[typing.SupportsIndex]
-        | numpy.typing.NDArray[numpy.integer],
+        | numpy.typing.NDArray[numpy.integer | numpy.bool_],
     ]
     | None = None,
     paths: bool = False,

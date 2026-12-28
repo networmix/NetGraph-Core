@@ -21,6 +21,8 @@ namespace netgraph::core::detail {
 
 struct PolicyEngine;
 
+inline constexpr std::int64_t kMaxTunnelCount = 10000;
+
 // An individual CSPF slot. The caller owns the setup view and any debit.
 [[nodiscard]] TunnelSetupResult setup_t1_slot(const Graph& graph, const Eligibility* eligibility,
     NodeId head, std::span<const NodeId> destinations, const DistributedTE& routing, Cost baseline,

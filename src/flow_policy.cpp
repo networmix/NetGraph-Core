@@ -181,8 +181,7 @@ private:
 
 [[noreturn]] void invalid(const std::string& what) { throw std::invalid_argument(what); }
 
-// The tunnel count per head and the tunnels of one program (H x N, int32 entry indices).
-constexpr std::int64_t kMaxTunnelCount = 10000;
+// The tunnels of one program (H x N, int32 entry indices).
 constexpr std::int64_t kMaxTunnels = (std::int64_t {1} << 30) - 1;
 
 // The policy's routing mode (the tag of the Routing variant).

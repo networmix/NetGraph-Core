@@ -319,7 +319,13 @@ def test_two_failing_components_keep_the_same_first_diagnostic():
     assert whole.failures[0][2:] == ([2, 4, 5, 6], "round-limit")
     assert whole.failures[1][2:] == ([9, 11, 12, 13], "round-limit")
     assert 3 not in whole.failures
-    assert place(False).failures == whole.failures
+    split = place(False)
+    assert split.failures == whole.failures
+    # Failed controls have no readings. A later successful case must
+    # supply all its columns even though its study control failed.
+    assert split.index[:3].tolist() == [[-1] * 4] * 3
+    assert (split.index[3] >= 0).all()
+    assert split.totals[:, 0].tolist() == [3, 3]
 
 
 @pytest.mark.parametrize("seed", range(8))
@@ -390,3 +396,32 @@ def test_path_costs_count_only_units_that_arrive():
     g = ngc.Graph(2, [0, 0], [1, 1], [4, 3], [1, 4], 1.0)
     out = batch(g, [(sets(g, [(0, 1)], 2), [0, 0, 10])], costs=True)
     assert out.costs.tolist() == [[0, 0, 1, 4], [0, 0, 4, 3]]
+
+
+def test_boolean_masks_and_invalid_last_case():
+    g = ngc.Graph(2, [0], [1], [3], [1], 1.0)
+    p = [(sets(g, [(0, 1)]), [0, 0, 5])]
+    control = [0, 0]
+    masks = ([True, False], [0, 0], np.array([False, True]))
+    out = batch(g, p, controls=control, loads=masks)
+    assert out.kept.tolist() == [[1], [1]]
+    with pytest.raises(TypeError):
+        batch(g, p, loads=([1.0], [0], [False]))
+    with pytest.raises(TypeError):
+        batch(g, p, loads=([True], [False], [True]))
+    for changes in [[(), [1, 1], (), (), ()], [[1, 2], (), (), (), ()]]:
+        with pytest.raises(ValueError, match="case 1: invalid failed"):
+            batch(g, p, changes, control)
+    with pytest.raises(ValueError, match="priority 0 set 0"):
+        batch(g, [(sets(g, [(0, 0)]), [0, 0, 5])])
+
+
+@needs_hooks
+def test_invalid_last_case_is_rejected_before_solving_the_control():
+    import _netgraph_core as ext
+
+    g = ngc.Graph(2, [0], [1], [3], [1], 1.0)
+    ext._take_lsp_counts()
+    with pytest.raises(ValueError, match="case 1: invalid failed edge"):
+        batch(g, [], ((), [1, 1], (), (), ()), [0, 0])
+    assert ext._take_lsp_counts() == (0, 0)

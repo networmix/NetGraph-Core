@@ -6,6 +6,7 @@
 #include <numeric>
 #include <set>
 #include <stdexcept>
+#include <string>
 #include <tuple>
 #include <unordered_map>
 
@@ -35,20 +36,25 @@ Shape validate(const Graph& g, const std::vector<LspPriority>& priorities, const
   Amount total = 0;
   bool headroom = false;
   if (order.size() != g.edge_capacity_units().size()) throw std::invalid_argument("order needs one rank per edge");
-  for (const auto& priority : priorities) {
-    for (const auto& set : priority.sets) {
+  for (std::size_t k = 0; k < priorities.size(); ++k) {
+    const auto& priority = priorities[k];
+    for (std::size_t j = 0; j < priority.sets.size(); ++j) {
+      const auto& set = priority.sets[j];
+      const auto invalid = [&](const char* reason) {
+        return std::invalid_argument("priority " + std::to_string(k) + " set " + std::to_string(j) + ": " + reason);
+      };
       const auto* routing = std::get_if<CentralizedTE>(&set.routing);
       if (!routing || routing->source_allocation == SourceAllocation::Weighted || !routing->tunnel_count ||
           routing->support || routing->source_weights || routing->last_resort || routing->tunnel_count->per_head < 1 ||
-          routing->tunnel_count->per_head > 10000)
-        throw std::invalid_argument("expected CentralizedTE with a tunnel count, without support, weights or marks");
+          routing->tunnel_count->per_head > detail::kMaxTunnelCount)
+        throw invalid("expected CentralizedTE with a tunnel count, without support, weights or marks");
       headroom |= routing->prefer_headroom;
       if (set.sources.size() != 1 || set.destinations.size() != 1 || set.sources.front() == set.destinations.front() ||
           set.sources.front() < 0 || set.sources.front() >= g.num_nodes() || set.destinations.front() < 0 ||
           set.destinations.front() >= g.num_nodes())
-        throw std::invalid_argument("expected two distinct nodes of the graph");
+        throw invalid("expected two distinct nodes of the graph");
       if (set.eligibility && set.eligibility->graph_uid() != g.uid())
-        throw std::invalid_argument("LSP eligibility belongs to another graph");
+        throw invalid("LSP eligibility belongs to another graph");
     }
     shape.rows += priority.rows.size();
     for (const auto& row : priority.rows) {
@@ -62,24 +68,27 @@ Shape validate(const Graph& g, const std::vector<LspPriority>& priorities, const
   }
   if (shape.scopes > shape.rows) throw std::invalid_argument("scope index exceeds row count");
   for (std::size_t i = 0; i < cases.size(); ++i) {
+    const auto invalid = [i](const char* reason) {
+      return std::invalid_argument("case " + std::to_string(i) + ": " + reason);
+    };
     const auto& c = cases[i];
     if (c.control > i || cases[c.control].control != c.control)
-      throw std::invalid_argument("a control must precede its cases and be its own control");
+      throw invalid("a control must precede its cases and be its own control");
     for (auto v : c.nodes)
-      if (v < 0 || v >= g.num_nodes()) throw std::invalid_argument("invalid failed node");
+      if (v < 0 || v >= g.num_nodes()) throw invalid("invalid failed node");
     for (auto e : c.edges)
-      if (e < 0 || e >= g.num_edges()) throw std::invalid_argument("invalid failed edge");
+      if (e < 0 || e >= g.num_edges()) throw invalid("invalid failed edge");
     for (auto v : c.excused)
       if (std::find(c.nodes.begin(), c.nodes.end(), v) == c.nodes.end())
-        throw std::invalid_argument("invalid excused node");
+        throw invalid("invalid excused node");
     for (auto e : c.marked)
-      if (e < 0 || e >= g.num_edges()) throw std::invalid_argument("invalid marked edge");
+      if (e < 0 || e >= g.num_edges()) throw invalid("invalid marked edge");
     std::set<EdgeId> changed;
     for (auto [e, n] : c.capacities) {
       if (!changed.insert(e).second || e < 0 || e >= g.num_edges() || n < 0 || n > g.edge_capacity_units()[e])
-        throw std::invalid_argument("invalid reduced capacity");
+        throw invalid("invalid reduced capacity");
       if (headroom && n && n != g.edge_capacity_units()[e])
-        throw std::invalid_argument("partial capacity with headroom requires a new graph");
+        throw invalid("partial capacity with headroom requires a new graph");
     }
   }
   return shape;
