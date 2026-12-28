@@ -10,6 +10,7 @@
 #include <tuple>
 #include <unordered_map>
 
+#include "netgraph/core/detail/graph_access.hpp"
 #include "netgraph/core/detail/parallel.hpp"
 #include "netgraph/core/detail/private_hooks.hpp"
 #include "netgraph/core/detail/tunnel_setup.hpp"
@@ -411,16 +412,87 @@ struct ByChanges {
 
 struct Part {
   std::vector<LspPriority> priorities;
-  std::vector<std::size_t> rows;
+  std::vector<std::size_t> rows, scopes;  // local to global, in order of first use
+  std::vector<NodeId> nodes;             // ascending graph ids
   std::vector<EdgeId> edges;
+  std::size_t representative{};
   Plans healthy;
   std::map<LspCase, Local, ByChanges> jobs;
   std::vector<Local*> cases;
 };
 
-// Keep global edge IDs throughout. Edges not used by a set can still
-// participate in a zero-load tie, so assign idle components to part 0.
-std::vector<Part> split(const Graph& g, const std::vector<LspPriority>& priorities, const std::vector<LspCase>& cases) {
+// A part keeps the graph's node and edge order, including parallel edges.
+// No search for permutations: only corresponding positions can be twins.
+template <class Id>
+std::size_t position(const std::vector<Id>& ids, Id id) {
+  const auto it = std::lower_bound(ids.begin(), ids.end(), id);
+  if (it == ids.end() || *it != id) throw std::logic_error("id outside controller part");
+  return static_cast<std::size_t>(it - ids.begin());
+}
+
+// The length of each variable field precedes its data. Equality compares
+// every element. Components with local policy exclusions stay independent.
+std::optional<Units> signature(const Graph& g, const Part& part, std::span<const Amount> order) {
+  const auto node = [&](NodeId v) { return static_cast<Amount>(position(part.nodes, v)); };
+  Units key{static_cast<Amount>(part.nodes.size()), static_cast<Amount>(part.edges.size())};
+  for (auto e : part.edges) {
+    key.insert(key.end(), {node(g.edge_sources()[e]), node(g.edge_destinations()[e]), g.edge_capacity_units()[e],
+                           g.edge_costs()[e], detail::GraphAccess::headroom_exempt(g, e)});
+  }
+  // The fullest direction uses a separate public tie order.
+  auto ranked = part.edges;
+  std::ranges::sort(ranked, {}, [&](EdgeId e) { return std::pair{order[e], e}; });
+  for (auto e : ranked) key.push_back(static_cast<Amount>(position(part.edges, e)));
+
+  std::set<std::uint64_t> checked;
+  for (const auto& priority : part.priorities) {
+    key.push_back(static_cast<Amount>(priority.sets.size()));
+    for (const auto& set : priority.sets) {
+      const auto& mask = set.eligibility;
+      if (mask && mask->uid() && checked.insert(mask->uid()).second) {
+        for (auto v : part.nodes)
+          if (!mask->allows_node(v)) return {};
+        for (auto e : part.edges)
+          if (!mask->allows_edge(e)) return {};
+      }
+      const auto& r = std::get<CentralizedTE>(set.routing);
+      key.insert(key.end(), {node(set.sources.front()), node(set.destinations.front()), r.tunnel_count->per_head,
+                             r.prefer_headroom, static_cast<Amount>(r.source_allocation)});
+    }
+    key.push_back(static_cast<Amount>(priority.rows.size()));
+    for (const auto& row : priority.rows)
+      key.insert(key.end(), {static_cast<Amount>(row.set), static_cast<Amount>(row.scope), row.units});
+  }
+  return key;
+}
+
+void find_twins(const Graph& g, std::vector<Part>& parts, std::span<const Amount> order) {
+  std::map<Units, std::size_t> first;
+  for (std::size_t p = 0; p < parts.size(); ++p) {
+    auto& part = parts[p];
+    std::map<std::size_t, std::size_t> scope;
+    for (auto& priority : part.priorities)
+      for (auto& row : priority.rows) {
+        auto [it, fresh] = scope.try_emplace(row.scope, scope.size());
+        if (fresh) part.scopes.push_back(row.scope);
+        row.scope = it->second;
+      }
+    auto key = signature(g, part, order);
+    part.representative = key ? first.try_emplace(std::move(*key), p).first->second : p;
+  }
+}
+
+// Translate the projected failure before looking it up in the representative.
+void translate(LspCase& c, const Part& from, const Part& to) {
+  for (auto& v : c.nodes) v = to.nodes[position(from.nodes, v)];
+  for (auto& v : c.excused) v = to.nodes[position(from.nodes, v)];
+  for (auto& e : c.edges) e = to.edges[position(from.edges, e)];
+  for (auto& item : c.capacities) item.first = to.edges[position(from.edges, item.first)];
+}
+
+// Idle edges can participate in a zero-load tie. Assign their parts to part 0.
+std::vector<Part> split(const Graph& g, const std::vector<LspPriority>& priorities,
+                        const std::vector<LspCase>& cases, std::span<const Amount> order) {
   if (cases.size() < 2 || std::ranges::any_of(cases, [](const auto& job) { return !job.marked.empty(); })) return {};
   Components ids(g);
   for (const auto& priority : priorities)
@@ -437,11 +509,13 @@ std::vector<Part> split(const Graph& g, const std::vector<LspPriority>& prioriti
     const auto it = active.find(ids.find(node));
     return it == active.end() ? std::size_t{0} : it->second;
   };
+  for (NodeId v = 0; v < g.num_nodes(); ++v) parts[owner(v)].nodes.push_back(v);
   auto edge_owner = [&](EdgeId e) { return owner(g.edge_sources()[e]); };
   for (EdgeId e = 0; e < g.num_edges(); ++e) parts[edge_owner(e)].edges.push_back(e);
   std::size_t row = 0;
   for (const auto& priority : priorities) {
     for (auto& part : parts) part.priorities.emplace_back();
+    // Map each global set to its component and local turn within the priority.
     std::vector<std::pair<std::size_t, std::size_t>> index;
     for (const auto& set : priority.sets) {
       const auto p = owner(set.sources.front());
@@ -456,6 +530,7 @@ std::vector<Part> split(const Graph& g, const std::vector<LspPriority>& prioriti
       parts[p].rows.push_back(row++);
     }
   }
+  find_twins(g, parts, order);
   for (std::size_t i = 0; i < cases.size(); ++i) {
     const auto& job = cases[i];
     std::vector<LspCase> projected(parts.size());
@@ -470,7 +545,9 @@ std::vector<Part> split(const Graph& g, const std::vector<LspPriority>& prioriti
         v->erase(std::unique(v->begin(), v->end()), v->end());
       }
       std::ranges::sort(key.capacities);
-      auto [it, added] = parts[p].jobs.try_emplace(std::move(key));
+      auto& source = parts[parts[p].representative];
+      if (&source != &parts[p]) translate(key, parts[p], source);
+      auto [it, added] = source.jobs.try_emplace(std::move(key));
       auto& task = it->second;
       if (added) task.first = i;
       task.last = i;
@@ -489,41 +566,55 @@ Solution combine(const std::vector<Part>& parts, std::size_t i, Shape shape, std
   for (auto& col : all.rows) col.resize(shape.rows);
   out.totals.resize(shape.scopes + 1);
   for (const auto& part : parts) {
-    auto& task = *part.cases[i];
+    const auto& source = parts[part.representative];
+    const auto edge = [&](EdgeId e) {
+      return &source == &part || e < 0 ? e : part.edges[position(source.edges, e)];
+    };
+    const auto& task = *part.cases[i];
     const auto& local = task.solved;
     const auto& result = local.result;
     if (result.failure) {
       // The global ready queue merges independent streams by the least
       // ready barrier. The smaller maximum through the first failing SCC
       // wins: the other stream cannot pop its larger key before this error.
-      if (!out.failure || std::tie(result.failed_priority, result.failure->barrier_limit) <
+      const auto barrier = edge(result.failure->barrier_limit);
+      if (!out.failure || std::tie(result.failed_priority, barrier) <
                               std::tie(out.failed_priority, out.failure->barrier_limit)) {
         out = {};
         out.failure = result.failure;
+        out.failure->barrier_limit = barrier;
+        for (auto& e : out.failure->edges) e = edge(e);
         out.failed_priority = result.failed_priority;
       }
     } else if (!out.failure) {
       for (std::size_t j = 0; j < all.rows.size(); ++j)
         for (std::size_t k = 0; k < part.rows.size(); ++k) all.rows[j][part.rows[k]] = local.rows[j][k];
-      for (std::size_t s = 0; s < out.totals.size(); ++s)
-        for (std::size_t k = 0; k < 5; ++k) out.totals[s][k] += result.totals[s][k];
+      for (std::size_t s = 0; s < result.totals.size(); ++s) {
+        auto& total = s == part.scopes.size() ? out.totals.back() : out.totals[part.scopes[s]];
+        for (std::size_t k = 0; k < 5; ++k) total[k] += result.totals[s][k];
+      }
       all.loss += local.loss;
       if (costs)
         for (auto cell : result.costs) {
           cell[0] = static_cast<Amount>(part.rows[cell[0]]);
           out.costs.push_back(cell);
         }
-      if (loads) out.loads.insert(out.loads.end(), result.loads.begin(), result.loads.end());
+      if (loads)
+        for (auto [scope, e, n] : result.loads)
+          out.loads.push_back({static_cast<Amount>(part.scopes[scope]), edge(static_cast<EdgeId>(e)), n});
       if (i == 0)
         for (auto drop : result.drops) {
           drop[0] = static_cast<Amount>(part.rows[drop[0]]);
+          drop[1] = edge(static_cast<EdgeId>(drop[1]));
           out.drops.push_back(drop);
         }
       const auto& [e, n, b, ties] = result.fullest;
-      if (e >= 0) consider(out, order, e, n, b, ties);
+      if (e >= 0) consider(out, order, edge(static_cast<EdgeId>(e)), n, b, ties);
     }
-    if (i == task.last) task.solved = {};
   }
+  // The last case may itself use the same answer for several twins.
+  for (const auto& part : parts)
+    if (auto* task = part.cases[i]; i == task->last) task->solved = {};
   std::ranges::sort(out.loads);
   std::ranges::stable_sort(out.drops, {}, [](const auto& row) { return row[0]; });
   return all;
@@ -555,8 +646,8 @@ void run_parts(const Graph& g, std::vector<Part>& parts, Shape shape, const std:
       job.keep = local->loads;
       job.costs = local->costs;
       const bool capture = begin == 0 && key->nodes.empty() && key->edges.empty() && key->capacities.empty();
-      local->solved = solve(g, part->priorities, {part->rows.size(), shape.scopes}, job, order, false, begin == 0,
-                            capture ? empty : part->healthy, capture ? &part->healthy : nullptr, &part->edges);
+      local->solved = solve(g, part->priorities, {part->rows.size(), part->scopes.size()}, job, order, false, begin == 0,
+                            begin == 0 ? empty : part->healthy, capture ? &part->healthy : nullptr, &part->edges);
     });
     for (auto i = begin; i < end; ++i) {
       auto solved = combine(parts, i, shape, order, cases[i].keep || cases[i].candidate, cases[i].costs);
@@ -623,6 +714,7 @@ LspBatch place_lsp_cases(const Graph& g, const std::vector<LspPriority>& priorit
     auto& out = batch.cases[i];
     out = std::move(solved.result);
     if (out.failure) return;
+    std::ranges::stable_sort(out.costs, {}, [](const auto& cell) { return cell[0]; });
     for (std::size_t j = 0; j < out.columns.size(); ++j) {
       const auto control = batch.cases[job.control].columns[j];
       if (control >= 0 && batch.columns[control] == solved.rows[j])
@@ -652,7 +744,7 @@ LspBatch place_lsp_cases(const Graph& g, const std::vector<LspPriority>& priorit
   };
 
   if (!paths) {
-    auto parts = split(g, priorities, cases);
+    auto parts = split(g, priorities, cases, order);
     if (!parts.empty()) {
       run_parts(g, parts, shape, cases, order, workers, publish, checkpoint);
       return batch;

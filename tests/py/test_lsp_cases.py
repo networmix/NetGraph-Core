@@ -425,3 +425,102 @@ def test_invalid_last_case_is_rejected_before_solving_the_control():
     with pytest.raises(ValueError, match="case 1: invalid failed edge"):
         batch(g, [], ((), [1, 1], (), (), ()), [0, 0])
     assert ext._take_lsp_counts() == (0, 0)
+
+
+@pytest.mark.parametrize(
+    "difference", ["none", "turns", "ties", "mask", "metric", "offer"]
+)
+def test_twin_parts_translate_local_ids_and_require_equal_order(difference):
+    import _netgraph_core as ext
+    from private_hooks import HOOKS
+
+    # Interleaved node IDs and offers. Keep the two scopes of each part
+    # distinct even though the corresponding rows have identical readings.
+    g = ngc.Graph(
+        6,
+        [0, 0, 1, 1, 2, 3],
+        [2, 4, 3, 5, 4, 5],
+        [4, 2, 4, 2, 4, 4],
+        [1, 4, 1, 5 if difference == "metric" else 4, 1, 1],
+        1.0,
+    )
+    a = sets(g, [(0, 4), (0, 2)], 2)
+    b = sets(g, [(1, 5), (1, 3)], 2)
+    if difference == "turns":
+        b.reverse()
+    if difference == "mask":
+        b[0] = ngc.LspSet(
+            1, 5, policy(2), eligibility=g.eligibility(excluded_edges=[3])
+        )
+    order = [4, 0, 5, 1, 2, 3]
+    if difference == "ties":
+        order[2], order[3] = order[3], order[2]
+    first = int(difference == "turns")
+    p = [
+        (
+            a + b,
+            [
+                0,
+                2,
+                9,
+                2 + first,
+                1,
+                8 if difference == "offer" else 9,
+                1,
+                0,
+                3,
+                3 - first,
+                3,
+                3,
+            ],
+        )
+    ]
+    jobs = ([0] * 8, [3, 2, 4, 3], [1, 0, 2, 2], [], [3, 2, 4, 3], [5, 1, 1, 6, 3, 1])
+
+    def solve(paths):
+        return ngc.place_lsp_cases(
+            g,
+            p,
+            jobs,
+            order=order,
+            paths=paths,
+            costs=True,
+            loads=([True] * 8, [0] * 8, [False] * 8),
+        )
+
+    whole = solve(True)
+    if HOOKS:
+        ext._take_lsp_counts()
+    split = solve(False)
+    if HOOKS:
+        assert ext._take_lsp_counts()[0] == (4 if difference == "none" else 8)
+    for name in FIELDS - {"paths", "tunnels"}:
+        np.testing.assert_equal(getattr(split, name), getattr(whole, name))
+
+
+def test_twins_with_a_cut_in_the_first_case_and_a_late_repetition():
+    # Two distinct jobs for one representative in the initial window.
+    # Only the uncut job may capture Earlier, and the next window may
+    # read it. Both twins use the same answer in the last case.
+    g = ngc.Graph(4, [0, 0, 1, 1], [2, 2, 3, 3], [4, 3, 4, 3], [1, 4, 1, 4], 1.0)
+    p = [(sets(g, [(0, 2), (1, 3)], 2), [0, 1, 8, 1, 0, 8])]
+    n = 29
+    jobs = ([0] * n, [], [0, 0, 1, 3, 20, 1, 28, 0, 28, 2], [], [], [])
+
+    def solve(paths, workers):
+        return ngc.place_lsp_cases(
+            g,
+            p,
+            jobs,
+            order=[0, 1, 2, 3],
+            paths=paths,
+            workers=workers,
+            costs=True,
+            loads=([False] * (n - 1) + [True], [0] * n, [False] * n),
+        )
+
+    whole = solve(True, 1)
+    for count in (1, 3):
+        split = solve(False, count)
+        for name in FIELDS - {"paths", "tunnels"}:
+            np.testing.assert_equal(getattr(split, name), getattr(whole, name))
