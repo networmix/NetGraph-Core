@@ -3034,6 +3034,7 @@ def place_lsp_cases(
     ]
     | None = None,
     paths: bool = False,
+    workers: typing.SupportsIndex = 1,
 ) -> dict[
     str, numpy.typing.NDArray[numpy.int64] | dict[int, tuple[int, str, list[int], str]]
 ]:

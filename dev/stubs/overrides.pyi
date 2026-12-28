@@ -1044,7 +1044,7 @@ def to_units(
 ) -> int | numpy.typing.NDArray[numpy.int64]: ...
 
 # reason: Exact integer columns in flat input arrays, int64 matrices and case failures in the answer.
-# generated: def place_lsp_cases(graph: Graph, priorities: collections.abc.Sequence, cases: tuple, *, order: typing.Any, loads: typing.Any = None, paths: bool = False) -> dict:
+# generated: def place_lsp_cases(graph: Graph, priorities: collections.abc.Sequence, cases: tuple, *, order: typing.Any, loads: typing.Any = None, paths: bool = False, workers: typing.Any = 1) -> dict:
 def place_lsp_cases(
     graph: Graph,
     priorities: collections.abc.Sequence[
@@ -1069,6 +1069,7 @@ def place_lsp_cases(
     ]
     | None = None,
     paths: bool = False,
+    workers: typing.SupportsIndex = 1,
 ) -> dict[
     str, numpy.typing.NDArray[numpy.int64] | dict[int, tuple[int, str, list[int], str]]
 ]: ...

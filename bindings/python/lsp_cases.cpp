@@ -136,17 +136,19 @@ void register_lsp_cases(py::module_& m) {
   m.def(
       "place_lsp_cases",
       [](const std::shared_ptr<Graph>& graph, const py::sequence& priorities, const py::tuple& cases,
-         const py::object& order, const py::object& loads, StrictBool paths) {
+         const py::object& order, const py::object& loads, StrictBool paths, const py::object& workers) {
+        const auto count =
+            static_cast<std::int32_t>(integer_value(workers, 1, std::numeric_limits<std::int32_t>::max(), "workers"));
         auto p = demands(priorities);
         auto c = failures(cases, loads);
         auto rank = integer_sequence<Amount>(order, "order");
         std::size_t width = 0;
         for (const auto& group : p) width += group.rows.size();
-        auto result = native_call([&] { return place_lsp_cases(*graph, p, c, rank, paths); });
+        auto result = native_call([&] { return place_lsp_cases(*graph, p, c, rank, paths, count); });
         return columns(result, width);
       },
       py::arg("graph").none(false), py::arg("priorities"), py::arg("cases"), py::kw_only(), py::arg("order"),
-      py::arg("loads") = py::none(), py::arg("paths") = false,
+      py::arg("loads") = py::none(), py::arg("paths") = false, py::arg("workers") = 1,
       "Lay single-ended controller sets for a batch of failures and share overloaded links.\n"
       "Priorities contain sets and flat (set, scope, units) triples. Cases contain controls,\n"
       "flat (case, index) pairs for nodes, edges, marks and excused nodes, then flat capacity\n"

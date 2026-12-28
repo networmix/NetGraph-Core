@@ -7,6 +7,7 @@
 #include <stdexcept>
 #include <unordered_map>
 
+#include "netgraph/core/detail/parallel.hpp"
 #include "netgraph/core/detail/tunnel_setup.hpp"
 #include "netgraph/core/route_structures.hpp"
 
@@ -320,17 +321,17 @@ struct Maximum {
 }  // namespace
 
 LspBatch place_lsp_cases(const Graph& g, const std::vector<LspPriority>& priorities, const std::vector<LspCase>& cases,
-                         std::span<const Amount> order, bool paths) {
+                         std::span<const Amount> order, bool paths, std::int32_t workers) {
+  if (workers < 1) throw std::invalid_argument("workers must be positive");
   const auto shape = validate(g, priorities, cases, order);
   LspBatch batch;
   batch.cases.resize(cases.size());
   std::map<Amount, Maximum> maxima;
-  for (std::size_t i = 0; i < cases.size(); ++i) {
+  auto publish = [&](std::size_t i, Solution& solved) {
     const auto& job = cases[i];
-    auto solved = solve(g, priorities, shape, job, order, paths, i == 0);
     auto& out = batch.cases[i];
     out = std::move(solved.result);
-    if (out.failure) continue;
+    if (out.failure) return;
     for (std::size_t j = 0; j < out.columns.size(); ++j) {
       const auto control = batch.cases[job.control].columns[j];
       if (control >= 0 && batch.columns[control] == solved.rows[j])
@@ -357,6 +358,18 @@ LspBatch place_lsp_cases(const Graph& g, const std::vector<LspPriority>& priorit
       }
     }
     if (!out.kept) decltype(out.loads)().swap(out.loads);
+  };
+
+  // Keep a bounded window even if every case is a candidate for loads. Only
+  // publication reads controls or updates the maximum. Its order is fixed.
+  const auto window = 4 * detail::worker_threads(cases.size(), workers);
+  for (std::size_t begin = 0; begin < cases.size(); begin += window) {
+    std::vector<Solution> pending(std::min(window, cases.size() - begin));
+    detail::run_tasks(pending.size(), workers, [&](std::size_t k, std::size_t) {
+      const auto i = begin + k;
+      pending[k] = solve(g, priorities, shape, cases[i], order, paths, i == 0);
+    });
+    for (std::size_t k = 0; k < pending.size(); ++k) publish(begin + k, pending[k]);
   }
   return batch;
 }

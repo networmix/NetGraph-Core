@@ -2460,8 +2460,9 @@ tunnels must all start on these edges.
 
 ### A batch of controller placements
 
-Use `place_lsp_cases(graph, priorities, cases, *, order, loads=None, paths=False)` for the
-same traffic under many failures. Each priority is a pair of LSP sets in planning order
+Use `place_lsp_cases(graph, priorities, cases, *, order, loads=None, paths=False, workers=1)` for the
+same traffic under many failures. Pass a positive worker count to solve independent cases in parallel.
+Controls, ties and errors follow input order. Each priority is a pair of LSP sets in planning order
 and a flat sequence of triples (set index within this priority, scope index, offered units)
 in sharing order. Give priorities from highest to lowest, number scopes from zero and
 keep the sum of all offers below 2^62. Each set has one physical head and one distinct

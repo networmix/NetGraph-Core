@@ -188,3 +188,25 @@ def test_input_validation():
         batch(g, p, controls=[1])
     with pytest.raises((TypeError, ValueError)):
         batch(g, p, controls=np.asarray([True]))
+
+
+def test_threads_publish_in_order_across_windows():
+    g = ngc.Graph(2, [0, 0], [1, 1], [6, 4], [1, 2], 1.0)
+    pairs = sets(g, [(0, 1)], 3)
+    p = [(pairs, [0, 0, 9, 0, 1, 7])]
+    n = 43
+    changes = ((), [x for i in range(1, n) for x in (i, i % 2)], (), (), ())
+    selectors = ([1] + [0] * (n - 1), [i % 3 for i in range(n)], [1] * n)
+
+    def place(workers):
+        return batch(g, p, changes, [0] * n, selectors, workers=workers)
+
+    baseline = place(1)
+    for count in (2, 7):
+        result = place(count)
+        assert result.keys() == baseline.keys()
+        for name, value in result.items():
+            np.testing.assert_equal(value, baseline[name])
+    for count in (0, -1, True, 1.5):
+        with pytest.raises((TypeError, ValueError)):
+            place(count)

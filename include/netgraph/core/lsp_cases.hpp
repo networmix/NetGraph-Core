@@ -50,6 +50,7 @@ struct LspBatch {
 };
 
 [[nodiscard]] LspBatch place_lsp_cases(const Graph& graph, const std::vector<LspPriority>& priorities,
-                                       const std::vector<LspCase>& cases, std::span<const Amount> order, bool paths);
+                                       const std::vector<LspCase>& cases, std::span<const Amount> order, bool paths,
+                                       std::int32_t workers);
 
 }  // namespace netgraph::core
