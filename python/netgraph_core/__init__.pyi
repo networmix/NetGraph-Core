@@ -72,6 +72,7 @@ __all__: list[str] = [
     "PlacedLspSet",
     "LspSetPlacement",
     "PriorityPlacement",
+    "place_lsp_cases",
     "place_lsp_sets",
     "place_priority",
     "AbsoluteCost",
@@ -3007,6 +3008,40 @@ def ksp(
     then by fewer hops, then by the smaller sequence of EdgeIds. The list is shorter than k if
     there are fewer paths within the cost ceiling, and empty if there are none or an endpoint is
     excluded. Raises TypeError for a wrong type and ValueError for any other invalid argument.
+    """
+
+def place_lsp_cases(
+    graph: Graph,
+    priorities: collections.abc.Sequence[
+        tuple[
+            collections.abc.Sequence[LspSet],
+            collections.abc.Sequence[typing.SupportsIndex]
+            | numpy.typing.NDArray[numpy.integer],
+        ]
+    ],
+    cases: tuple[
+        collections.abc.Sequence[typing.SupportsIndex]
+        | numpy.typing.NDArray[numpy.integer],
+        ...,
+    ],
+    *,
+    order: collections.abc.Sequence[typing.SupportsIndex]
+    | numpy.typing.NDArray[numpy.integer],
+    loads: tuple[
+        collections.abc.Sequence[typing.SupportsIndex]
+        | numpy.typing.NDArray[numpy.integer],
+        ...,
+    ]
+    | None = None,
+    paths: bool = False,
+) -> dict[
+    str, numpy.typing.NDArray[numpy.int64] | dict[int, tuple[int, str, list[int], str]]
+]:
+    """
+    Lay single-ended controller sets for a batch of failures and share overloaded links.
+    Priorities contain sets and flat (set, scope, units) triples. Cases contain controls,
+    flat (case, index) pairs for nodes, edges, marks and excused nodes, then flat capacity
+    triples (case, edge, units). See docs/semantics.md for output columns and selection.
     """
 
 def place_lsp_sets(

@@ -2458,6 +2458,44 @@ If a claim's sources are pooled behind one artificial node, `synthetic_ingress` 
 that node to the physical sources. This works with LSP sets and with a pinned tunnel program, whose
 tunnels must all start on these edges.
 
+### A batch of controller placements
+
+Use `place_lsp_cases(graph, priorities, cases, *, order, loads=None, paths=False)` for the
+same traffic under many failures. Each priority is a pair of LSP sets in planning order
+and a flat sequence of triples (set index within this priority, scope index, offered units)
+in sharing order. Give priorities from highest to lowest, number scopes from zero and
+keep the sum of all offers below 2^62. Each set has one physical head and one distinct
+tail, a T2 controller without support or weights, and optionally an eligibility mask.
+Rows sharing a set take consecutive turns over its working tunnels. All offers are sent
+without admission. Older plans reduce planning capacity and actual flows reduce service
+capacity.
+
+The six integer sequences in `cases` give one control index per case and five flat lists
+of changes. Give pairs (case, node) for failed nodes, then pairs (case, edge) for failed
+edges, then for last-resort edges, then pairs (case, node) for failed ends whose offers
+are excused. Finally give triples (case, edge, remaining capacity), at most one per edge
+in each case. Zero cuts an edge. Use a separate graph for a partial reduction with
+headroom pricing. Give one tie rank per edge in `order`. Smaller ranks win, then the
+lower edge index.
+
+The answer contains integer matrices. In `index`, each case has four references into
+`values` for delivery, source drops, edge drops and excused units in concatenated row
+order. A control refers to itself in the input and has its own full columns. A later
+case may refer to a column of that control with -2. An unavailable reading is -1.
+The drop columns include excused offers. The independently computed `totals` give case,
+scope (-1 for all), offered, delivered, source drops, edge drops and excused units,
+excluding excused offers from the first four amounts. Each row of `fullest` gives the
+edge (-1 if none), load, capacity and number of other equal maxima. The first case also
+reports `drops` as triples of row, edge and units. If forwarding fails to converge,
+`failures` maps the case to priority index, message, edges and reason.
+
+Pass `loads=(required, groups, candidates)` with three integers per case in separate
+sequences. Required and candidate flags are zero or one and group numbers are nonnegative.
+All required successful cases and all candidates tied at their group's largest positive loss
+are marked in `kept`. Their nonzero `loads` list case, scope, edge and units. With
+`paths=True`, `tunnels` lists case, priority, set, planned units, offset into the edge
+column `paths` and length (-1 for a down tunnel).
+
 ## The shortest-path cache
 
 A `ShortestPathCache(graph)` saves repeated searches when many `ShortestPaths` demands lead to the
@@ -2764,6 +2802,7 @@ namespace `netgraph::core`.
 | `flow_record.hpp` | `FlowId`, `Counter128`, `FlowRecord` |
 | `flow_ledger.hpp` | `FlowLedger` |
 | `flow_policy.hpp` | `FlowPolicy`, its configuration and result types, `Termination`, `ForwardingConvergenceError`; `apply_actions`, `BatchMode`, `Place`, `Replace`, `Forward`, `Action` |
+| `lsp_cases.hpp` | `LspOffer`, `LspPriority`, `LspCase`, `LspCaseResult`, `LspBatch`, `place_lsp_cases` |
 | `priority_placement.hpp` | `ClaimId`, `LspSetId`, `Claim`, `LspSet`, `PriorityPlacement`, `place_priority`, `PlacedLspSet`, `LspSetPlacement`, `place_lsp_sets` |
 | `forwarding_replay.hpp` | `ForwardingReplay`, `ForwardingDelivery`, `replay_forwarding`, `ContendedThroughTailError` |
 | `shortest_path_cache.hpp` | `ShortestPathCache`, `ShortestPathCacheMiss` |

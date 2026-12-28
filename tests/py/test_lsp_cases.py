@@ -1,0 +1,190 @@
+"""Lossy controller placements compared with independent single-case calls."""
+
+import random
+
+import numpy as np
+import pytest
+
+import netgraph_core as ngc
+
+
+def policy(count=1, grow=False, headroom=False):
+    return ngc.CentralizedTE(
+        source_allocation=ngc.SourceAllocation.EQUAL,
+        tunnel_count=ngc.TunnelCount(count, up_to=grow),
+        prefer_headroom=headroom,
+    )
+
+
+def sets(g, ends, count=1, grow=False, headroom=False):
+    return [ngc.LspSet(a, b, policy(count, grow, headroom)) for a, b in ends]
+
+
+def batch(g, priorities, changes=((), (), (), (), ()), controls=(0,), loads=None, **kw):
+    return ngc.place_lsp_cases(
+        g,
+        priorities,
+        (controls, *changes),
+        order=list(range(g.num_edges())),
+        loads=loads,
+        paths=True,
+        **kw,
+    )
+
+
+def read(result, case, control=0):
+    return [
+        result["values"][result["index"][control, j] if i == -2 else i].tolist()
+        for j, i in enumerate(result["index"][case])
+    ]
+
+
+def test_up_to_scores_disconnected_components_together():
+    g = ngc.Graph(4, [0, 0, 2, 2, 2], [1, 1, 3, 3, 3], [4, 4, 2, 2, 2], [1] * 5, 1.0)
+    pairs = sets(g, [(0, 1), (2, 3)], 3, True)
+    a = batch(g, [(pairs[:1], [0, 0, 9])])
+    ab = batch(g, [(pairs, [0, 0, 9, 1, 1, 6])])
+    assert read(a, 0)[0] == [8]
+    assert read(ab, 0)[0] == [7, 6]
+    assert ab["tunnels"][:, 3].tolist() == [3, 3, 1, 2, 2, 2]
+
+
+def test_shortage_can_drop_marks_in_another_component():
+    g = ngc.Graph(4, [0, 0, 2, 2], [1, 1, 3, 3], [1] * 4, [1, 2, 1, 2], 1.0)
+    pairs = sets(g, [(0, 1), (2, 3)])
+    pairs.append(
+        ngc.LspSet(2, 3, policy(), eligibility=g.eligibility(excluded_edges=[2]))
+    )
+    marked = ((), (), [0, 0, 0, 2], (), ())
+    a = batch(g, [(pairs[:1], [0, 0, 1])], marked)
+    ab = batch(g, [(pairs, [0, 0, 1, 1, 0, 1, 2, 0, 1])], marked)
+    assert a["paths"].ravel().tolist() == [1]
+    assert ab["paths"].ravel().tolist() == [0, 2, 3]
+
+
+def test_full_columns_scope_ties_partial_capacity_and_excused_end():
+    g = ngc.Graph(2, [0], [1], [6], [1], 1.0)
+    p = [(sets(g, [(0, 1)], 2), [0, 0, 3, 0, 1, 5])]
+    # Baseline loss 2. Cases 1 and 2 tie at 4. Case 3 loses its endpoint.
+    # Case 4 is another control. Case 5 has zero weight and loses everything.
+    out = batch(
+        g,
+        p,
+        ([3, 1], [5, 0], (), [3, 1], [1, 0, 4, 2, 0, 4]),
+        [0, 0, 0, 0, 4, 4],
+        ([1, 0, 0, 0, 1, 0], [0] * 6, [1, 1, 1, 1, 1, 0]),
+    )
+    assert out["kept"].ravel().tolist() == [1, 1, 1, 0, 1, 0]
+    assert out["index"][4].min() >= 0
+    assert out["index"][1, 1] == -2
+    assert out["fullest"].tolist() == [
+        [0, 6, 6, 0],
+        [0, 4, 4, 0],
+        [0, 4, 4, 0],
+        [-1, 0, 0, 0],
+        [0, 6, 6, 0],
+        [-1, 0, 0, 0],
+    ]
+    assert read(out, 3) == [[0, 0], [3, 5], [0, 0], [3, 5]]
+    assert read(out, 5, 4) == [[0, 0], [3, 5], [0, 0], [0, 0]]
+    assert out["totals"][11].tolist() == [3, -1, 0, 0, 0, 0, 8]
+    for i, cap in [(0, 6), (1, 4), (2, 4), (4, 6)]:
+        assert sum(n for c, _, _, n in out["loads"] if c == i) == cap
+    assert not out["values"].flags.writeable
+
+
+@pytest.mark.parametrize("seed", range(16))
+def test_each_failure_matches_single_calls(seed):
+    rng = random.Random(seed)
+    n = 5
+    ends = [(i, (i + 1) % n) for i in range(n)] + [
+        tuple(rng.sample(range(n), 2)) for _ in range(9)
+    ]
+    g = ngc.Graph(
+        n,
+        *zip(*ends, strict=True),
+        [rng.randrange(1, 11) for _ in ends],
+        [rng.randrange(1, 4) for _ in ends],
+        1.0,
+    )
+    pairs = [(i, (i + 2) % n) for i in range(n)]
+    lsps = sets(g, pairs, 3, bool(seed & 1), bool(seed & 2))
+    asks = [rng.randrange(14) for _ in pairs]
+    changes = [x for e in range(len(ends)) for x in (e + 1, e)]
+    jobs = len(ends) + 1
+    result = batch(
+        g,
+        [(lsps, [v for i, a in enumerate(asks) for v in (i, 0, a)])],
+        ((), changes, (), (), ()),
+        [0] * jobs,
+        ([1] * jobs, [0] * jobs, [0] * jobs),
+    )
+    for k in range(jobs):
+        mask = g.eligibility(excluded_edges=[k - 1] if k else [])
+        laid = ngc.place_lsp_sets(
+            g,
+            {
+                i: ngc.LspSet(
+                    h, t, policy(3, bool(seed & 1), bool(seed & 2)), eligibility=mask
+                )
+                for i, (h, t) in enumerate(pairs)
+            },
+            dict(enumerate(asks)),
+        )
+        replays, owners = [], []
+        for i, (h, t) in enumerate(pairs):
+            slots = laid.sets[i].program.tunnels
+            actual = [r for r in result["tunnels"] if r[0] == k and r[2] == i]
+            assert [
+                (
+                    r[3],
+                    None if r[5] < 0 else tuple(result["paths"][r[4] : r[4] + r[5], 0]),
+                )
+                for r in actual
+            ] == [(slot.planned_bandwidth, slot.edges) for slot in slots]
+            live = [s.edges for s in slots if s.edges]
+            if not live or not asks[i]:
+                continue
+            routes = []
+            for j, path in enumerate(live):
+                sent = len(range(j, asks[i], len(live)))
+                if sent:
+                    routes.append(
+                        ngc.RouteDefinition(
+                            h, ngc.Path(g, [[e] for e in path]), weight=sent
+                        )
+                    )
+            prog = ngc.ForwardingProgram.from_routes(g, [h], [t], routes)
+            replays.append(ngc.ForwardingReplay(prog, [(h, asks[i])]))
+            owners.append(i)
+        delivered, source, edge = [0] * n, asks.copy(), [0] * n
+        loads = {}
+        for i, d in zip(
+            owners,
+            ngc.replay_forwarding(g, replays, down=mask, local_repair=list(range(n))),
+            strict=True,
+        ):
+            delivered[i] = d.delivered
+            source[i] = d.source_drops
+            edge[i] = sum(v for _, v in d.edge_drops)
+            for e, v in d.edge_flows:
+                loads[e] = loads.get(e, 0) + v
+        assert read(result, k) == [delivered, source, edge, [0] * n]
+        assert {e: v for c, _, e, v in result["loads"] if c == k} == loads
+
+
+def test_input_validation():
+    g = ngc.Graph(2, [0], [1], [10], [1], 1.0)
+    p = [(sets(g, [(0, 1)]), [0, 0, 1])]
+    for changes in [
+        ([1, 0], (), (), (), ()),
+        ((), [-1, 1], (), (), ()),
+        ((), (), [0, 1], (), ()),
+        ((), (), (), (), [0, 0, 11]),
+    ]:
+        with pytest.raises(ValueError):
+            batch(g, p, changes)
+    with pytest.raises(ValueError):
+        batch(g, p, controls=[1])
+    with pytest.raises((TypeError, ValueError)):
+        batch(g, p, controls=np.asarray([True]))

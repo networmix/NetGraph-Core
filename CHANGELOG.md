@@ -14,6 +14,10 @@ failure by a unit for each tunnel. If you compare results across versions, calcu
 NetGraph 0.29.0 requires `netgraph-core>=0.15.0,<0.16`, so upgrade NetGraph to 0.30.0 together with this
 release.
 
+### Added
+
+- [`place_lsp_cases`](docs/semantics.md#a-batch-of-controller-placements) computes failures of the same controller traffic together. It reports exact losses by cause and can keep loads for just the worst cases, including all ties.
+
 ### Changed
 
 - **Admission on shared tunnels** is faster when links are full and each claim uses one source and one T2 or Pinned set with a single head. The speedup also applies when a failure cuts off a head. Results are unchanged.

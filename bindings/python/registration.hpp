@@ -28,6 +28,7 @@ void register_routing(pybind11::module_& m);           // AbsoluteCost, CostStre
 void register_policy_config(pybind11::module_& m);     // FlowPolicyConfig, OutputOptions
 void register_placement_result(pybind11::module_& m);  // Termination, SourceFlow, TunnelFlow, TunnelPlan, PlacementResult
 void register_priority_placement(pybind11::module_& m);
+void register_lsp_cases(pybind11::module_& m);
 void register_forwarding_replay(pybind11::module_& m); // ForwardingReplay, ForwardingDelivery, replay_forwarding
 void register_shortest_path_cache(pybind11::module_& m);         // ShortestPathCacheStats, ShortestPathCacheMiss, ShortestPathCache
 void register_flow_policy(pybind11::module_& m);       // FlowPolicy

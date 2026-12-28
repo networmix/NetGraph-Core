@@ -1042,3 +1042,33 @@ def to_units(
     x: numpy.typing.NDArray[numpy.floating | numpy.integer],
     resolution: int | float | numpy.integer | numpy.floating,
 ) -> int | numpy.typing.NDArray[numpy.int64]: ...
+
+# reason: Exact integer columns in flat input arrays, int64 matrices and case failures in the answer.
+# generated: def place_lsp_cases(graph: Graph, priorities: collections.abc.Sequence, cases: tuple, *, order: typing.Any, loads: typing.Any = None, paths: bool = False) -> dict:
+def place_lsp_cases(
+    graph: Graph,
+    priorities: collections.abc.Sequence[
+        tuple[
+            collections.abc.Sequence[LspSet],
+            collections.abc.Sequence[typing.SupportsIndex]
+            | numpy.typing.NDArray[numpy.integer],
+        ]
+    ],
+    cases: tuple[
+        collections.abc.Sequence[typing.SupportsIndex]
+        | numpy.typing.NDArray[numpy.integer],
+        ...,
+    ],
+    *,
+    order: collections.abc.Sequence[typing.SupportsIndex]
+    | numpy.typing.NDArray[numpy.integer],
+    loads: tuple[
+        collections.abc.Sequence[typing.SupportsIndex]
+        | numpy.typing.NDArray[numpy.integer],
+        ...,
+    ]
+    | None = None,
+    paths: bool = False,
+) -> dict[
+    str, numpy.typing.NDArray[numpy.int64] | dict[int, tuple[int, str, list[int], str]]
+]: ...
