@@ -25,6 +25,15 @@ class Detached {
     if (initialized_ && Py_IsInitialized() == 0) park();
     attach(state_);
   }
+  // Use only on the initiating thread after all workers have joined. Leave
+  // a raised exception in its original thread state until the call reattaches.
+  static bool interrupted(PyThreadState* state) {
+    if (!Py_IsInitialized()) park();
+    attach(state);
+    const bool raised = PyErr_CheckSignals() < 0;
+    PyEval_SaveThread();
+    return raised;
+  }
   Detached(const Detached&) = delete;
   Detached& operator=(const Detached&) = delete;
 

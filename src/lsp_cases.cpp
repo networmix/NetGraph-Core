@@ -522,7 +522,8 @@ Solution combine(const std::vector<Part>& parts, std::size_t i, Shape shape, std
 
 template <class Publish>
 void run_parts(const Graph& g, std::vector<Part>& parts, Shape shape, const std::vector<LspCase>& cases,
-               std::span<const Amount> order, std::int32_t workers, Publish publish) {
+               std::span<const Amount> order, std::int32_t workers, Publish publish,
+               const std::function<void()>& checkpoint) {
   struct Work {
     Part* part;
     const LspCase* key;
@@ -552,6 +553,7 @@ void run_parts(const Graph& g, std::vector<Part>& parts, Shape shape, const std:
       auto solved = combine(parts, i, shape, order, cases[i].keep || cases[i].candidate, cases[i].costs);
       publish(i, solved);
     }
+    if (checkpoint) checkpoint();
     begin = end;
   }
 }
@@ -600,7 +602,8 @@ std::vector<LspPaths> lay_lsp_parts(const std::vector<LspPart>& parts) {
 }
 
 LspBatch place_lsp_cases(const Graph& g, const std::vector<LspPriority>& priorities, const std::vector<LspCase>& cases,
-                         std::span<const Amount> order, bool paths, std::int32_t workers) {
+                         std::span<const Amount> order, bool paths, std::int32_t workers,
+                         const std::function<void()>& checkpoint) {
   if (workers < 1) throw std::invalid_argument("workers must be positive");
   const auto shape = validate(g, priorities, cases, order);
   LspBatch batch;
@@ -642,7 +645,7 @@ LspBatch place_lsp_cases(const Graph& g, const std::vector<LspPriority>& priorit
   if (!paths) {
     auto parts = split(g, priorities, cases);
     if (!parts.empty()) {
-      run_parts(g, parts, shape, cases, order, workers, publish);
+      run_parts(g, parts, shape, cases, order, workers, publish, checkpoint);
       return batch;
     }
   }
@@ -656,6 +659,7 @@ LspBatch place_lsp_cases(const Graph& g, const std::vector<LspPriority>& priorit
     if (base.nodes.empty() && base.edges.empty() && base.capacities.empty() && base.marked.empty()) {
       auto control = solve(g, priorities, shape, base, order, paths, true, {}, &healthy);
       publish(0, control);
+      if (checkpoint) checkpoint();
       first = 1;
     }
   }
@@ -667,6 +671,7 @@ LspBatch place_lsp_cases(const Graph& g, const std::vector<LspPriority>& priorit
       pending[k] = solve(g, priorities, shape, cases[i], order, paths, i == 0, healthy);
     });
     for (std::size_t k = 0; k < pending.size(); ++k) publish(begin + k, pending[k]);
+    if (checkpoint) checkpoint();
   }
   return batch;
 }

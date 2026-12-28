@@ -182,8 +182,16 @@ void register_lsp_cases(py::module_& m) {
         auto rank = integer_sequence<Amount>(order, "order");
         std::size_t width = 0;
         for (const auto& group : p) width += group.rows.size();
-        auto result = native_call([&] { return place_lsp_cases(*graph, p, c, rank, paths, count); });
-        return columns(result, width);
+        struct Interrupted {};
+        const auto checkpoint = [state = PyThreadState_Get()] {
+          if (Detached::interrupted(state)) throw Interrupted{};
+        };
+        try {
+          auto result = native_call([&] { return place_lsp_cases(*graph, p, c, rank, paths, count, checkpoint); });
+          return columns(result, width);
+        } catch (const Interrupted&) {
+          throw py::error_already_set();
+        }
       },
       py::arg("graph").none(false), py::arg("priorities"), py::arg("cases"), py::kw_only(), py::arg("order"),
       py::arg("loads") = py::none(), py::arg("paths") = false,

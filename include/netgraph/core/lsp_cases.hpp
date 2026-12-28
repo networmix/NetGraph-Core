@@ -2,6 +2,7 @@
 #pragma once
 
 #include <array>
+#include <functional>
 #include <optional>
 #include <vector>
 
@@ -62,6 +63,6 @@ struct LspBatch {
 
 [[nodiscard]] LspBatch place_lsp_cases(const Graph& graph, const std::vector<LspPriority>& priorities,
                                        const std::vector<LspCase>& cases, std::span<const Amount> order, bool paths,
-                                       std::int32_t workers);
+                                       std::int32_t workers, const std::function<void()>& checkpoint = {});
 
 }  // namespace netgraph::core
