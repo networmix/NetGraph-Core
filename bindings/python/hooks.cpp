@@ -166,6 +166,9 @@ void native_free(void* p) noexcept {
 
 void register_private_hooks(py::module_& m) {
   register_concurrency_hooks(m);
+  m.def("_take_lsp_counts", [] {
+    return py::make_tuple(detail::lsp_solves.exchange(0), detail::earlier_turns.exchange(0));
+  });
   m.def(
       "_fail_python_allocation",
       [](const py::object& fn, const py::tuple& args, long k, bool numpy_only) {

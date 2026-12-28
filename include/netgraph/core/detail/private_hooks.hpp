@@ -17,12 +17,17 @@ inline constexpr bool kTraced = NETGRAPH_CORE_PRIVATE_HOOKS != 0;
 
 #if NETGRAPH_CORE_PRIVATE_HOOKS
 
+#include <atomic>
 #include <optional>
 
 #include "netgraph/core/detail/trace.hpp"
 #include "netgraph/core/flow_policy.hpp"
 
 namespace netgraph::core::detail {
+
+// Tests read and reset these process-wide counters between isolated batches.
+extern std::atomic<std::size_t> lsp_solves;
+extern std::atomic<std::size_t> earlier_turns;
 
 // FlowPolicy::place with a native trace. Python conversion is a separate read,
 // after the operation has released the ledger gate.

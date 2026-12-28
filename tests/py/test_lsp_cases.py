@@ -4,6 +4,7 @@ import random
 
 import numpy as np
 import pytest
+from private_hooks import needs_hooks
 
 import netgraph_core as ngc
 
@@ -37,6 +38,26 @@ def read(result, case, control=0):
         result["values"][result["index"][control, j] if i == -2 else i].tolist()
         for j, i in enumerate(result["index"][case])
     ]
+
+
+@needs_hooks
+def test_same_component_is_solved_once_and_unchanged_tunnel_follows_control():
+    import _netgraph_core as ext
+
+    # The cut only removes a more expensive parallel edge in the first part.
+    g = ngc.Graph(4, [0, 0, 2], [1, 1, 3], [9] * 3, [1, 2, 1], 1.0)
+    pairs = sets(g, [(0, 1), (2, 3)])
+    ext._take_lsp_counts()
+    out = ngc.place_lsp_cases(
+        g,
+        [(pairs, [0, 0, 3, 1, 0, 5])],
+        ([0, 0], (), [1, 1], (), (), ()),
+        order=[0, 1, 2],
+    )
+    assert read(out, 1)[0] == [3, 5]
+    # Two healthy components and one changed component. A whole-graph
+    # fallback would solve twice, missing local reuse would solve four times.
+    assert ext._take_lsp_counts() == (3, 1)
 
 
 def test_up_to_scores_disconnected_components_together():

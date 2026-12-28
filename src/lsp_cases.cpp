@@ -10,10 +10,16 @@
 #include <unordered_map>
 
 #include "netgraph/core/detail/parallel.hpp"
+#include "netgraph/core/detail/private_hooks.hpp"
 #include "netgraph/core/detail/tunnel_setup.hpp"
 #include "netgraph/core/route_structures.hpp"
 
 namespace netgraph::core {
+#if NETGRAPH_CORE_PRIVATE_HOOKS
+std::atomic<std::size_t> detail::lsp_solves {0};
+std::atomic<std::size_t> detail::earlier_turns {0};
+#endif
+
 namespace {
 
 using Units = std::vector<Amount>;
@@ -262,6 +268,9 @@ detail::T2Layout plan(const Graph& g, const LspPriority& p, Roster& roster, cons
 Solution solve(const Graph& g, const std::vector<LspPriority>& priorities, Shape shape, const LspCase& c,
                std::span<const Amount> order, bool paths, bool first_case, const Plans& healthy,
                Plans* capture = nullptr, const std::vector<EdgeId>* component = nullptr) {
+#if NETGRAPH_CORE_PRIVATE_HOOKS
+  detail::lsp_solves.fetch_add(1, std::memory_order_relaxed);
+#endif
   Solution solution;
   auto& out = solution.result;
   for (auto& col : solution.rows) col.resize(shape.rows);

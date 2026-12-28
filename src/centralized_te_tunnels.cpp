@@ -56,6 +56,7 @@
 
 #include "netgraph/core/detail/graph_access.hpp"
 #include "netgraph/core/detail/int128.hpp"
+#include "netgraph/core/detail/private_hooks.hpp"
 #include "netgraph/core/detail/tunnel_setup.hpp"
 
 namespace netgraph::core::detail {
@@ -361,6 +362,9 @@ Attempt lay(const Graph& g, PathSearch& search, std::span<const TunnelPair> pair
         const auto& old = to.tunnels[before.slot];
         path = FoundPath {old.edges, old.path_cost};
       } else if (const auto* old = earlier.same(pair, i, j, counts[i], share, left)) {
+#if NETGRAPH_CORE_PRIVATE_HOOKS
+        earlier_turns.fetch_add(1, std::memory_order_relaxed);
+#endif
         t.planned = old->planned;
         if (old->status != TunnelStatus::InsufficientBandwidth) path = FoundPath {old->edges, old->path_cost};
         before.shrunk = !path || t.planned < share;
