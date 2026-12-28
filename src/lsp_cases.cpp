@@ -3,8 +3,10 @@
 
 #include <algorithm>
 #include <map>
+#include <numeric>
 #include <set>
 #include <stdexcept>
+#include <tuple>
 #include <unordered_map>
 
 #include "netgraph/core/detail/parallel.hpp"
@@ -57,6 +59,10 @@ Shape validate(const Graph& g, const std::vector<LspPriority>& priorities, const
     const auto& c = cases[i];
     if (c.control > i || cases[c.control].control != c.control)
       throw std::invalid_argument("a control must precede its cases and be its own control");
+    for (auto v : c.nodes)
+      if (v < 0 || v >= g.num_nodes()) throw std::invalid_argument("invalid failed node");
+    for (auto e : c.edges)
+      if (e < 0 || e >= g.num_edges()) throw std::invalid_argument("invalid failed edge");
     for (auto v : c.excused)
       if (std::find(c.nodes.begin(), c.nodes.end(), v) == c.nodes.end())
         throw std::invalid_argument("invalid excused node");
@@ -209,18 +215,15 @@ void deliver(const Graph& g, const Eligibility& down, const LspPriority& p, cons
   for (std::size_t e = 0; e < available.size(); ++e) available[e] -= offered[e];
 }
 
-void peak(const Units& capacity, const Units& left, std::span<const Amount> order, LspCaseResult& out) {
+void consider(LspCaseResult& out, std::span<const Amount> order, Amount e, Amount load, Amount capacity, Amount other) {
+  if (!capacity) return;
   auto& [edge, used, cap, ties] = out.fullest;
-  for (std::size_t e = 0; e < capacity.size(); ++e) {
-    if (!capacity[e]) continue;
-    const auto load = capacity[e] - left[e];
-    const auto a = detail::mul_u64(load, cap), b = detail::mul_u64(used, capacity[e]);
-    if (edge < 0 || a > b)
-      out.fullest = {static_cast<Amount>(e), load, capacity[e], 0};
-    else if (a == b) {
-      ++ties;
-      if (order[e] < order[edge]) out.fullest = {static_cast<Amount>(e), load, capacity[e], ties};
-    }
+  const auto a = detail::mul_u64(load, cap), b = detail::mul_u64(used, capacity);
+  if (edge < 0 || a > b)
+    out.fullest = {e, load, capacity, other};
+  else if (a == b) {
+    ties += 1 + other;
+    if (std::tie(order[e], e) < std::tie(order[edge], edge)) out.fullest = {e, load, capacity, ties};
   }
 }
 
@@ -232,7 +235,7 @@ using Plans = std::vector<Plan>;
 
 Solution solve(const Graph& g, const std::vector<LspPriority>& priorities, Shape shape, const LspCase& c,
                std::span<const Amount> order, bool paths, bool first_case, const Plans& healthy,
-               Plans* capture = nullptr) {
+               Plans* capture = nullptr, const std::vector<EdgeId>* component = nullptr) {
   Solution solution;
   auto& out = solution.result;
   for (auto& col : solution.rows) col.resize(shape.rows);
@@ -322,11 +325,194 @@ Solution solve(const Graph& g, const std::vector<LspPriority>& priorities, Shape
     }
   }
   solution.loss = out.totals.back()[0] - out.totals.back()[1];
-  peak(capacity, available, order, out);
+  if (component) {
+    for (auto e : *component) consider(out, order, e, capacity[e] - available[e], capacity[e], 0);
+  } else {
+    for (EdgeId e = 0; e < g.num_edges(); ++e) consider(out, order, e, capacity[e] - available[e], capacity[e], 0);
+  }
   for (std::size_t s = 0; s < loads.size(); ++s)
     for (std::size_t e = 0; e < loads[s].size(); ++e)
       if (loads[s][e]) out.loads.push_back({static_cast<Amount>(s), static_cast<Amount>(e), loads[s][e]});
   return solution;
+}
+
+// Fixed counts and no marks: projecting the round order onto a weak
+// component preserves every earlier debit of every edge in that component.
+// Joining the two ends of even an unreachable set keeps excuses local too.
+struct Components {
+  std::vector<NodeId> parent;
+  explicit Components(const Graph& g) : parent(g.num_nodes()) {
+    std::iota(parent.begin(), parent.end(), 0);
+    for (EdgeId e = 0; e < g.num_edges(); ++e) join(g.edge_sources()[e], g.edge_destinations()[e]);
+  }
+  NodeId find(NodeId a) {
+    while (parent[a] != a) {
+      parent[a] = parent[parent[a]];
+      a = parent[a];
+    }
+    return a;
+  }
+  void join(NodeId a, NodeId b) { parent[find(a)] = find(b); }
+};
+
+struct Local {
+  std::size_t first{}, last{};
+  bool loads{};
+  Solution solved;
+};
+
+struct ByChanges {
+  static auto key(const LspCase& c) { return std::tie(c.nodes, c.edges, c.excused, c.capacities); }
+  bool operator()(const LspCase& a, const LspCase& b) const { return key(a) < key(b); }
+};
+
+struct Part {
+  std::vector<LspPriority> priorities;
+  std::vector<std::size_t> rows;
+  std::vector<EdgeId> edges;
+  Plans healthy;
+  std::map<LspCase, Local, ByChanges> jobs;
+  std::vector<Local*> cases;
+};
+
+// Keep global edge IDs throughout. Edges not used by a set can still
+// participate in a zero-load tie, so assign idle components to part 0.
+std::vector<Part> split(const Graph& g, const std::vector<LspPriority>& priorities, const std::vector<LspCase>& cases) {
+  if (cases.size() < 2 || std::ranges::any_of(cases, [](const auto& job) { return !job.marked.empty(); })) return {};
+  Components ids(g);
+  for (const auto& priority : priorities)
+    for (const auto& set : priority.sets) {
+      if (std::get<CentralizedTE>(set.routing).tunnel_count->up_to) return {};
+      ids.join(set.sources.front(), set.destinations.front());
+    }
+  std::map<NodeId, std::size_t> active;
+  for (const auto& priority : priorities)
+    for (const auto& set : priority.sets) active.try_emplace(ids.find(set.sources.front()), active.size());
+  if (active.size() < 2) return {};
+  std::vector<Part> parts(active.size());
+  auto owner = [&](NodeId node) {
+    const auto it = active.find(ids.find(node));
+    return it == active.end() ? std::size_t{0} : it->second;
+  };
+  auto edge_owner = [&](EdgeId e) { return owner(g.edge_sources()[e]); };
+  for (EdgeId e = 0; e < g.num_edges(); ++e) parts[edge_owner(e)].edges.push_back(e);
+  std::size_t row = 0;
+  for (const auto& priority : priorities) {
+    for (auto& part : parts) part.priorities.emplace_back();
+    std::vector<std::pair<std::size_t, std::size_t>> index;
+    for (const auto& set : priority.sets) {
+      const auto p = owner(set.sources.front());
+      auto& local = parts[p].priorities.back();
+      index.emplace_back(p, local.sets.size());
+      local.sets.push_back(set);
+    }
+    for (auto ask : priority.rows) {
+      const auto [p, set] = index[ask.set];
+      ask.set = set;
+      parts[p].priorities.back().rows.push_back(ask);
+      parts[p].rows.push_back(row++);
+    }
+  }
+  for (std::size_t i = 0; i < cases.size(); ++i) {
+    const auto& job = cases[i];
+    std::vector<LspCase> projected(parts.size());
+    for (auto v : job.nodes) projected[owner(v)].nodes.push_back(v);
+    for (auto v : job.excused) projected[owner(v)].excused.push_back(v);
+    for (auto e : job.edges) projected[edge_owner(e)].edges.push_back(e);
+    for (auto item : job.capacities) projected[edge_owner(item.first)].capacities.push_back(item);
+    for (std::size_t p = 0; p < parts.size(); ++p) {
+      auto& key = projected[p];
+      for (auto* v : {&key.nodes, &key.excused, &key.edges}) {
+        std::ranges::sort(*v);
+        v->erase(std::unique(v->begin(), v->end()), v->end());
+      }
+      std::ranges::sort(key.capacities);
+      auto [it, added] = parts[p].jobs.try_emplace(std::move(key));
+      auto& task = it->second;
+      if (added) task.first = i;
+      task.last = i;
+      task.loads |= job.keep || job.candidate;
+      parts[p].cases.push_back(&task);
+    }
+  }
+  return parts;
+}
+
+Solution combine(const std::vector<Part>& parts, std::size_t i, Shape shape, std::span<const Amount> order,
+                 bool loads) {
+  Solution all;
+  auto& out = all.result;
+  for (auto& col : all.rows) col.resize(shape.rows);
+  out.totals.resize(shape.scopes + 1);
+  for (const auto& part : parts) {
+    auto& task = *part.cases[i];
+    const auto& local = task.solved;
+    const auto& result = local.result;
+    if (result.failure) {
+      // The global ready queue merges independent streams by the least
+      // ready barrier. The smaller maximum through the first failing SCC
+      // wins: the other stream cannot pop its larger key before this error.
+      if (!out.failure || std::tie(result.failed_priority, result.failure->barrier_limit) <
+                              std::tie(out.failed_priority, out.failure->barrier_limit)) {
+        out = {};
+        out.failure = result.failure;
+        out.failed_priority = result.failed_priority;
+      }
+    } else if (!out.failure) {
+      for (std::size_t j = 0; j < all.rows.size(); ++j)
+        for (std::size_t k = 0; k < part.rows.size(); ++k) all.rows[j][part.rows[k]] = local.rows[j][k];
+      for (std::size_t s = 0; s < out.totals.size(); ++s)
+        for (std::size_t k = 0; k < 5; ++k) out.totals[s][k] += result.totals[s][k];
+      all.loss += local.loss;
+      if (loads) out.loads.insert(out.loads.end(), result.loads.begin(), result.loads.end());
+      if (i == 0)
+        for (auto drop : result.drops) {
+          drop[0] = static_cast<Amount>(part.rows[drop[0]]);
+          out.drops.push_back(drop);
+        }
+      const auto& [e, n, b, ties] = result.fullest;
+      if (e >= 0) consider(out, order, e, n, b, ties);
+    }
+    if (i == task.last) task.solved = {};
+  }
+  std::ranges::sort(out.loads);
+  std::ranges::stable_sort(out.drops, {}, [](const auto& row) { return row[0]; });
+  return all;
+}
+
+template <class Publish>
+void run_parts(const Graph& g, std::vector<Part>& parts, Shape shape, const std::vector<LspCase>& cases,
+               std::span<const Amount> order, std::int32_t workers, Publish publish) {
+  struct Work {
+    Part* part;
+    const LspCase* key;
+    Local* local;
+  };
+  std::vector<Work> jobs;
+  for (auto& part : parts)
+    for (auto& [key, local] : part.jobs) jobs.push_back({&part, &key, &local});
+  std::ranges::sort(jobs, {}, [](const Work& w) { return w.local->first; });
+  const Plans empty;
+  std::size_t next = 0;
+  const auto window = 4 * detail::worker_threads(cases.size(), workers);
+  for (std::size_t begin = 0; begin < cases.size();) {
+    const auto end = begin == 0 ? 1 : std::min(begin + window, cases.size());
+    const auto first = next;
+    while (next < jobs.size() && jobs[next].local->first < end) ++next;
+    detail::run_tasks(next - first, workers, [&](std::size_t k, std::size_t) {
+      auto [part, key, local] = jobs[first + k];
+      auto job = *key;
+      job.keep = local->loads;
+      const bool capture = begin == 0 && key->nodes.empty() && key->edges.empty() && key->capacities.empty();
+      local->solved = solve(g, part->priorities, {part->rows.size(), shape.scopes}, job, order, false, begin == 0,
+                            capture ? empty : part->healthy, capture ? &part->healthy : nullptr, &part->edges);
+    });
+    for (auto i = begin; i < end; ++i) {
+      auto solved = combine(parts, i, shape, order, cases[i].keep || cases[i].candidate);
+      publish(i, solved);
+    }
+    begin = end;
+  }
 }
 
 struct Maximum {
@@ -375,6 +561,14 @@ LspBatch place_lsp_cases(const Graph& g, const std::vector<LspPriority>& priorit
     }
     if (!out.kept) decltype(out.loads)().swap(out.loads);
   };
+
+  if (!paths) {
+    auto parts = split(g, priorities, cases);
+    if (!parts.empty()) {
+      run_parts(g, parts, shape, cases, order, workers, publish);
+      return batch;
+    }
+  }
 
   // Keep a bounded window even if every case is a candidate for loads. Only
   // publication reads controls or updates the maximum. Its order is fixed.

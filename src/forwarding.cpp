@@ -2277,7 +2277,9 @@ std::vector<ProgramFlow> LossyForwardingEvaluator::run(std::span<const std::span
   for (std::size_t s = 0; s < ns; ++s) {
     if (indeg[s] == 0) ready.push(key(static_cast<std::int32_t>(s)));
   }
+  EdgeId barrier_limit = -1;
   while (!ready.empty()) {
+    if (std::get<0>(ready.top()) == 0) barrier_limit = std::max(barrier_limit, static_cast<EdgeId>(std::get<1>(ready.top())));
     const auto s = std::get<2>(ready.top());
     ready.pop();
     const auto m = members(s);
@@ -2285,7 +2287,12 @@ std::vector<ProgramFlow> LossyForwardingEvaluator::run(std::span<const std::span
 #if NETGRAPH_CORE_PRIVATE_HOOKS
       ++thread_lossy_counters().groups;
 #endif
-      iterate(s);
+      try {
+        iterate(s);
+      } catch (ForwardingConvergenceError& failure) {
+        failure.barrier_limit = barrier_limit;
+        throw;
+      }
     } else if (m.front() < num_barriers_) {
       evaluate_barrier(m.front());
     } else {

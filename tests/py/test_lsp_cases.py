@@ -257,3 +257,82 @@ def test_later_priority_with_changed_planning_capacity(seed):
             ]
 
         assert plans(multi, e + 1) == plans(cold, 0)
+
+
+def test_two_failing_components_keep_the_same_first_diagnostic():
+    # Two independent directed rings. The second ring's rows come first.
+    g = ngc.Graph(
+        14,
+        list(range(14)),
+        [1, 2, 3, 4, 5, 6, 0, 8, 9, 10, 11, 12, 13, 7],
+        [7, 8, 4, 8, 2, 4, 3] * 2,
+        [1] * 14,
+        1.0,
+    )
+    pairs = [
+        (h + b, t + b) for b in (7, 0) for h, t in [(4, 5), (2, 0), (0, 5), (5, 3)]
+    ]
+    p = [
+        (sets(g, pairs), [x for i, n in enumerate([1, 4, 9, 6] * 2) for x in (i, 0, n)])
+    ]
+    cases = ([0] * 4, [], [1, 0, 2, 7, 3, 0, 3, 7], [], [], [])
+
+    def place(paths):
+        return ngc.place_lsp_cases(g, p, cases, order=list(range(14)), paths=paths)
+
+    whole = place(True)
+    assert whole["failures"][0][2:] == ([2, 4, 5, 6], "round-limit")
+    assert whole["failures"][1][2:] == ([9, 11, 12, 13], "round-limit")
+    assert 3 not in whole["failures"]
+    assert place(False)["failures"] == whole["failures"]
+
+
+@pytest.mark.parametrize("seed", range(8))
+def test_unique_local_failures_match_whole_graph(seed):
+    rng = random.Random(seed)
+    n = 12
+    edges = [(i, i // 4 * 4 + (i + 1) % 4) for i in range(n)]
+    g = ngc.Graph(
+        n,
+        *zip(*edges, strict=True),
+        [rng.randrange(2, 12) for _ in edges],
+        [1] * n,
+        1.0,
+    )
+    p = []
+    for _ in range(2):
+        pairs = [(i, i // 4 * 4 + (i + 2) % 4) for i in range(n)]
+        rng.shuffle(pairs)
+        p.append(
+            (
+                sets(g, pairs, 3),
+                [x for i in range(n) for x in (i, i % 3, rng.randrange(15))],
+            )
+        )
+    jobs = 24
+    cases = (
+        [0] * jobs,
+        [2, 7],
+        [1, 1, 3, 3, 3, 7, 4, 7, 4, 3],
+        [],
+        [2, 7],
+        [5, 4, 1, 6, 4, 1, 6, 10, 1],
+    )
+    order = list(range(n))
+    rng.shuffle(order)
+
+    def place(paths):
+        return ngc.place_lsp_cases(
+            g,
+            p,
+            cases,
+            order=order,
+            paths=paths,
+            workers=3 if not paths else 1,
+            loads=([1] + [0] * (jobs - 1), [i % 2 for i in range(jobs)], [1] * jobs),
+        )
+
+    whole = place(True)
+    split = place(False)
+    for name in whole.keys() - {"paths", "tunnels"}:
+        np.testing.assert_equal(split[name], whole[name])

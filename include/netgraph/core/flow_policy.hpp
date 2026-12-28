@@ -40,6 +40,7 @@ public:
   ~ForwardingConvergenceError() override;
   ForwardingConvergenceReason reason;
   std::vector<EdgeId> edges;
+  EdgeId barrier_limit {-1};  // Largest ready-queue edge key through the failure, for independent tunnel groups.
 };
 
 // The number of tunnels per head, from 1 to 10000. With up_to, which only T2 accepts, per_head is a
