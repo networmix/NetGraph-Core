@@ -2460,7 +2460,7 @@ tunnels must all start on these edges.
 
 ### A batch of controller placements
 
-Use `place_lsp_cases(graph, priorities, cases, *, order, loads=None, paths=False, workers=1)` for the
+Use `place_lsp_cases(graph, priorities, cases, *, order, loads=None, paths=False, costs=False, workers=1)` for the
 same traffic under many failures. Pass a positive worker count to solve independent cases in parallel.
 Controls, ties and errors follow input order. Each priority is a pair of LSP sets in planning order
 and a flat sequence of triples (set index within this priority, scope index, offered units)
@@ -2496,6 +2496,8 @@ All required successful cases and all candidates tied at their group's largest p
 are marked in `kept`. Their nonzero `loads` list case, scope, edge and units. With
 `paths=True`, `tunnels` lists case, priority, set, planned units, offset into the edge
 column `paths` and length (-1 for a down tunnel).
+With `costs=True`, sum `costs` by case, row and path cost to obtain delivered units
+per cost. The four columns are case, row, path cost and delivered units.
 Requesting paths lays out the whole graph together and is slower on independent components.
 
 ### A round of local controller layouts

@@ -141,7 +141,7 @@ void shares(const Assignment& set, Amount first, Amount units, Visit visit) {
   for (Amount j = 0; j < n; ++j) {
     const auto before = [=](Amount x) { return x / n + (j < x % n); };
     const auto sent = before(first + units) - before(first);
-    if (sent) visit(set.active[j]->edges, sent);
+    if (sent) visit(*set.active[j], sent);
   }
 }
 
@@ -153,11 +153,20 @@ struct Solution {
 
 void deliver(const Graph& g, const Eligibility& down, const LspPriority& p, const std::vector<Assignment>& sets,
              Units& available, std::vector<Units>& loads, Readings& rows, std::size_t start,
-             LspCaseResult* first_case) {
+             LspCaseResult* first_case, LspCaseResult* costs) {
+  const auto record = [&](std::size_t row, Cost cost, Amount units) {
+    if (!units) return;
+    auto& cells = costs->costs;
+    const auto id = static_cast<Amount>(row);
+    if (!cells.empty() && cells.back()[0] == id && cells.back()[1] == cost)
+      cells.back()[2] += units;
+    else
+      cells.push_back({id, cost, units});
+  };
   Units offered(available.size());
   for (const auto& set : sets) {
-    shares(set, 0, set.offered, [&](const auto& path, Amount n) {
-      for (auto e : path) offered[e] += n;
+    shares(set, 0, set.offered, [&](const auto& tunnel, Amount n) {
+      for (auto e : tunnel.edges) offered[e] += n;
     });
   }
   // With fixed paths, actual arrivals cannot exceed lossless arrivals.
@@ -166,6 +175,7 @@ void deliver(const Graph& g, const Eligibility& down, const LspPriority& p, cons
   for (std::size_t e = 0; e < full.size(); ++e) full[e] = offered[e] > available[e];
   std::vector<ForwardingReplay> replays;
   std::vector<std::size_t> crossing;
+  std::vector<Cost> route_costs;
   Units first(sets.size());
   for (std::size_t i = 0; i < p.rows.size(); ++i) {
     const auto& r = p.rows[i];
@@ -175,37 +185,46 @@ void deliver(const Graph& g, const Eligibility& down, const LspPriority& p, cons
       continue;
     }
     bool hit = false;
-    shares(set, first[r.set], r.units, [&](const auto& path, Amount) {
-      for (auto e : path)
+    shares(set, first[r.set], r.units, [&](const auto& tunnel, Amount) {
+      for (auto e : tunnel.edges)
         if (full[e]) hit = true;
     });
     if (hit) {
       const auto& spec = p.sets[r.set];
       const auto head = spec.sources.front();
       std::vector<RouteDefinition> routes;
-      shares(set, first[r.set], r.units, [&](const auto& path, Amount n) {
+      shares(set, first[r.set], r.units, [&](const auto& tunnel, Amount n) {
         std::vector<std::vector<EdgeId>> hops;
-        for (auto e : path) hops.push_back({e});
+        for (auto e : tunnel.edges) hops.push_back({e});
+        if (costs) route_costs.push_back(tunnel.path_cost);
         routes.push_back({head, std::make_shared<Path>(g, std::move(hops)), n});
-        for (auto e : path) offered[e] -= n;
+        for (auto e : tunnel.edges) offered[e] -= n;
       });
       replays.push_back(
           {ForwardingProgram::from_routes(g, spec.sources, spec.destinations, routes), {{head, r.units}}, {}});
       crossing.push_back(i);
     } else {
       rows[0][start + i] = r.units;
-      if (!loads.empty())
-        shares(set, first[r.set], r.units, [&](const auto& path, Amount n) {
-          for (auto e : path) loads[r.scope][e] += n;
+      if (costs || !loads.empty())
+        shares(set, first[r.set], r.units, [&](const auto& tunnel, Amount n) {
+          if (costs) record(start + i, tunnel.path_cost, n);
+          if (!loads.empty())
+            for (auto e : tunnel.edges) loads[r.scope][e] += n;
         });
     }
     first[r.set] += r.units;
   }
   if (!crossing.empty()) {
     const auto results = replay_forwarding(g, replays, &down, {}, {}, std::span<const Amount>(available));
+    std::size_t offset = 0;
     for (std::size_t k = 0; k < results.size(); ++k) {
       const auto& d = results[k];
       const auto i = crossing[k];
+      if (costs) {
+        for (const auto& t : d.by_tunnel)
+          record(start + i, route_costs.at(offset + t.entry_id), t.delivered);
+        offset += d.by_tunnel.size();
+      }
       rows[0][start + i] = d.delivered;
       rows[1][start + i] = d.source_drops;
       for (auto [e, n] : d.edge_drops) {
@@ -315,7 +334,8 @@ Solution solve(const Graph& g, const std::vector<LspPriority>& priorities, Shape
     }
     if (capture) capture->back().layout = std::move(layout);
     try {
-      deliver(g, down, p, sets, available, loads, solution.rows, start, first_case ? &out : nullptr);
+      deliver(g, down, p, sets, available, loads, solution.rows, start, first_case ? &out : nullptr,
+              c.costs ? &out : nullptr);
     } catch (const ForwardingConvergenceError& error) {
       out = {};
       out.failure = error;
@@ -371,7 +391,7 @@ struct Components {
 
 struct Local {
   std::size_t first{}, last{};
-  bool loads{};
+  bool loads{}, costs{};
   Solution solved;
 };
 
@@ -445,6 +465,7 @@ std::vector<Part> split(const Graph& g, const std::vector<LspPriority>& prioriti
       auto& task = it->second;
       if (added) task.first = i;
       task.last = i;
+      task.costs |= job.costs;
       task.loads |= job.keep || job.candidate;
       parts[p].cases.push_back(&task);
     }
@@ -453,7 +474,7 @@ std::vector<Part> split(const Graph& g, const std::vector<LspPriority>& prioriti
 }
 
 Solution combine(const std::vector<Part>& parts, std::size_t i, Shape shape, std::span<const Amount> order,
-                 bool loads) {
+                 bool loads, bool costs) {
   Solution all;
   auto& out = all.result;
   for (auto& col : all.rows) col.resize(shape.rows);
@@ -478,6 +499,11 @@ Solution combine(const std::vector<Part>& parts, std::size_t i, Shape shape, std
       for (std::size_t s = 0; s < out.totals.size(); ++s)
         for (std::size_t k = 0; k < 5; ++k) out.totals[s][k] += result.totals[s][k];
       all.loss += local.loss;
+      if (costs)
+        for (auto cell : result.costs) {
+          cell[0] = static_cast<Amount>(part.rows[cell[0]]);
+          out.costs.push_back(cell);
+        }
       if (loads) out.loads.insert(out.loads.end(), result.loads.begin(), result.loads.end());
       if (i == 0)
         for (auto drop : result.drops) {
@@ -517,12 +543,13 @@ void run_parts(const Graph& g, std::vector<Part>& parts, Shape shape, const std:
       auto [part, key, local] = jobs[first + k];
       auto job = *key;
       job.keep = local->loads;
+      job.costs = local->costs;
       const bool capture = begin == 0 && key->nodes.empty() && key->edges.empty() && key->capacities.empty();
       local->solved = solve(g, part->priorities, {part->rows.size(), shape.scopes}, job, order, false, begin == 0,
                             capture ? empty : part->healthy, capture ? &part->healthy : nullptr, &part->edges);
     });
     for (auto i = begin; i < end; ++i) {
-      auto solved = combine(parts, i, shape, order, cases[i].keep || cases[i].candidate);
+      auto solved = combine(parts, i, shape, order, cases[i].keep || cases[i].candidate, cases[i].costs);
       publish(i, solved);
     }
     begin = end;

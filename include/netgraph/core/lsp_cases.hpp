@@ -19,7 +19,7 @@ struct LspCase {
   std::vector<EdgeId> edges, marked;
   std::vector<std::pair<EdgeId, Amount>> capacities;
   std::size_t control{};
-  bool keep{}, candidate{};
+  bool keep{}, candidate{}, costs{};
   Amount group{};
 };
 
@@ -47,6 +47,7 @@ struct LspCaseResult {
   std::array<Amount, 4> fullest{-1, 0, 0, 0};  // edge, units, capacity, other ties
   bool kept{false};
   std::vector<std::array<Amount, 3>> loads;    // nonzero (scope, edge, units)
+  std::vector<std::array<Amount, 3>> costs;    // (row, path cost, delivered units)
   std::vector<std::array<Amount, 3>> drops;    // (row, edge, units) for the first case
   std::vector<std::array<Amount, 5>> tunnels;  // priority, set, planned, start, length (-1 down)
   std::vector<EdgeId> paths;

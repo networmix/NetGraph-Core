@@ -370,3 +370,9 @@ def test_one_round_with_older_traffic_and_zero_design():
     for wrong in [[0], [1, -1], [0, 1, 0, 1], [2, 1]]:
         with pytest.raises(ValueError):
             ngc.lay_lsp_parts([(g, [(pairs, [1], wrong)])])
+
+
+def test_path_costs_count_only_units_that_arrive():
+    g = ngc.Graph(2, [0, 0], [1, 1], [4, 3], [1, 4], 1.0)
+    out = batch(g, [(sets(g, [(0, 1)], 2), [0, 0, 10])], costs=True)
+    assert out["costs"].tolist() == [[0, 0, 1, 4], [0, 0, 4, 3]]

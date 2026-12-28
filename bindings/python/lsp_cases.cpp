@@ -84,13 +84,15 @@ py::dict columns(const LspBatch& batch, std::size_t width) {
   auto index = matrix("index", n, 4);
   auto fullest = matrix("fullest", n, 4);
   auto kept = matrix("kept", n, 1);
-  std::size_t nt = 0, nl = 0, ns = 0, ne = 0;
+  std::size_t nt = 0, nl = 0, ns = 0, ne = 0, nc = 0;
   for (const auto& c : batch.cases) {
+    nc += c.costs.size();
     nt += c.totals.size();
     nl += c.loads.size();
     ns += c.tunnels.size();
     ne += c.paths.size();
   }
+  auto costs = matrix("costs", nc, 4);
   auto totals = matrix("totals", nt, 7);
   auto loads = matrix("loads", nl, 4);
   auto tunnels = matrix("tunnels", ns, 6);
@@ -106,6 +108,10 @@ py::dict columns(const LspBatch& batch, std::size_t width) {
       *totals++ = static_cast<Amount>(i);
       *totals++ = k + 1 == c.totals.size() ? -1 : static_cast<Amount>(k);
       totals = std::copy(c.totals[k].begin(), c.totals[k].end(), totals);
+    }
+    for (const auto& row : c.costs) {
+      *costs++ = static_cast<Amount>(i);
+      costs = std::copy(row.begin(), row.end(), costs);
     }
     for (const auto& row : c.loads) {
       *loads++ = static_cast<Amount>(i);
@@ -166,11 +172,13 @@ void register_lsp_cases(py::module_& m) {
   m.def(
       "place_lsp_cases",
       [](const std::shared_ptr<Graph>& graph, const py::sequence& priorities, const py::tuple& cases,
-         const py::object& order, const py::object& loads, StrictBool paths, const py::object& workers) {
+         const py::object& order, const py::object& loads, StrictBool paths, StrictBool costs,
+         const py::object& workers) {
         const auto count =
             static_cast<std::int32_t>(integer_value(workers, 1, std::numeric_limits<std::int32_t>::max(), "workers"));
         auto p = demands(priorities);
         auto c = failures(cases, loads);
+        for (auto& job : c) job.costs = costs;
         auto rank = integer_sequence<Amount>(order, "order");
         std::size_t width = 0;
         for (const auto& group : p) width += group.rows.size();
@@ -178,7 +186,8 @@ void register_lsp_cases(py::module_& m) {
         return columns(result, width);
       },
       py::arg("graph").none(false), py::arg("priorities"), py::arg("cases"), py::kw_only(), py::arg("order"),
-      py::arg("loads") = py::none(), py::arg("paths") = false, py::arg("workers") = 1,
+      py::arg("loads") = py::none(), py::arg("paths") = false,
+      py::arg("costs") = false, py::arg("workers") = 1,
       "Lay single-ended controller sets for a batch of failures and share overloaded links.\n"
       "Priorities contain sets and flat (set, scope, units) triples. Cases contain controls,\n"
       "flat (case, index) pairs for nodes, edges, marks and excused nodes, then flat capacity\n"
