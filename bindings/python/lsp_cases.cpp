@@ -8,7 +8,10 @@
 namespace netgraph::core::bindings {
 namespace {
 
-using Numbers = std::vector<Amount>;
+struct LspCaseColumns {
+  py::array values, drops, index, fullest, kept, totals, loads, costs, tunnels, paths;
+  py::dict failures;
+};
 
 std::vector<LspPriority> demands(const py::sequence& priorities) {
   std::vector<LspPriority> result;
@@ -68,22 +71,24 @@ std::vector<LspCase> failures(const py::tuple& input, const py::object& selectio
   return result;
 }
 
-py::dict columns(const LspBatch& batch, std::size_t width) {
+LspCaseColumns columns(const LspBatch& batch, std::size_t width) {
   const auto n = batch.cases.size();
-  py::dict answer;
-  const auto matrix = [&](const char* name, std::size_t height, std::size_t size) {
+  LspCaseColumns answer;
+  const auto matrix = [](py::array& field, std::size_t height, std::size_t size) {
     py::array_t<Amount> data({height, size});
-    answer[name] = data;
-    return data.mutable_data();
+    auto* out = data.mutable_data();
+    data.attr("setflags")(false);
+    field = std::move(data);
+    return out;
   };
-  auto values = matrix("values", batch.columns.size(), width);
+  auto values = matrix(answer.values, batch.columns.size(), width);
   for (const auto& col : batch.columns) values = std::copy(col.begin(), col.end(), values);
-  auto drops = matrix("drops", n ? batch.cases.front().drops.size() : 0, 3);
+  auto drops = matrix(answer.drops, n ? batch.cases.front().drops.size() : 0, 3);
   if (n)
     for (const auto& row : batch.cases.front().drops) drops = std::copy(row.begin(), row.end(), drops);
-  auto index = matrix("index", n, 4);
-  auto fullest = matrix("fullest", n, 4);
-  auto kept = matrix("kept", n, 1);
+  auto index = matrix(answer.index, n, 4);
+  auto fullest = matrix(answer.fullest, n, 4);
+  auto kept = matrix(answer.kept, n, 1);
   std::size_t nt = 0, nl = 0, ns = 0, ne = 0, nc = 0;
   for (const auto& c : batch.cases) {
     nc += c.costs.size();
@@ -92,11 +97,11 @@ py::dict columns(const LspBatch& batch, std::size_t width) {
     ns += c.tunnels.size();
     ne += c.paths.size();
   }
-  auto costs = matrix("costs", nc, 4);
-  auto totals = matrix("totals", nt, 7);
-  auto loads = matrix("loads", nl, 4);
-  auto tunnels = matrix("tunnels", ns, 6);
-  auto paths = matrix("paths", ne, 1);
+  auto costs = matrix(answer.costs, nc, 4);
+  auto totals = matrix(answer.totals, nt, 7);
+  auto loads = matrix(answer.loads, nl, 4);
+  auto tunnels = matrix(answer.tunnels, ns, 6);
+  auto paths = matrix(answer.paths, ne, 1);
   py::dict errors;
   Amount offset = 0;
   for (std::size_t i = 0; i < n; ++i) {
@@ -131,14 +136,25 @@ py::dict columns(const LspBatch& batch, std::size_t width) {
                          f.reason == ForwardingConvergenceReason::PeriodTwo ? "period-2" : "round-limit");
     }
   }
-  for (auto item : answer) item.second.attr("setflags")(false);
-  answer["failures"] = errors;
+  answer.failures = std::move(errors);
   return answer;
 }
 
 }  // namespace
 
 void register_lsp_cases(py::module_& m) {
+  py::class_<LspCaseColumns>(m, "LspCaseColumns", "Read-only matrices and failed cases of a controller batch.")
+      .def_readonly("values", &LspCaseColumns::values)
+      .def_readonly("drops", &LspCaseColumns::drops)
+      .def_readonly("index", &LspCaseColumns::index)
+      .def_readonly("fullest", &LspCaseColumns::fullest)
+      .def_readonly("kept", &LspCaseColumns::kept)
+      .def_readonly("totals", &LspCaseColumns::totals)
+      .def_readonly("loads", &LspCaseColumns::loads)
+      .def_readonly("costs", &LspCaseColumns::costs)
+      .def_readonly("tunnels", &LspCaseColumns::tunnels)
+      .def_readonly("paths", &LspCaseColumns::paths)
+      .def_readonly("failures", &LspCaseColumns::failures);
   m.def(
       "lay_lsp_parts",
       [](const py::sequence& parts) {

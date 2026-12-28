@@ -8,6 +8,20 @@ from private_hooks import needs_hooks
 
 import netgraph_core as ngc
 
+FIELDS = {
+    "costs",
+    "loads",
+    "index",
+    "fullest",
+    "tunnels",
+    "paths",
+    "failures",
+    "values",
+    "totals",
+    "drops",
+    "kept",
+}
+
 
 def policy(count=1, grow=False, headroom=False):
     return ngc.CentralizedTE(
@@ -35,8 +49,8 @@ def batch(g, priorities, changes=((), (), (), (), ()), controls=(0,), loads=None
 
 def read(result, case, control=0):
     return [
-        result["values"][result["index"][control, j] if i == -2 else i].tolist()
-        for j, i in enumerate(result["index"][case])
+        result.values[result.index[control, j] if i == -2 else i].tolist()
+        for j, i in enumerate(result.index[case])
     ]
 
 
@@ -67,7 +81,7 @@ def test_up_to_scores_disconnected_components_together():
     ab = batch(g, [(pairs, [0, 0, 9, 1, 1, 6])])
     assert read(a, 0)[0] == [8]
     assert read(ab, 0)[0] == [7, 6]
-    assert ab["tunnels"][:, 3].tolist() == [3, 3, 1, 2, 2, 2]
+    assert ab.tunnels[:, 3].tolist() == [3, 3, 1, 2, 2, 2]
 
 
 def test_shortage_can_drop_marks_in_another_component():
@@ -79,8 +93,8 @@ def test_shortage_can_drop_marks_in_another_component():
     marked = ((), (), [0, 0, 0, 2], (), ())
     a = batch(g, [(pairs[:1], [0, 0, 1])], marked)
     ab = batch(g, [(pairs, [0, 0, 1, 1, 0, 1, 2, 0, 1])], marked)
-    assert a["paths"].ravel().tolist() == [1]
-    assert ab["paths"].ravel().tolist() == [0, 2, 3]
+    assert a.paths.ravel().tolist() == [1]
+    assert ab.paths.ravel().tolist() == [0, 2, 3]
 
 
 def test_full_columns_scope_ties_partial_capacity_and_excused_end():
@@ -95,10 +109,10 @@ def test_full_columns_scope_ties_partial_capacity_and_excused_end():
         [0, 0, 0, 0, 4, 4],
         ([1, 0, 0, 0, 1, 0], [0] * 6, [1, 1, 1, 1, 1, 0]),
     )
-    assert out["kept"].ravel().tolist() == [1, 1, 1, 0, 1, 0]
-    assert out["index"][4].min() >= 0
-    assert out["index"][1, 1] == -2
-    assert out["fullest"].tolist() == [
+    assert out.kept.ravel().tolist() == [1, 1, 1, 0, 1, 0]
+    assert out.index[4].min() >= 0
+    assert out.index[1, 1] == -2
+    assert out.fullest.tolist() == [
         [0, 6, 6, 0],
         [0, 4, 4, 0],
         [0, 4, 4, 0],
@@ -108,10 +122,10 @@ def test_full_columns_scope_ties_partial_capacity_and_excused_end():
     ]
     assert read(out, 3) == [[0, 0], [3, 5], [0, 0], [3, 5]]
     assert read(out, 5, 4) == [[0, 0], [3, 5], [0, 0], [0, 0]]
-    assert out["totals"][11].tolist() == [3, -1, 0, 0, 0, 0, 8]
+    assert out.totals[11].tolist() == [3, -1, 0, 0, 0, 0, 8]
     for i, cap in [(0, 6), (1, 4), (2, 4), (4, 6)]:
-        assert sum(n for c, _, _, n in out["loads"] if c == i) == cap
-    assert not out["values"].flags.writeable
+        assert sum(n for c, _, _, n in out.loads if c == i) == cap
+    assert not out.values.flags.writeable
 
 
 @pytest.mark.parametrize("seed", range(16))
@@ -155,11 +169,11 @@ def test_each_failure_matches_single_calls(seed):
         replays, owners = [], []
         for i, (h, t) in enumerate(pairs):
             slots = laid.sets[i].program.tunnels
-            actual = [r for r in result["tunnels"] if r[0] == k and r[2] == i]
+            actual = [r for r in result.tunnels if r[0] == k and r[2] == i]
             assert [
                 (
                     r[3],
-                    None if r[5] < 0 else tuple(result["paths"][r[4] : r[4] + r[5], 0]),
+                    None if r[5] < 0 else tuple(result.paths[r[4] : r[4] + r[5], 0]),
                 )
                 for r in actual
             ] == [(slot.planned_bandwidth, slot.edges) for slot in slots]
@@ -191,7 +205,7 @@ def test_each_failure_matches_single_calls(seed):
             for e, v in d.edge_flows:
                 loads[e] = loads.get(e, 0) + v
         assert read(result, k) == [delivered, source, edge, [0] * n]
-        assert {e: v for c, _, e, v in result["loads"] if c == k} == loads
+        assert {e: v for c, _, e, v in result.loads if c == k} == loads
 
 
 def test_input_validation():
@@ -225,9 +239,9 @@ def test_threads_publish_in_order_across_windows():
     baseline = place(1)
     for count in (2, 7):
         result = place(count)
-        assert result.keys() == baseline.keys()
-        for name, value in result.items():
-            np.testing.assert_equal(value, baseline[name])
+        assert isinstance(result, ngc.LspCaseColumns)
+        for name in FIELDS:
+            np.testing.assert_equal(getattr(result, name), getattr(baseline, name))
     for count in (0, -1, True, 1.5):
         with pytest.raises((TypeError, ValueError)):
             place(count)
@@ -238,7 +252,7 @@ def test_zero_share_must_not_reuse_a_cut_edge():
     # A share of zero has no capacity test, but still needs a living edge.
     p = [(sets(g, [(0, 1)], 3), [0, 0, 1])]
     result = batch(g, p, ((), [1, 0], (), (), ()), [0, 0])
-    assert result["paths"][:, 0].tolist() == [0, 0, 0, 1, 1, 1]
+    assert result.paths[:, 0].tolist() == [0, 0, 0, 1, 1, 1]
 
 
 @pytest.mark.parametrize("seed", range(24))
@@ -272,8 +286,8 @@ def test_later_priority_with_changed_planning_capacity(seed):
 
         def plans(result, i):
             return [
-                (k, s, w, n, result["paths"][off : off + max(0, n), 0].tolist())
-                for case, k, s, w, off, n in result["tunnels"]
+                (k, s, w, n, result.paths[off : off + max(0, n), 0].tolist())
+                for case, k, s, w, off, n in result.tunnels
                 if case == i
             ]
 
@@ -302,10 +316,10 @@ def test_two_failing_components_keep_the_same_first_diagnostic():
         return ngc.place_lsp_cases(g, p, cases, order=list(range(14)), paths=paths)
 
     whole = place(True)
-    assert whole["failures"][0][2:] == ([2, 4, 5, 6], "round-limit")
-    assert whole["failures"][1][2:] == ([9, 11, 12, 13], "round-limit")
-    assert 3 not in whole["failures"]
-    assert place(False)["failures"] == whole["failures"]
+    assert whole.failures[0][2:] == ([2, 4, 5, 6], "round-limit")
+    assert whole.failures[1][2:] == ([9, 11, 12, 13], "round-limit")
+    assert 3 not in whole.failures
+    assert place(False).failures == whole.failures
 
 
 @pytest.mark.parametrize("seed", range(8))
@@ -355,8 +369,8 @@ def test_unique_local_failures_match_whole_graph(seed):
 
     whole = place(True)
     split = place(False)
-    for name in whole.keys() - {"paths", "tunnels"}:
-        np.testing.assert_equal(split[name], whole[name])
+    for name in FIELDS - {"paths", "tunnels"}:
+        np.testing.assert_equal(getattr(split, name), getattr(whole, name))
 
 
 def test_one_round_with_older_traffic_and_zero_design():
@@ -375,4 +389,4 @@ def test_one_round_with_older_traffic_and_zero_design():
 def test_path_costs_count_only_units_that_arrive():
     g = ngc.Graph(2, [0, 0], [1, 1], [4, 3], [1, 4], 1.0)
     out = batch(g, [(sets(g, [(0, 1)], 2), [0, 0, 10])], costs=True)
-    assert out["costs"].tolist() == [[0, 0, 1, 4], [0, 0, 4, 3]]
+    assert out.costs.tolist() == [[0, 0, 1, 4], [0, 0, 4, 3]]

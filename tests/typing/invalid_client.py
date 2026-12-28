@@ -155,3 +155,5 @@ ng.CentralizedTE(
 )
 
 ng.Claim(0, 1, 1.5, ng.ShortestPaths())  # expect: reportArgumentType
+
+ng.place_lsp_cases(g, [], ([0], []), order=[0])  # expect: reportArgumentType

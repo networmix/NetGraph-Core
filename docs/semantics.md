@@ -2479,7 +2479,7 @@ in each case. Zero cuts an edge. Use a separate graph for a partial reduction wi
 headroom pricing. Give one tie rank per edge in `order`. Smaller ranks win, then the
 lower edge index.
 
-The answer contains integer matrices. In `index`, each case has four references into
+The returned `LspCaseColumns` has named, read-only int64 matrices. In `answer.index`, each case has four references into
 `values` for delivery, source drops, edge drops and excused units in concatenated row
 order. A control refers to itself in the input and has its own full columns. A later
 case may refer to a column of that control with -2. An unavailable reading is -1.

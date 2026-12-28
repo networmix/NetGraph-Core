@@ -1043,8 +1043,57 @@ def to_units(
     resolution: int | float | numpy.integer | numpy.floating,
 ) -> int | numpy.typing.NDArray[numpy.int64]: ...
 
+class LspCaseColumns:
+    # reason: only place_lsp_cases constructs the answer
+    # generated: (none)
+    def __init__(self, _no_public_constructor: typing.Never, /) -> None: ...
+    # reason: exact type of the costs field in the batch
+    # generated: def costs(self) -> numpy.ndarray:
+    @property
+    def costs(self) -> numpy.typing.NDArray[numpy.int64]: ...
+    # reason: exact type of the drops field in the batch
+    # generated: def drops(self) -> numpy.ndarray:
+    @property
+    def drops(self) -> numpy.typing.NDArray[numpy.int64]: ...
+    # reason: exact type of the failures field in the batch
+    # generated: def failures(self) -> dict:
+    @property
+    def failures(self) -> dict[int, tuple[int, str, list[int], str]]: ...
+    # reason: exact type of the fullest field in the batch
+    # generated: def fullest(self) -> numpy.ndarray:
+    @property
+    def fullest(self) -> numpy.typing.NDArray[numpy.int64]: ...
+    # reason: exact type of the index field in the batch
+    # generated: def index(self) -> numpy.ndarray:
+    @property
+    def index(self) -> numpy.typing.NDArray[numpy.int64]: ...
+    # reason: exact type of the kept field in the batch
+    # generated: def kept(self) -> numpy.ndarray:
+    @property
+    def kept(self) -> numpy.typing.NDArray[numpy.int64]: ...
+    # reason: exact type of the loads field in the batch
+    # generated: def loads(self) -> numpy.ndarray:
+    @property
+    def loads(self) -> numpy.typing.NDArray[numpy.int64]: ...
+    # reason: exact type of the paths field in the batch
+    # generated: def paths(self) -> numpy.ndarray:
+    @property
+    def paths(self) -> numpy.typing.NDArray[numpy.int64]: ...
+    # reason: exact type of the totals field in the batch
+    # generated: def totals(self) -> numpy.ndarray:
+    @property
+    def totals(self) -> numpy.typing.NDArray[numpy.int64]: ...
+    # reason: exact type of the tunnels field in the batch
+    # generated: def tunnels(self) -> numpy.ndarray:
+    @property
+    def tunnels(self) -> numpy.typing.NDArray[numpy.int64]: ...
+    # reason: exact type of the values field in the batch
+    # generated: def values(self) -> numpy.ndarray:
+    @property
+    def values(self) -> numpy.typing.NDArray[numpy.int64]: ...
+
 # reason: Exact integer columns in flat input arrays, int64 matrices and case failures in the answer.
-# generated: def place_lsp_cases(graph: Graph, priorities: collections.abc.Sequence, cases: tuple, *, order: typing.Any, loads: typing.Any = None, paths: bool = False, costs: bool = False, workers: typing.Any = 1) -> dict:
+# generated: def place_lsp_cases(graph: Graph, priorities: collections.abc.Sequence, cases: tuple, *, order: typing.Any, loads: typing.Any = None, paths: bool = False, costs: bool = False, workers: typing.Any = 1) -> LspCaseColumns:
 def place_lsp_cases(
     graph: Graph,
     priorities: collections.abc.Sequence[
@@ -1057,7 +1106,16 @@ def place_lsp_cases(
     cases: tuple[
         collections.abc.Sequence[typing.SupportsIndex]
         | numpy.typing.NDArray[numpy.integer],
-        ...,
+        collections.abc.Sequence[typing.SupportsIndex]
+        | numpy.typing.NDArray[numpy.integer],
+        collections.abc.Sequence[typing.SupportsIndex]
+        | numpy.typing.NDArray[numpy.integer],
+        collections.abc.Sequence[typing.SupportsIndex]
+        | numpy.typing.NDArray[numpy.integer],
+        collections.abc.Sequence[typing.SupportsIndex]
+        | numpy.typing.NDArray[numpy.integer],
+        collections.abc.Sequence[typing.SupportsIndex]
+        | numpy.typing.NDArray[numpy.integer],
     ],
     *,
     order: collections.abc.Sequence[typing.SupportsIndex]
@@ -1065,15 +1123,16 @@ def place_lsp_cases(
     loads: tuple[
         collections.abc.Sequence[typing.SupportsIndex]
         | numpy.typing.NDArray[numpy.integer],
-        ...,
+        collections.abc.Sequence[typing.SupportsIndex]
+        | numpy.typing.NDArray[numpy.integer],
+        collections.abc.Sequence[typing.SupportsIndex]
+        | numpy.typing.NDArray[numpy.integer],
     ]
     | None = None,
     paths: bool = False,
     costs: bool = False,
     workers: typing.SupportsIndex = 1,
-) -> dict[
-    str, numpy.typing.NDArray[numpy.int64] | dict[int, tuple[int, str, list[int], str]]
-]: ...
+) -> LspCaseColumns: ...
 
 # reason: Exact set and integer sequences in priority order, live paths by part and set.
 # generated: def lay_lsp_parts(parts: collections.abc.Sequence) -> list[list[list[list[int]]]]:

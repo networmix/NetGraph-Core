@@ -68,6 +68,7 @@ __all__: list[str] = [
     "ForwardingDelivery",
     "replay_forwarding",
     "Claim",
+    "LspCaseColumns",
     "LspSet",
     "PlacedLspSet",
     "LspSetPlacement",
@@ -2152,6 +2153,35 @@ class LspSetPlacement:
         The PlacedLspSet of each set by rank (read-only).
         """
 
+class LspCaseColumns:
+    """
+    Read-only matrices and failed cases of a controller batch.
+    """
+
+    def __init__(self, _no_public_constructor: typing.Never, /) -> None: ...
+    @property
+    def costs(self) -> numpy.typing.NDArray[numpy.int64]: ...
+    @property
+    def drops(self) -> numpy.typing.NDArray[numpy.int64]: ...
+    @property
+    def failures(self) -> dict[int, tuple[int, str, list[int], str]]: ...
+    @property
+    def fullest(self) -> numpy.typing.NDArray[numpy.int64]: ...
+    @property
+    def index(self) -> numpy.typing.NDArray[numpy.int64]: ...
+    @property
+    def kept(self) -> numpy.typing.NDArray[numpy.int64]: ...
+    @property
+    def loads(self) -> numpy.typing.NDArray[numpy.int64]: ...
+    @property
+    def paths(self) -> numpy.typing.NDArray[numpy.int64]: ...
+    @property
+    def totals(self) -> numpy.typing.NDArray[numpy.int64]: ...
+    @property
+    def tunnels(self) -> numpy.typing.NDArray[numpy.int64]: ...
+    @property
+    def values(self) -> numpy.typing.NDArray[numpy.int64]: ...
+
 class ForwardingReplay:
     """
     A program and the fixed traffic to send over it with replay_forwarding.
@@ -3045,7 +3075,16 @@ def place_lsp_cases(
     cases: tuple[
         collections.abc.Sequence[typing.SupportsIndex]
         | numpy.typing.NDArray[numpy.integer],
-        ...,
+        collections.abc.Sequence[typing.SupportsIndex]
+        | numpy.typing.NDArray[numpy.integer],
+        collections.abc.Sequence[typing.SupportsIndex]
+        | numpy.typing.NDArray[numpy.integer],
+        collections.abc.Sequence[typing.SupportsIndex]
+        | numpy.typing.NDArray[numpy.integer],
+        collections.abc.Sequence[typing.SupportsIndex]
+        | numpy.typing.NDArray[numpy.integer],
+        collections.abc.Sequence[typing.SupportsIndex]
+        | numpy.typing.NDArray[numpy.integer],
     ],
     *,
     order: collections.abc.Sequence[typing.SupportsIndex]
@@ -3053,15 +3092,16 @@ def place_lsp_cases(
     loads: tuple[
         collections.abc.Sequence[typing.SupportsIndex]
         | numpy.typing.NDArray[numpy.integer],
-        ...,
+        collections.abc.Sequence[typing.SupportsIndex]
+        | numpy.typing.NDArray[numpy.integer],
+        collections.abc.Sequence[typing.SupportsIndex]
+        | numpy.typing.NDArray[numpy.integer],
     ]
     | None = None,
     paths: bool = False,
     costs: bool = False,
     workers: typing.SupportsIndex = 1,
-) -> dict[
-    str, numpy.typing.NDArray[numpy.int64] | dict[int, tuple[int, str, list[int], str]]
-]:
+) -> LspCaseColumns:
     """
     Lay single-ended controller sets for a batch of failures and share overloaded links.
     Priorities contain sets and flat (set, scope, units) triples. Cases contain controls,
