@@ -71,7 +71,14 @@ struct T2Layout {
 };
 // Lay the tunnels of all pairs, in the order of their turns, on `free` (dense, E entries, each in
 // [0, capacity]).
-[[nodiscard]] T2Layout t2_layout(const Graph& g, std::span<const TunnelPair> pairs, std::span<const Amount> free);
+// An earlier layout may be supplied for a fixed, unmarked roster, with the
+// same graph, offers and order, when eligibility can only have shrunk.
+struct EarlierLayout {
+  const T2Layout& layout;
+  std::span<const Amount> free;
+};
+[[nodiscard]] T2Layout t2_layout(const Graph& g, std::span<const TunnelPair> pairs, std::span<const Amount> free,
+                                 const EarlierLayout* earlier = nullptr);
 
 constexpr U128 wide_units(Amount value) noexcept { return {0, static_cast<std::uint64_t>(value)}; }
 

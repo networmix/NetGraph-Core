@@ -224,8 +224,15 @@ void peak(const Units& capacity, const Units& left, std::span<const Amount> orde
   }
 }
 
+struct Plan {
+  Units free;
+  detail::T2Layout layout;
+};
+using Plans = std::vector<Plan>;
+
 Solution solve(const Graph& g, const std::vector<LspPriority>& priorities, Shape shape, const LspCase& c,
-               std::span<const Amount> order, bool paths, bool first_case) {
+               std::span<const Amount> order, bool paths, bool first_case, const Plans& healthy,
+               Plans* capture = nullptr) {
   Solution solution;
   auto& out = solution.result;
   for (auto& col : solution.rows) col.resize(shape.rows);
@@ -266,7 +273,15 @@ Solution solve(const Graph& g, const std::vector<LspPriority>& priorities, Shape
       pairs.push_back({s.sources.front(), s.destinations, &mask, marks.uid() ? &marks : nullptr, *r.tunnel_count,
                        r.prefer_headroom, detail::wide_units(sets[i].offered)});
     }
-    auto layout = detail::t2_layout(g, pairs, free);
+    // A cut only removes reachable pairs, so equal counts imply the same
+    // roster in the same order. Growth and last-resort choices are joint.
+    std::optional<detail::EarlierLayout> previous;
+    if (k < healthy.size() && !marks.uid() && healthy[k].layout.pairs.size() == pairs.size() &&
+        std::ranges::none_of(pairs, [](const auto& pair) { return pair.count.up_to; })) {
+      previous.emplace(detail::EarlierLayout{healthy[k].layout, healthy[k].free});
+    }
+    auto layout = detail::t2_layout(g, pairs, free, previous ? &*previous : nullptr);
+    if (capture) capture->push_back({std::move(free), {}});
     free = std::move(layout.left);
     for (std::size_t i = 0; i < sets.size(); ++i) {
       auto& set = sets[i];
@@ -281,6 +296,7 @@ Solution solve(const Graph& g, const std::vector<LspPriority>& priorities, Shape
         }
       }
     }
+    if (capture) capture->back().layout = std::move(layout);
     try {
       deliver(g, down, p, sets, available, loads, solution.rows, start, first_case ? &out : nullptr);
     } catch (const ForwardingConvergenceError& error) {
@@ -362,12 +378,22 @@ LspBatch place_lsp_cases(const Graph& g, const std::vector<LspPriority>& priorit
 
   // Keep a bounded window even if every case is a candidate for loads. Only
   // publication reads controls or updates the maximum. Its order is fixed.
+  Plans healthy;
+  std::size_t first = 0;
+  if (!cases.empty()) {
+    const auto& base = cases.front();
+    if (base.nodes.empty() && base.edges.empty() && base.capacities.empty() && base.marked.empty()) {
+      auto control = solve(g, priorities, shape, base, order, paths, true, {}, &healthy);
+      publish(0, control);
+      first = 1;
+    }
+  }
   const auto window = 4 * detail::worker_threads(cases.size(), workers);
-  for (std::size_t begin = 0; begin < cases.size(); begin += window) {
+  for (std::size_t begin = first; begin < cases.size(); begin += window) {
     std::vector<Solution> pending(std::min(window, cases.size() - begin));
     detail::run_tasks(pending.size(), workers, [&](std::size_t k, std::size_t) {
       const auto i = begin + k;
-      pending[k] = solve(g, priorities, shape, cases[i], order, paths, i == 0);
+      pending[k] = solve(g, priorities, shape, cases[i], order, paths, i == 0, healthy);
     });
     for (std::size_t k = 0; k < pending.size(); ++k) publish(begin + k, pending[k]);
   }

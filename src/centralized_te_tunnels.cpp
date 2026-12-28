@@ -255,20 +255,24 @@ Amount share_of(const TunnelPair& pair, std::int64_t count, std::int64_t j) noex
   return share < wide_units(kDomainLimit) ? static_cast<Amount>(share.lo) : kDomainLimit;
 }
 
-// The layout before a growth, followed turn by turn beside the new one.
+// Follow the layout before growth or before a failure beside the new one.
 class Earlier {
 public:
-  Earlier(const Attempt* attempt, std::span<const Amount> free) : attempt_(attempt) {
-    if (attempt_ == nullptr) return;
-    left_.assign(free.begin(), free.end());
+  Earlier(const EarlierLayout* earlier, std::span<const Amount> free)
+      : layout_(earlier ? &earlier->layout : nullptr) {
+    if (!earlier) return;
+    left_.assign(earlier->free.begin(), earlier->free.end());
     listed_.assign(free.size(), 0);
+    for (std::size_t e = 0; e < free.size(); ++e) {
+      if (left_[e] != free[e]) note(static_cast<EdgeId>(e));
+    }
   }
 
   // The tunnel j of pair i if the search for it would give the same again, else nullptr.
   const TunnelSetupResult* same(const TunnelPair& pair, std::size_t i, std::int64_t j, std::int64_t count, Amount share,
                                 std::span<const Amount> left) {
-    if (attempt_ == nullptr) return nullptr;
-    const auto& layout = attempt_->layout.pairs[i];
+    if (layout_ == nullptr) return nullptr;
+    const auto& layout = layout_->pairs[i];
     if (std::ssize(layout.tunnels) != count) return nullptr;
     const auto& old = layout.tunnels[static_cast<std::size_t>(j)];
     // The tunnels of share 0 lose their paths if the pair has no planned unit.
@@ -286,36 +290,38 @@ public:
       if (pair.prefer_headroom || (left_[e] < enough && left[e] >= width && left[e] > left_[e])) return nullptr;
       ++k;
     }
-    const bool fits = std::ranges::all_of(old.edges, [&](EdgeId e) { return left[static_cast<std::size_t>(e)] >= width; });
+    // A cut can remove even an edge used at width zero. No new edge
+    // becomes eligible. Price changes under headroom were excluded above.
+    const bool fits = std::ranges::all_of(old.edges, [&](EdgeId e) {
+      return (!pair.eligibility || pair.eligibility->allows_edge(e)) && left[static_cast<std::size_t>(e)] >= width;
+    });
     return fits ? &old : nullptr;
   }
 
   // Both layouts have had turn j of pair i, and the new one planned this tunnel.
   void advance(std::size_t i, std::int64_t j, const TunnelSetupResult& planned) {
-    if (attempt_ == nullptr) return;
-    note(planned.edges);
-    const auto& tunnels = attempt_->layout.pairs[i].tunnels;
+    if (layout_ == nullptr) return;
+    for (EdgeId e : planned.edges) note(e);
+    const auto& tunnels = layout_->pairs[i].tunnels;
     if (j >= std::ssize(tunnels)) return;
     const auto& old = tunnels[static_cast<std::size_t>(j)];
-    note(old.edges);
+    for (EdgeId e : old.edges) note(e);
     for (EdgeId e : old.edges) left_[static_cast<std::size_t>(e)] -= old.planned;
   }
 
 private:
-  void note(const std::vector<EdgeId>& edges) {
-    for (EdgeId e : edges) {
-      if (std::exchange(listed_[static_cast<std::size_t>(e)], 1) == 0) changed_.push_back(e);
-    }
+  void note(EdgeId e) {
+    if (std::exchange(listed_[static_cast<std::size_t>(e)], 1) == 0) changed_.push_back(e);
   }
 
-  const Attempt* attempt_;
+  const T2Layout* layout_;
   std::vector<Amount> left_;
   std::vector<EdgeId> changed_;  // every edge on which the two may leave different room
   std::vector<std::uint8_t> listed_;
 };
 
 Attempt lay(const Graph& g, PathSearch& search, std::span<const TunnelPair> pairs, std::span<const Amount> free,
-            std::span<const std::int64_t> counts, bool marks, const Attempt* previous) {
+            std::span<const std::int64_t> counts, bool marks, const EarlierLayout* previous) {
   Attempt out;
   auto& left = out.layout.left;
   left.assign(free.begin(), free.end());
@@ -409,7 +415,8 @@ Attempt lay(const Graph& g, PathSearch& search, std::span<const TunnelPair> pair
   return out;
 }
 
-Attempt grow(const Graph& g, PathSearch& search, std::span<const TunnelPair> pairs, std::span<const Amount> free, bool marks) {
+Attempt grow(const Graph& g, PathSearch& search, std::span<const TunnelPair> pairs, std::span<const Amount> free, bool marks,
+             const EarlierLayout* initial = nullptr) {
   std::vector<std::int64_t> counts;
   counts.reserve(pairs.size());
   for (const auto& pair : pairs) counts.push_back(pair.count.up_to ? 1 : pair.count.per_head);
@@ -417,7 +424,9 @@ Attempt grow(const Graph& g, PathSearch& search, std::span<const TunnelPair> pai
   std::shared_ptr<Attempt> best, previous;
   std::vector<std::uint8_t> blocking;
   for (;;) {
-    auto attempt = std::make_shared<Attempt>(lay(g, search, pairs, free, counts, marks, previous.get()));
+    std::optional<EarlierLayout> prior;
+    if (previous) prior.emplace(EarlierLayout {previous->layout, free});
+    auto attempt = std::make_shared<Attempt>(lay(g, search, pairs, free, counts, marks, prior ? &*prior : initial));
     std::vector<std::size_t> growing;
     bool short_of_design = false;
     for (std::size_t i = 0; i < pairs.size(); ++i) {
@@ -446,11 +455,12 @@ Attempt grow(const Graph& g, PathSearch& search, std::span<const TunnelPair> pai
 
 } // namespace
 
-T2Layout t2_layout(const Graph& g, std::span<const TunnelPair> pairs, std::span<const Amount> free) {
+T2Layout t2_layout(const Graph& g, std::span<const TunnelPair> pairs, std::span<const Amount> free,
+                   const EarlierLayout* earlier) {
   if (pairs.empty()) return {{}, {free.begin(), free.end()}};
   PathSearch search(g);
   const bool marks = std::ranges::any_of(pairs, [](const TunnelPair& p) { return p.last_resort != nullptr; });
-  auto chosen = grow(g, search, pairs, free, marks);
+  auto chosen = grow(g, search, pairs, free, marks, earlier);
   if (marks && std::ranges::any_of(chosen.shortages, &Shortage::short_of_design)) {
     auto ordinary = grow(g, search, pairs, free, false);
     if (ordinary.planned > chosen.planned) chosen = std::move(ordinary);

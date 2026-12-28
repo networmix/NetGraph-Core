@@ -210,3 +210,50 @@ def test_threads_publish_in_order_across_windows():
     for count in (0, -1, True, 1.5):
         with pytest.raises((TypeError, ValueError)):
             place(count)
+
+
+def test_zero_share_must_not_reuse_a_cut_edge():
+    g = ngc.Graph(2, [0, 0], [1, 1], [9, 9], [1, 2], 1.0)
+    # A share of zero has no capacity test, but still needs a living edge.
+    p = [(sets(g, [(0, 1)], 3), [0, 0, 1])]
+    result = batch(g, p, ((), [1, 0], (), (), ()), [0, 0])
+    assert result["paths"][:, 0].tolist() == [0, 0, 0, 1, 1, 1]
+
+
+@pytest.mark.parametrize("seed", range(24))
+def test_later_priority_with_changed_planning_capacity(seed):
+    rng = random.Random(seed)
+    n = 6
+    edges = [(i, (i + 1) % n) for i in range(n)] + [
+        tuple(rng.sample(range(n), 2)) for _ in range(10)
+    ]
+    g = ngc.Graph(
+        n,
+        *zip(*edges, strict=True),
+        [rng.randrange(1, 17) for _ in edges],
+        [rng.randint(1, 4) for _ in edges],
+        1.0,
+    )
+    p = []
+    for k in range(3):
+        pairs = [tuple(rng.sample(range(n), 2)) for _ in range(5)]
+        p.append(
+            (
+                sets(g, pairs, 4, False, k == 1 and seed % 2 == 0),
+                [v for i in range(5) for v in (i, k, rng.randint(0, 15))],
+            )
+        )
+    cuts = [x for i in range(len(edges)) for x in (i + 1, i)]
+    multi = batch(g, p, ((), cuts, (), (), ()), [0] * (len(edges) + 1))
+    for e in range(len(edges)):
+        cold = batch(g, p, ((), [0, e], (), (), ()))
+        assert read(multi, e + 1) == read(cold, 0)
+
+        def plans(result, i):
+            return [
+                (k, s, w, n, result["paths"][off : off + max(0, n), 0].tolist())
+                for case, k, s, w, off, n in result["tunnels"]
+                if case == i
+            ]
+
+        assert plans(multi, e + 1) == plans(cold, 0)
