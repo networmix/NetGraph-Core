@@ -28,6 +28,16 @@ struct LspPriority {
   std::vector<LspOffer> rows;  // local set indices, sharing ties in row order
 };
 
+// A controller reading in one AS. Beside each priority, the cumulative
+// measured non-mesh loads of strictly older priorities in graph order.
+struct LspPart {
+  std::shared_ptr<const Graph> graph;
+  std::vector<LspPriority> priorities;
+  std::vector<std::vector<std::pair<EdgeId, Amount>>> older;
+};
+using LspPaths = std::vector<std::vector<std::vector<EdgeId>>>;
+[[nodiscard]] std::vector<LspPaths> lay_lsp_parts(const std::vector<LspPart>& parts);
+
 struct LspCaseResult {
   // For each reading: -1 unavailable, -2 equal to this study's control, else
   // the index of a full column. Scope totals are always computed independently.

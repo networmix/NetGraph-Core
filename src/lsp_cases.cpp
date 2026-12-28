@@ -233,6 +233,32 @@ struct Plan {
 };
 using Plans = std::vector<Plan>;
 
+detail::T2Layout plan(const Graph& g, const LspPriority& p, Roster& roster, const Eligibility& marks, const Units& free,
+                      std::vector<Assignment>& sets, const Plan* healthy) {
+  for (const auto& r : p.rows) sets[r.set].offered += r.units;
+  std::vector<detail::TunnelPair> pairs;
+  for (std::size_t i = 0; i < p.sets.size(); ++i) {
+    const auto& s = p.sets[i];
+    const auto& mask = roster.mask(s);
+    if (!roster.connected(s.sources.front(), s.destinations.front(), mask)) {
+      sets[i].pair = p.sets.size();
+      continue;
+    }
+    const auto& r = std::get<CentralizedTE>(s.routing);
+    sets[i].pair = pairs.size();
+    pairs.push_back({s.sources.front(), s.destinations, &mask, marks.uid() ? &marks : nullptr, *r.tunnel_count,
+                     r.prefer_headroom, detail::wide_units(sets[i].offered)});
+  }
+  // A cut only removes reachable pairs, so equal counts imply the same
+  // roster in the same order. Growth and last-resort choices are joint.
+  std::optional<detail::EarlierLayout> previous;
+  if (healthy && !marks.uid() && healthy->layout.pairs.size() == pairs.size() &&
+      std::ranges::none_of(pairs, [](const auto& pair) { return pair.count.up_to; })) {
+    previous.emplace(detail::EarlierLayout{healthy->layout, healthy->free});
+  }
+  return detail::t2_layout(g, pairs, free, previous ? &*previous : nullptr);
+}
+
 Solution solve(const Graph& g, const std::vector<LspPriority>& priorities, Shape shape, const LspCase& c,
                std::span<const Amount> order, bool paths, bool first_case, const Plans& healthy,
                Plans* capture = nullptr, const std::vector<EdgeId>* component = nullptr) {
@@ -262,28 +288,7 @@ Solution solve(const Graph& g, const std::vector<LspPriority>& priorities, Shape
   for (std::size_t k = 0; k < priorities.size(); ++k) {
     const auto& p = priorities[k];
     std::vector<Assignment> sets(p.sets.size());
-    for (const auto& r : p.rows) sets[r.set].offered += r.units;
-    std::vector<detail::TunnelPair> pairs;
-    for (std::size_t i = 0; i < p.sets.size(); ++i) {
-      const auto& s = p.sets[i];
-      const auto& mask = roster.mask(s);
-      if (!roster.connected(s.sources.front(), s.destinations.front(), mask)) {
-        sets[i].pair = p.sets.size();
-        continue;
-      }
-      const auto& r = std::get<CentralizedTE>(s.routing);
-      sets[i].pair = pairs.size();
-      pairs.push_back({s.sources.front(), s.destinations, &mask, marks.uid() ? &marks : nullptr, *r.tunnel_count,
-                       r.prefer_headroom, detail::wide_units(sets[i].offered)});
-    }
-    // A cut only removes reachable pairs, so equal counts imply the same
-    // roster in the same order. Growth and last-resort choices are joint.
-    std::optional<detail::EarlierLayout> previous;
-    if (k < healthy.size() && !marks.uid() && healthy[k].layout.pairs.size() == pairs.size() &&
-        std::ranges::none_of(pairs, [](const auto& pair) { return pair.count.up_to; })) {
-      previous.emplace(detail::EarlierLayout{healthy[k].layout, healthy[k].free});
-    }
-    auto layout = detail::t2_layout(g, pairs, free, previous ? &*previous : nullptr);
+    auto layout = plan(g, p, roster, marks, free, sets, k < healthy.size() ? &healthy[k] : nullptr);
     if (capture) capture->push_back({std::move(free), {}});
     free = std::move(layout.left);
     for (std::size_t i = 0; i < sets.size(); ++i) {
@@ -521,6 +526,42 @@ struct Maximum {
 };
 
 }  // namespace
+
+std::vector<LspPaths> lay_lsp_parts(const std::vector<LspPart>& parts) {
+  std::vector<LspPaths> result;
+  result.reserve(parts.size());
+  for (const auto& part : parts) {
+    if (!part.graph || part.older.size() != part.priorities.size())
+      throw std::invalid_argument("expected one graph and loads for each priority");
+    const auto& g = *part.graph;
+    const auto caps = g.edge_capacity_units();
+    validate(g, part.priorities, {}, caps);
+    auto& paths = result.emplace_back();
+    const auto clear = g.eligibility({}, {});
+    Roster roster(g, clear);
+    Units planned(caps.size()), free(caps.size()), outside(caps.size());
+    for (std::size_t k = 0; k < part.priorities.size(); ++k) {
+      std::fill(outside.begin(), outside.end(), 0);
+      for (const auto& [e, n] : part.older[k]) {
+        if (e < 0 || e >= g.num_edges() || n <= 0 || n >= kDomainLimit || outside[e])
+          throw std::invalid_argument("expected one positive load per edge");
+        outside[e] = n;
+      }
+      for (std::size_t e = 0; e < caps.size(); ++e) free[e] = std::max<Amount>(0, caps[e] - planned[e] - outside[e]);
+      const auto& p = part.priorities[k];
+      std::vector<Assignment> sets(p.sets.size());
+      auto layout = plan(g, p, roster, clear, free, sets, nullptr);
+      for (std::size_t e = 0; e < caps.size(); ++e) planned[e] += free[e] - layout.left[e];
+      for (const auto& set : sets) {
+        auto& lanes = paths.emplace_back();
+        if (set.pair < layout.pairs.size())
+          for (auto& t : layout.pairs[set.pair].tunnels)
+            if (t.status == TunnelStatus::Up) lanes.push_back(std::move(t.edges));
+      }
+    }
+  }
+  return result;
+}
 
 LspBatch place_lsp_cases(const Graph& g, const std::vector<LspPriority>& priorities, const std::vector<LspCase>& cases,
                          std::span<const Amount> order, bool paths, std::int32_t workers) {

@@ -2497,6 +2497,18 @@ are marked in `kept`. Their nonzero `loads` list case, scope, edge and units. Wi
 `paths=True`, `tunnels` lists case, priority, set, planned units, offset into the edge
 column `paths` and length (-1 for a down tunnel).
 
+### A round of local controller layouts
+
+`lay_lsp_parts(parts)` takes one pair (graph, priorities) per independent controller
+reading. Each priority gives its sets in planning order, one measured offer per set
+and flat (edge, units) pairs for traffic outside the meshes. List each affected edge
+once and include only positive units from strictly older priorities. Give their
+cumulative measured amount at each priority. The controller also subtracts the
+tunnels it has planned at older priorities. The result gives the paths of working
+tunnels as edge IDs, by part, set in concatenated priority order and tunnel number.
+Use the same single-ended sets as in `place_lsp_cases`. Each part chooses its own
+counts for `up_to`.
+
 ## The shortest-path cache
 
 A `ShortestPathCache(graph)` saves repeated searches when many `ShortestPaths` demands lead to the
@@ -2803,7 +2815,7 @@ namespace `netgraph::core`.
 | `flow_record.hpp` | `FlowId`, `Counter128`, `FlowRecord` |
 | `flow_ledger.hpp` | `FlowLedger` |
 | `flow_policy.hpp` | `FlowPolicy`, its configuration and result types, `Termination`, `ForwardingConvergenceError`; `apply_actions`, `BatchMode`, `Place`, `Replace`, `Forward`, `Action` |
-| `lsp_cases.hpp` | `LspOffer`, `LspPriority`, `LspCase`, `LspCaseResult`, `LspBatch`, `place_lsp_cases` |
+| `lsp_cases.hpp` | `LspOffer`, `LspPriority`, `LspCase`, `LspCaseResult`, `LspBatch`, `place_lsp_cases`, `LspPart`, `LspPaths`, `lay_lsp_parts` |
 | `priority_placement.hpp` | `ClaimId`, `LspSetId`, `Claim`, `LspSet`, `PriorityPlacement`, `place_priority`, `PlacedLspSet`, `LspSetPlacement`, `place_lsp_sets` |
 | `forwarding_replay.hpp` | `ForwardingReplay`, `ForwardingDelivery`, `replay_forwarding`, `ContendedThroughTailError` |
 | `shortest_path_cache.hpp` | `ShortestPathCache`, `ShortestPathCacheMiss` |

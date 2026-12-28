@@ -1073,3 +1073,22 @@ def place_lsp_cases(
 ) -> dict[
     str, numpy.typing.NDArray[numpy.int64] | dict[int, tuple[int, str, list[int], str]]
 ]: ...
+
+# reason: Exact set and integer sequences in priority order, live paths by part and set.
+# generated: def lay_lsp_parts(parts: collections.abc.Sequence) -> list[list[list[list[int]]]]:
+def lay_lsp_parts(
+    parts: collections.abc.Sequence[
+        tuple[
+            Graph,
+            collections.abc.Sequence[
+                tuple[
+                    collections.abc.Sequence[LspSet],
+                    collections.abc.Sequence[typing.SupportsIndex]
+                    | numpy.typing.NDArray[numpy.integer],
+                    collections.abc.Sequence[typing.SupportsIndex]
+                    | numpy.typing.NDArray[numpy.integer],
+                ]
+            ],
+        ]
+    ],
+) -> list[list[list[list[int]]]]: ...

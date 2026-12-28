@@ -72,6 +72,7 @@ __all__: list[str] = [
     "PlacedLspSet",
     "LspSetPlacement",
     "PriorityPlacement",
+    "lay_lsp_parts",
     "place_lsp_cases",
     "place_lsp_sets",
     "place_priority",
@@ -3008,6 +3009,28 @@ def ksp(
     then by fewer hops, then by the smaller sequence of EdgeIds. The list is shorter than k if
     there are fewer paths within the cost ceiling, and empty if there are none or an endpoint is
     excluded. Raises TypeError for a wrong type and ValueError for any other invalid argument.
+    """
+
+def lay_lsp_parts(
+    parts: collections.abc.Sequence[
+        tuple[
+            Graph,
+            collections.abc.Sequence[
+                tuple[
+                    collections.abc.Sequence[LspSet],
+                    collections.abc.Sequence[typing.SupportsIndex]
+                    | numpy.typing.NDArray[numpy.integer],
+                    collections.abc.Sequence[typing.SupportsIndex]
+                    | numpy.typing.NDArray[numpy.integer],
+                ]
+            ],
+        ]
+    ],
+) -> list[list[list[list[int]]]]:
+    """
+    Lay a round of independent controller parts. Each part supplies a graph and priorities.
+    Each priority gives sets, offers and flat (edge, older non-mesh load) pairs.
+    Returns live paths by part and set in concatenated priority order.
     """
 
 def place_lsp_cases(

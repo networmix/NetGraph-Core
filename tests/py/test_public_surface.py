@@ -48,6 +48,7 @@ PUBLIC = {
     "PlacedLspSet",
     "LspSetPlacement",
     "PriorityPlacement",
+    "lay_lsp_parts",
     "place_lsp_cases",
     "place_lsp_sets",
     "place_priority",

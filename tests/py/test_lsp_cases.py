@@ -336,3 +336,16 @@ def test_unique_local_failures_match_whole_graph(seed):
     split = place(False)
     for name in whole.keys() - {"paths", "tunnels"}:
         np.testing.assert_equal(split[name], whole[name])
+
+
+def test_one_round_with_older_traffic_and_zero_design():
+    g = ngc.Graph(2, [0, 0], [1, 1], [9, 9], [1, 2], 1.0)
+    pairs = sets(g, [(0, 1)])
+    first = (pairs, [3], [])
+    a = (g, [first, (pairs, [5], [])])
+    b = (g, [first, (pairs, [5], [0, 2])])
+    zero = (g, [(pairs, [0], [])])
+    assert ngc.lay_lsp_parts([a, b, zero]) == [[[[0]], [[0]]], [[[0]], [[1]]], [[[0]]]]
+    for wrong in [[0], [1, -1], [0, 1, 0, 1], [2, 1]]:
+        with pytest.raises(ValueError):
+            ngc.lay_lsp_parts([(g, [(pairs, [1], wrong)])])

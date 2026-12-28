@@ -134,6 +134,36 @@ py::dict columns(const LspBatch& batch, std::size_t width) {
 
 void register_lsp_cases(py::module_& m) {
   m.def(
+      "lay_lsp_parts",
+      [](const py::sequence& parts) {
+        std::vector<LspPart> tasks;
+        for (auto raw : parts) {
+          auto [graph, groups] = py::cast<std::pair<std::shared_ptr<Graph>, py::sequence>>(raw);
+          auto& task = tasks.emplace_back();
+          task.graph = std::move(graph);
+          for (auto group : groups) {
+            auto [sets, offers, loads] = py::cast<std::tuple<std::vector<LspSet>, py::object, py::object>>(group);
+            const auto values = integer_sequence<Amount>(offers, "offers");
+            if (values.size() != sets.size()) throw py::value_error("expected one offer per set");
+            auto& priority = task.priorities.emplace_back();
+            priority.sets = std::move(sets);
+            for (std::size_t i = 0; i < values.size(); ++i) priority.rows.push_back({i, 0, values[i]});
+            const auto older = integer_sequence<Amount>(loads, "older loads");
+            if (older.size() % 2) throw py::value_error("expected pairs of edge and load");
+            auto& entries = task.older.emplace_back();
+            for (std::size_t i = 0; i < older.size(); i += 2) {
+              if (older[i] < 0 || older[i] > std::numeric_limits<EdgeId>::max()) throw py::value_error("invalid edge");
+              entries.emplace_back(static_cast<EdgeId>(older[i]), older[i + 1]);
+            }
+          }
+        }
+        return native_call([&] { return lay_lsp_parts(tasks); });
+      },
+      py::arg("parts"),
+      "Lay a round of independent controller parts. Each part supplies a graph and priorities.\n"
+      "Each priority gives sets, offers and flat (edge, older non-mesh load) pairs.\n"
+      "Returns live paths by part and set in concatenated priority order.");
+  m.def(
       "place_lsp_cases",
       [](const std::shared_ptr<Graph>& graph, const py::sequence& priorities, const py::tuple& cases,
          const py::object& order, const py::object& loads, StrictBool paths, const py::object& workers) {
