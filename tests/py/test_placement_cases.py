@@ -595,3 +595,66 @@ def test_ecmp_input_checks_and_mixed_priorities():
     b = (sets(g, [(0, 1)]), [0, 1, 4])
     assert read(batch(g, [a, b]), 0)[0] == [3, 2]
     assert read(batch(g, [b, a]), 0)[0] == [4, 1]
+
+
+@pytest.mark.parametrize("workers", [1, 4, 8])
+def test_ecmp_change_replays_unchanged_contenders_in_original_order(workers):
+    # Edge 1 is the direct route from 0 to 3. Its failure adds a second
+    # claimant to edge 2. A later priority competes only for what is left.
+    g = ngc.Graph(4, [0, 0, 1, 2], [1, 3, 3, 1], [10, 10, 7, 5], [1, 1, 1, 1], 1)
+    priorities = [(None, [1, 3, 1, 5, 2, 1, 0, 4, 0, 3, 0, 5]), (None, [1, 3, 0, 3])]
+    changes = ([3, 1], [1, 1], [], [3, 1], [2, 2, 3, 4, 1, 0])
+    out = batch(
+        g,
+        priorities,
+        changes,
+        [0] * 6,
+        loads=([1] * 6, [0] * 6, [0] * 6),
+        costs=True,
+        workers=workers,
+    )
+    assert read(out, 0)[0] == [5, 4, 5, 2]
+    assert read(out, 1)[0] == [4, 4, 3, 0]
+    assert read(out, 1)[2] == [1, 0, 2, 3]
+    assert read(out, 2)[0] == [3, 4, 5, 0]
+    assert read(out, 3) == [[0, 0, 5, 0], [5, 4, 0, 3], [0] * 4, [5, 4, 0, 3]]
+    assert read(out, 4) == read(out, 1)
+    assert read(out, 5) == read(out, 0)
+    assert out.drops.tolist() == [[3, 2, 1]]
+    assert [(s, e, n) for c, s, e, n in out.loads if c == 1] == [
+        (0, 0, 5),
+        (0, 2, 3),
+        (0, 3, 4),
+        (1, 2, 4),
+    ]
+    assert [(i, cost, n) for c, i, cost, n in out.costs if c == 1] == [
+        (0, 1, 4),
+        (1, 1, 4),
+        (2, 2, 3),
+    ]
+
+
+def test_ecmp_difference_preserves_split_order_and_recomputes_downstream_remainders():
+    # Node 1 gets the extra unit before node 2, though the latter's edge
+    # comes first by cost. Losing one unit upstream changes the next split.
+    g = ngc.Graph(
+        4, [0, 0, 1, 1, 2], [2, 1, 3, 3, 3], [9, 9, 1, 1, 9], [1, 2, 1, 1, 2], 1
+    )
+    priorities = [(None, [0, 3, 0, 5])]
+    jobs = ([], [1, 0, 2, 2, 3, 3], [], [], [4, 1, 2])
+    out = batch(g, priorities, jobs, [0] * 5, loads=([1] * 5, [0] * 5, [0] * 5))
+    assert out.drops.tolist() == [[0, 2, 1]]
+    assert [read(out, i)[0][0] for i in range(5)] == [4, 2, 3, 3, 4]
+    for i in range(5):
+        cut = [
+            x
+            for c, e in zip(jobs[1][::2], jobs[1][1::2], strict=True)
+            if c == i
+            for x in (0, e)
+        ]
+        reduced = [0, 1, 2] if i == 4 else []
+        only = batch(g, priorities, ([], cut, [], [], reduced), loads=([1], [0], [0]))
+        assert read(out, i) == read(only, 0)
+        np.testing.assert_array_equal(
+            out.loads[out.loads[:, 0] == i, 1:], only.loads[:, 1:]
+        )

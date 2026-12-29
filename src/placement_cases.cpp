@@ -10,6 +10,7 @@
 #include <tuple>
 #include <unordered_map>
 
+#include "netgraph/core/detail/forwarding.hpp"
 #include "netgraph/core/detail/graph_access.hpp"
 #include "netgraph/core/detail/parallel.hpp"
 #include "netgraph/core/detail/program_data.hpp"
@@ -107,28 +108,6 @@ Shape validate(const Graph& g, const std::vector<CasePriority>& priorities, cons
     }
   }
   return shape;
-}
-
-// Pay for one search per node only with at least as many pair visits.
-// The table belongs to this batch, with at most 1 MiB of costs across all workers.
-std::vector<std::vector<Cost>> batch_distances(const Graph& g, const std::vector<CasePriority>& priorities,
-                                               std::size_t cases, const std::function<void()>& checkpoint) {
-  const auto nodes = static_cast<std::size_t>(g.num_nodes());
-  if (cases < 2 || !nodes || nodes > (1U << 20) / sizeof(Cost) / nodes) return {};
-  std::size_t pairs = 0;
-  for (const auto& p : priorities)
-    for (const auto& set : p.sets)
-      if (!std::get<CentralizedTE>(set.routing).prefer_headroom) ++pairs;
-  if (pairs <= (nodes - 1) / cases) return {};
-
-  std::vector<std::vector<Cost>> distances;
-  distances.reserve(nodes);
-  for (NodeId v = 0; v < g.num_nodes(); ++v) {
-    auto& row = distances.emplace_back(detail::static_distances_from(g, v));
-    std::ranges::replace(row, kUnreachable, kDomainLimit);
-    if (checkpoint && (v + 1) % 16 == 0) checkpoint();
-  }
-  return distances;
 }
 
 // T2 admits heads on reachability, including zero-capacity edges. Share one reverse
@@ -298,11 +277,25 @@ void consider(CaseResult& out, std::span<const Amount> order, Amount e, Amount l
   }
 }
 
+struct EcmpRoute {
+  std::shared_ptr<const ForwardingProgram> program;
+  Units offered;  // Full load in forwarding member order, before any losses.
+
+  template <typename Visit>
+  void each(Visit visit) const {
+    if (offered.empty()) return;
+    const auto& data = detail::ProgramAccess::data(*program);
+    const auto& edges = data.split_contexts.front().prepared_route->forwarding_edges;
+    for (std::size_t i = 0; i < edges.size(); ++i)
+      if (offered[i]) visit(edges[i], offered[i]);
+  }
+};
+
 struct Plan {
   Units free;
   detail::T2Layout layout;
-  std::vector<std::shared_ptr<const ForwardingProgram>> routes{};
-
+  std::vector<EcmpRoute> routes{};
+  std::vector<std::pair<EdgeId, Amount>> offered{};
 };
 using Plans = std::vector<Plan>;
 
@@ -340,47 +333,112 @@ bool intact(const ForwardingProgram& program, const Eligibility& down) {
       std::ranges::all_of(*data.common_replay_support, [&](EdgeId e) { return down.allows_edge(e); });
 }
 
+// A single-source DAG has at most one entry, V routers, E members and
+// two dependency arcs per member. If the joint replay could hit any
+// size check, let it see all rows and issue its original diagnostic.
+bool can_filter(const Graph& g, std::size_t rows) {
+#if NETGRAPH_CORE_PRIVATE_HOOKS
+  if (std::ranges::any_of(detail::thread_forwarding_limits(), [](auto n) { return n != 0; })) return false;
+#endif
+  const auto bound = 1ULL + g.num_nodes() + 2ULL * g.num_edges();
+  return rows <= detail::kForwardingLimit / bound;
+}
+
 void forward_ecmp(const Graph& g, const CasePriority& p, const Eligibility& down, ShortestPathCache& dags,
                   const Plan* base, Plan* keep, Units& available, Units& free, std::vector<Units>& loads,
                   Solution& solution, std::size_t start, bool first, bool costs) {
-  std::vector<ForwardingReplay> replays;
-  replays.reserve(p.rows.size());
-  for (const auto& row : p.rows) {
-    const auto [a, b] = p.ends(row);
-    const auto j = replays.size();
-    std::shared_ptr<const ForwardingProgram> program;
-    if (base && j < base->routes.size() && intact(*base->routes[j], down)) {
-      program = base->routes[j];
-    } else {
-      // Share a reverse search across sources for this case only.
-      const std::array target{b};
-      auto dag = dags.lookup(g, target, Direction::Reverse, &down);
-      program = ForwardingProgram::from_dag(g, std::array{a}, target, dag);
-      if (dags.stats().bytes > 16 * 1024 * 1024) dags.clear();
-    }
-    if (keep) keep->routes.push_back(program);
-    replays.push_back({std::move(program), {{a, row.units}}, {}});
+  // Only an intact first case supplies a baseline. Each worker changes
+  // its own copy of this priority's aggregate, never a previous delivery.
+  if (base && (base->routes.empty() || !can_filter(g, p.rows.size()))) base = nullptr;
+  const bool filter = base || (keep && can_filter(g, p.rows.size()));
+  Units offered;
+  if (filter) {
+    offered.resize(available.size());
+    if (base)
+      for (auto [e, n] : base->offered) offered[e] = n;
   }
-  auto& out = solution.result;
-  const auto results = replay_forwarding(g, replays, &down, {}, {}, std::span<const Amount>(available));
-  for (std::size_t j = 0; j < results.size(); ++j) {
-    const auto& d = results[j];
-    const auto id = static_cast<Amount>(start + j);
-    solution.rows[0][start + j] = d.delivered;
-    solution.rows[1][start + j] = d.source_drops;
-    if (costs && d.delivered) {
-      const auto& entry = detail::ProgramAccess::data(*replays[j].program).entries.front();
-      out.costs.push_back({id, entry.min_route_cost, d.delivered});
+  std::vector<EcmpRoute> changed;
+  changed.reserve(p.rows.size());
+  std::vector<const EcmpRoute*> routes;
+  routes.reserve(p.rows.size());
+  for (const auto& row : p.rows) {
+    const auto j = routes.size();
+    if (base) {
+      const auto& old = base->routes[j];
+      if (intact(*old.program, down)) {
+        routes.push_back(&old);
+        continue;
+      }
+      old.each([&](EdgeId e, Amount n) { offered[e] -= n; });
     }
+    const auto [a, b] = p.ends(row);
+    const std::array target{b};
+    auto dag = dags.lookup(g, target, Direction::Reverse, &down);
+    auto& route = changed.emplace_back();
+    route.program = ForwardingProgram::from_dag(g, std::array{a}, target, dag);
+    if (dags.stats().bytes > 16 * 1024 * 1024) dags.clear();
+    routes.push_back(&route);
+    if (!filter) continue;
+    const auto& data = detail::ProgramAccess::data(*route.program);
+    if (data.entries.empty()) continue;
+    const auto& plan = *data.split_contexts.front().prepared_route;
+    route.offered.resize(plan.forwarding_edges.size());
+    detail::allocate(plan, row.units, route.offered);
+    route.each([&](EdgeId e, Amount n) { offered[e] += n; });
+  }
+  if (keep && filter) {
+    keep->routes = std::move(changed);
+    for (std::size_t e = 0; e < offered.size(); ++e)
+      if (offered[e]) keep->offered.emplace_back(static_cast<EdgeId>(e), offered[e]);
+  }
+
+  // At equal splits losses only decrease each downstream share. All
+  // possible contenders on an overfull edge enter replay in row order,
+  // even when their own paths did not change.
+  auto& out = solution.result;
+  std::vector<ForwardingReplay> replays;
+  std::vector<std::size_t> crossing;
+  auto carry = [&](std::size_t j, EdgeId e, Amount n) {
+    available[e] -= n;
+    free[e] = std::max<Amount>(0, free[e] - n);
+    if (!loads.empty()) loads[p.rows[j].scope][e] += n;
+  };
+  auto deliver_row = [&](std::size_t j, Amount delivered, Amount lost) {
+    solution.rows[0][start + j] = delivered;
+    solution.rows[1][start + j] = lost;
+    if (costs && delivered) {
+      const auto& entry = detail::ProgramAccess::data(*routes[j]->program).entries.front();
+      out.costs.push_back({static_cast<Amount>(start + j), entry.min_route_cost, delivered});
+    }
+  };
+  for (std::size_t j = 0; j < routes.size(); ++j) {
+    const auto& route = *routes[j];
+    const auto& row = p.rows[j];
+    bool hit = !filter;
+    route.each([&](EdgeId e, Amount) { hit |= offered[e] > available[e]; });
+    if (hit) {
+      crossing.push_back(j);
+      replays.push_back({route.program, {{p.ends(row).first, row.units}}, {}});
+    } else {
+      const bool no_path = detail::ProgramAccess::data(*route.program).entries.empty();
+      deliver_row(j, no_path ? 0 : row.units, no_path ? row.units : 0);
+      route.each([&](EdgeId e, Amount n) {
+        offered[e] -= n;
+        carry(j, e, n);
+      });
+    }
+  }
+  if (replays.empty()) return;
+  const auto results = replay_forwarding(g, replays, &down, {}, {}, std::span<const Amount>(available));
+  for (std::size_t i = 0; i < results.size(); ++i) {
+    const auto& d = results[i];
+    const auto j = crossing[i];
+    deliver_row(j, d.delivered, d.source_drops);
     for (auto [e, n] : d.edge_drops) {
       solution.rows[2][start + j] += n;
-      if (first) out.drops.push_back({id, e, n});
+      if (first) out.drops.push_back({static_cast<Amount>(start + j), e, n});
     }
-    for (auto [e, n] : d.edge_flows) {
-      available[e] -= n;
-      free[e] = std::max<Amount>(0, free[e] - n);
-      if (!loads.empty()) loads[p.rows[j].scope][e] += n;
-    }
+    for (auto [e, n] : d.edge_flows) carry(j, e, n);
   }
 }
 
@@ -659,6 +717,45 @@ std::vector<Part> split(const Graph& g, const std::vector<CasePriority>& priorit
   return parts;
 }
 
+// Pay for one search per node only with at least as many pair visits.
+// The table belongs to this batch, with at most 1 MiB of costs across all workers.
+std::vector<std::vector<Cost>> batch_distances(const Graph& g, const std::vector<CasePriority>& priorities,
+                                               const std::vector<PlacementCase>& cases, const std::vector<Part>& parts,
+                                               const std::function<void()>& checkpoint) {
+  const auto nodes = static_cast<std::size_t>(g.num_nodes());
+  if (cases.size() < 2 || !nodes || nodes > (1U << 20) / sizeof(Cost) / nodes) return {};
+  // Projecting failures can collapse many scenarios into one job. Twins
+  // have no jobs of their own. Marked searches use a different ordering.
+  std::size_t needed = nodes;
+  auto count = [&](const auto& groups, std::size_t jobs) {
+    if (jobs < 2) return;
+    for (const auto& p : groups)
+      for (const auto& set : p.sets)
+        if (!std::get<CentralizedTE>(set.routing).prefer_headroom) {
+          if (jobs >= needed) {
+            needed = 0;
+            return;
+          }
+          needed -= jobs;
+        }
+  };
+  if (parts.empty()) {
+    count(priorities, std::ranges::count_if(cases, [](const auto& c) { return c.marked.empty(); }));
+  } else {
+    for (const auto& part : parts) count(part.priorities, part.jobs.size());
+  }
+  if (needed) return {};
+
+  std::vector<std::vector<Cost>> distances;
+  distances.reserve(nodes);
+  for (NodeId v = 0; v < g.num_nodes(); ++v) {
+    auto& row = distances.emplace_back(detail::static_distances_from(g, v));
+    std::ranges::replace(row, kUnreachable, kDomainLimit);
+    if (checkpoint && (v + 1) % 16 == 0) checkpoint();
+  }
+  return distances;
+}
+
 Solution combine(const std::vector<Part>& parts, std::size_t i, Shape shape, std::span<const Amount> order,
                  bool loads, bool costs) {
   Solution all;
@@ -810,8 +907,6 @@ CaseBatch place_cases(const Graph& g, const std::vector<CasePriority>& prioritie
                          const std::function<void()>& checkpoint) {
   if (workers < 1) throw std::invalid_argument("workers must be positive");
   auto shape = validate(g, priorities, cases, order);
-  const auto distances = batch_distances(g, priorities, cases.size(), checkpoint);
-  shape.distances = distances;
   CaseBatch batch;
   batch.cases.resize(cases.size());
   std::map<Amount, Maximum> maxima;
@@ -849,12 +944,13 @@ CaseBatch place_cases(const Graph& g, const std::vector<CasePriority>& prioritie
     if (!out.kept) decltype(out.loads)().swap(out.loads);
   };
 
-  if (!paths && !shape.ecmp) {
-    auto parts = split(g, priorities, cases, order);
-    if (!parts.empty()) {
-      run_parts(g, parts, shape, cases, order, workers, publish, checkpoint);
-      return batch;
-    }
+  std::vector<Part> parts;
+  if (!paths && !shape.ecmp) parts = split(g, priorities, cases, order);
+  const auto distances = batch_distances(g, priorities, cases, parts, checkpoint);
+  shape.distances = distances;
+  if (!parts.empty()) {
+    run_parts(g, parts, shape, cases, order, workers, publish, checkpoint);
+    return batch;
   }
 
   // Keep a bounded window even if every case is a candidate for loads. Only
@@ -864,7 +960,7 @@ CaseBatch place_cases(const Graph& g, const std::vector<CasePriority>& prioritie
   if (!cases.empty()) {
     const auto& base = cases.front();
     if (base.nodes.empty() && base.edges.empty() && base.capacities.empty() && base.marked.empty()) {
-      auto control = solve(g, priorities, shape, base, order, paths, true, {}, &healthy);
+      auto control = solve(g, priorities, shape, base, order, paths, true, {}, cases.size() > 1 ? &healthy : nullptr);
       publish(0, control);
       if (checkpoint) checkpoint();
       first = 1;
