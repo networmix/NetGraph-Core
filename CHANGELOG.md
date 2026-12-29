@@ -17,10 +17,13 @@ release.
 ### Added
 
 - [`lay_lsp_parts`](docs/semantics.md#a-round-of-local-controller-layouts) lays independent controller installations together. Each uses its own measured traffic and earlier loads.
-- [`place_cases`](docs/semantics.md#a-batch-of-placements) computes
-  failures of the same ECMP or controller traffic together. It reports losses by cause
-  and can retain loads for selected cases, including ties at the largest loss.
-  The caller sets `workers` for parallel cases. Python defaults to one worker.
+- [`place_cases`](docs/semantics.md#a-batch-of-placements) solves failure cases
+  together for ECMP and controller LSPs without admission, or for single-source,
+  single-destination controlled TE at every priority. Controlled TE uses the same
+  turns as `place_priority` and reports units refused for lack of a route or capacity.
+  Callers can retain loads for selected cases, including ties at the largest loss.
+  Python defaults to one worker. Controlled TE uses at most eight, subject to the
+  requested limit and the estimated memory needed for the flows.
 
 ### Changed
 

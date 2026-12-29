@@ -2494,35 +2494,42 @@ tunnels must all start on these edges.
 ### A batch of placements
 
 Use `place_cases(graph, priorities, cases, *, order, loads=None, paths=False, costs=False, workers=1)` for the
-same traffic under many failures. Pass a positive worker count to solve independent cases in parallel.
-Controls, ties and errors follow input order. For controller LSPs each priority is a pair of sets in planning order
-and a flat sequence of triples (set index within this priority, scope index, offered units)
-in sharing order. Give priorities from highest to lowest, number scopes from zero and
-keep the sum of all offers below 2^62. Each set has one physical head and one distinct
-tail, a T2 controller without support or weights, and optionally an eligibility mask.
+same traffic under many failures. Give priorities from highest to lowest, number scopes
+from zero and keep the sum of all offers below 2^62. Each case gives the same answer
+as a separate placement. Controls, ties and errors follow input order.
+
+Pass a positive worker count. For controlled TE, Core uses at most eight workers and
+reduces concurrency when the estimated flow state for the largest priority would
+exceed 256 MiB across workers. It always allows one worker, even for a larger priority.
+Core processes cases in windows of up to four times the worker count. The estimate
+covers flow state only. Inputs, scratch space and returned columns, including retained
+loads and costs, also take memory.
+
+Without admission, each priority can use controller LSPs or plain ECMP. For LSPs pass
+`(sets, rows)`. List the sets in planning order. In `rows`, give a flat sequence of
+triples (set index within this priority, scope index, offered units) in sharing order.
+Each set has one physical head and one distinct tail, a T2 controller without support
+or weights, and optionally an eligibility mask.
 Rows sharing a set take consecutive turns over its working tunnels. All offers are sent
 without admission. Older plans reduce planning capacity and actual flows reduce service
 capacity.
 
 For plain ECMP pass `(None, rows)` instead. Each group of four integers in `rows`
 gives a source, distinct destination, scope index and offered units, in sharing
-order. All shortest paths, including parallel edges, split traffic equally.
+order. Each hop splits equally among shortest next hops, counting parallel edges separately.
 The routes use the live graph regardless of remaining bandwidth. Last-resort
 marks affect LSPs only. ECMP consumes the actual traffic on each edge for
 both planning and service. All rows of a priority share overloaded edges at
 once, with earlier rows winning ties. For example, on a single edge 0 → 1 of
 capacity 5, `[(None, [0, 1, 1, 4, 0, 1, 0, 4])]` delivers 3 and 2, in that order.
 
-For controlled centralized TE use `("controlled", rows)` at every priority,
-with the same groups of four integers as ECMP. Each flow has one source,
-one destination, optimized allocation and unrestricted routes. Offers compete
-for remaining service by the turns of `place_priority`. Only actual loads
-reduce the service available to younger priorities. This form rejects marks
-and `paths=True`. The two loss columns in `values` and `totals` now count
-units refused for lack of a route and units refused for lack of capacity,
-respectively. These units were never admitted. The excused column and the
-rules for excluding excused units from totals remain the same. Path costs
-come from decomposing each final flow after all rerouting within the priority.
+For controlled centralized TE pass `("controlled", rows)` at **every** priority.
+Give a flat sequence of groups of four integers (source, distinct destination,
+scope index, offered units) in sharing order. Each flow uses optimized source
+allocation with no tunnel count or route restrictions. Offers compete by the same
+whole-unit turns as in `place_priority`. Only actual loads reduce service for later
+priorities. This form rejects last-resort marks and `paths=True`. With `costs=True`,
+Core decomposes the final flows after all rerouting within each priority.
 
 The six integer sequences in `cases` give one control index per case and five flat lists
 of changes. Give pairs (case, node) for failed nodes, then pairs (case, edge) for failed
@@ -2532,15 +2539,28 @@ in each case. Zero cuts an edge. Use a separate graph for a partial reduction wi
 headroom pricing. Give one tie rank per edge in `order`. Smaller ranks win, then the
 lower edge index.
 
-The returned `CaseColumns` has named, read-only int64 matrices. In `answer.index`, each case has four references into
-`values` for delivery, source drops, edge drops and excused units in concatenated row
-order. A control refers to itself in the input and has its own full columns. A later
+The returned `CaseColumns` has named, read-only int64 matrices. Each case has
+four entries in `answer.index`. A nonnegative entry selects a row of `values`,
+with one amount per demand in concatenated priority and sharing order.
+
+| Admission | First | Second | Third | Fourth |
+|---|---|---|---|---|
+| None | Delivered | Source drops | Edge drops | Excused |
+| Controlled | Delivered | Refused, no route | Refused, insufficient capacity | Excused |
+
+For controlled TE, delivered units equal admitted units. Refused units never enter
+the network, so `drops` is empty. For example, an offer of 7 on a single live edge
+of capacity 5 gives 5 delivered and 2 refused for capacity. Cutting the edge gives
+7 refused for lack of a route.
+
+A control refers to itself in the input and has its own full columns. A later
 case may refer to a column of that control with -2. An unavailable reading is -1.
-The drop columns include excused offers. The independently computed `totals` give case,
-scope (-1 for all), offered, delivered, source drops, edge drops and excused units,
-excluding excused offers from the first four amounts. Each row of `fullest` gives the
-edge (-1 if none), load, capacity and number of other equal maxima. The first case also
-reports `drops` as triples of row, edge and units. If forwarding fails to converge,
+Per-demand readings include excused offers. Each row of `totals` gives case,
+scope (-1 for all), offered, delivered, the two causes in the same order as
+above, and excused units. The first four amounts exclude excused offers.
+Each row of `fullest` gives the edge (-1 if none), load, capacity and number of
+other equal maxima. Without admission, `drops` lists the first case's edge drops
+as triples of row, edge and units. If forwarding fails to converge,
 `failures` maps the case to priority index, message, edges and reason.
 
 Pass `loads=(required, groups, candidates)` with three integers per case in separate
