@@ -928,6 +928,23 @@ def replay_forwarding(
     | None = None,
 ) -> tuple[ForwardingDelivery, ...]: ...
 
+# reason: exact integer columns and demand rows for installed forwarding tables
+# generated: def replay_installed(capacities: typing.Any, programs: typing.Any, demands: typing.Any) -> tuple[tuple[int, ...], tuple[tuple[int, tuple[tuple[int, int, int, int, int, int], ...]], ...]]:
+def replay_installed(
+    capacities: collections.abc.Sequence[typing.SupportsIndex]
+    | numpy.typing.NDArray[numpy.integer],
+    programs: collections.abc.Sequence[
+        collections.abc.Sequence[
+            collections.abc.Sequence[typing.SupportsIndex]
+            | numpy.typing.NDArray[numpy.integer]
+        ]
+    ],
+    demands: collections.abc.Sequence[
+        collections.abc.Sequence[typing.SupportsIndex]
+        | numpy.typing.NDArray[numpy.integer]
+    ],
+) -> tuple[tuple[int, ...], tuple[tuple[int, tuple[tuple[int, int, int, int, int, int], ...]], ...]]: ...
+
 # reason: ranked claim/set maps and independently optional integer edge budgets
 # generated: def place_priority(graph: Graph, claims: typing.Any, *, lsp_sets: typing.Any = None, designs: typing.Any = None, service: typing.Any = None, reservable: typing.Any = None, plannable: typing.Any = None, outputs: typing.Any = None) -> typing.Any:
 def place_priority(

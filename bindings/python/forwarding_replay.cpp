@@ -51,6 +51,23 @@ Tuple<ForwardingDelivery> delivery_tuple(std::vector<ForwardingDelivery> results
   return typed_tuple<ForwardingDelivery>(std::move(out));
 }
 
+using InstalledBranch = py::typing::Tuple<py::int_, py::int_, py::int_, py::int_, py::int_, py::int_>;
+using InstalledResult = py::typing::Tuple<py::int_, Tuple<InstalledBranch>>;
+using InstalledResults = py::typing::Tuple<Tuple<py::int_>, Tuple<InstalledResult>>;
+
+InstalledResults installed_results(const InstalledReplay& result) {
+  py::tuple demands(result.demands.size());
+  for (std::size_t i = 0; i < result.demands.size(); ++i) {
+    const auto& d = result.demands[i];
+    py::tuple branches(d.branches.size());
+    for (std::size_t b = 0; b < d.branches.size(); ++b) {
+      branches[b] = amounts_tuple(std::span<const Amount>(d.branches[b]));
+    }
+    demands[i] = py::make_tuple(d.delivered, std::move(branches));
+  }
+  return InstalledResults(py::make_tuple(amounts_tuple(result.remaining), std::move(demands)));
+}
+
 } // namespace
 
 void register_forwarding_replay(py::module_& m) {
@@ -91,6 +108,42 @@ void register_forwarding_replay(py::module_& m) {
   fields["edge"] = "int";
   fields["claims"] = "tuple[int, ...]";
   contention.attr("__annotations__") = fields;
+  m.def("replay_installed",
+      [](const py::object& capacities, const py::object& programs, const py::object& demands) {
+        const auto limits = integer_sequence<Amount>(capacities, "capacities");
+        std::vector<InstalledForwarding> tables;
+        const auto items = sequence(programs, "programs must be a sequence of forwarding tables");
+        tables.reserve(items.size());
+        for (const auto& item : items) {
+          const auto columns = sequence(py::reinterpret_borrow<py::object>(item),
+                                        "a program must contain five integer columns");
+          if (columns.size() != 5) throw py::type_error("a program must contain five integer columns");
+          InstalledForwarding table;
+          table.nodes = integer_sequence<NodeId>(columns[0], "nodes");
+          table.offsets = integer_sequence<std::int32_t>(columns[1], "offsets");
+          table.edges = integer_sequence<EdgeId>(columns[2], "edges");
+          table.successors = integer_sequence<std::int32_t>(columns[3], "successors");
+          table.reasons = integer_sequence<std::int32_t>(columns[4], "reasons");
+          tables.push_back(std::move(table));
+        }
+        const auto items_demand = sequence(demands, "demands must be a sequence of installed demands");
+        std::vector<InstalledDemand> rows;
+        rows.reserve(items_demand.size());
+        for (const auto& item : items_demand) {
+          const auto row = integer_sequence<Amount>(py::reinterpret_borrow<py::object>(item), "installed demand");
+          if (row.size() != 4) throw py::type_error("an installed demand must have four integers");
+          if (row[0] < 0 || !std::in_range<std::size_t>(row[0]) || !std::in_range<std::int32_t>(row[1])) {
+            throw std::invalid_argument("invalid installed forwarding demand position");
+          }
+          rows.push_back({static_cast<std::size_t>(row[0]), static_cast<std::int32_t>(row[1]), row[2], row[3]});
+        }
+        return installed_results(native_call([&] { return replay_installed(limits, tables, rows); }));
+      },
+      py::arg("capacities"), py::arg("programs"), py::arg("demands"),
+      "Replay caller-installed, acyclic, equal-split forwarding tables with integer capacities.\n"
+      "Tables have columns (nodes, offsets, edges, successors, reasons). Demands are\n"
+      "(program, source position, priority, units). See Installed forwarding replay\n"
+      "in the Core semantics for table conventions and result columns.");
   m.def("replay_forwarding",
       [error_type = py::object(contention)](const std::shared_ptr<Graph>& graph, const py::object& replays, const std::shared_ptr<Eligibility>& down,
          const py::object& local_repair, const py::object& switchover, const py::object& capacities) {

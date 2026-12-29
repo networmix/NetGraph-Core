@@ -67,6 +67,7 @@ __all__: list[str] = [
     "ForwardingReplay",
     "ForwardingDelivery",
     "replay_forwarding",
+    "replay_installed",
     "Claim",
     "CaseColumns",
     "LspSet",
@@ -3202,6 +3203,30 @@ def replay_forwarding(
     the default. An edge that is only set to 0 there drops traffic, but no device reacts to it.
     Replays that meet on a full edge share it by highest averages, with ties in the order of the
     replays.
+    """
+
+def replay_installed(
+    capacities: collections.abc.Sequence[typing.SupportsIndex]
+    | numpy.typing.NDArray[numpy.integer],
+    programs: collections.abc.Sequence[
+        collections.abc.Sequence[
+            collections.abc.Sequence[typing.SupportsIndex]
+            | numpy.typing.NDArray[numpy.integer]
+        ]
+    ],
+    demands: collections.abc.Sequence[
+        collections.abc.Sequence[typing.SupportsIndex]
+        | numpy.typing.NDArray[numpy.integer]
+    ],
+) -> tuple[
+    tuple[int, ...],
+    tuple[tuple[int, tuple[tuple[int, int, int, int, int, int], ...]], ...],
+]:
+    """
+    Replay caller-installed, acyclic, equal-split forwarding tables with integer capacities.
+    Tables have columns (nodes, offsets, edges, successors, reasons). Demands are
+    (program, source position, priority, units). See Installed forwarding replay
+    in the Core semantics for table conventions and result columns.
     """
 
 def resolve_to_paths(

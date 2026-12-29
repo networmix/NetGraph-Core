@@ -1543,6 +1543,36 @@ from it to them. The program then belongs to the artificial head, but every tunn
 one of these edges, and the physical source at its end decides about `switchover` and keeps its own
 traffic.
 
+#### Installed forwarding replay
+
+`replay_installed(capacities, programs, demands)` runs a caller's installed forwarding tables
+with the same capacity division as `replay_forwarding`. A route program represents ways to
+reach a destination and omits branches that cannot reach it. An installed table can contain
+those branches. Traffic uses capacity on every edge it traverses before a local drop.
+
+Each table has five integer columns `(nodes, offsets, edges, successors, reasons)`.
+`nodes` gives the caller's node identifier at each vertex, in topological order. Its
+`offsets` start with zero and give the branch ranges as `offsets[v]:offsets[v + 1]`.
+A vertex without branches delivers. At other vertices, whole units are divided equally among
+the branches, with the first branches taking the remainder.
+
+- Reason 0 means the branch uses an edge and continues at a later vertex. Each directed
+  edge may appear as such a branch at most once in a table.
+- A positive reason is a caller-defined drop. Its successor is `-1`. Its edge is the
+  direction on which the units were offered, or `-1` for a drop at the node itself.
+  Such branches consume no capacity.
+
+A demand is `(program, source_position, priority, units)`, with positions numbered from
+zero. Amounts and capacities are in `[0, 2^62)`. Lower numeric priorities take precedence.
+Within a priority, full edges divide their capacity by highest averages, with ties in
+demand input order.
+
+The result is `(remaining, deliveries)`. For each demand, in input order,
+`deliveries` gives `(delivered, branches)`. Each branch with a positive offer contributes
+`(branch_index, edge, node, reason, offered, carried)`, in table order. The difference
+between offered and carried is lost at that branch. Reason 0 attributes this difference to
+capacity. The caller interprets every positive reason and node identifier.
+
 ## Shared capacity
 
 ### The ledger
@@ -2829,7 +2859,7 @@ namespace `netgraph::core`.
 | `flow_policy.hpp` | `FlowPolicy`, its configuration and result types, `Termination`, `ForwardingConvergenceError`; `apply_actions`, `BatchMode`, `Place`, `Replace`, `Forward`, `Action` |
 | `placement_cases.hpp` | `CaseOffer`, `CasePriority`, `PlacementCase`, `CaseResult`, `CaseBatch`, `place_cases`, `LspPart`, `LspPaths`, `lay_lsp_parts` |
 | `priority_placement.hpp` | `ClaimId`, `LspSetId`, `Claim`, `LspSet`, `PriorityPlacement`, `place_priority`, `PlacedLspSet`, `LspSetPlacement`, `place_lsp_sets` |
-| `forwarding_replay.hpp` | `ForwardingReplay`, `ForwardingDelivery`, `replay_forwarding`, `ContendedThroughTailError` |
+| `forwarding_replay.hpp` | `ForwardingReplay`, `ForwardingDelivery`, `replay_forwarding`, `replay_installed`, `ContendedThroughTailError` |
 | `shortest_path_cache.hpp` | `ShortestPathCache`, `ShortestPathCacheMiss` |
 | `evaluators.hpp` | `evaluate_demand`, `evaluate_pairs`, `evaluate_edge_failures`, `EvaluationOptions`, `SensitivityEntry`, `SensitivityResult` |
 

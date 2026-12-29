@@ -50,6 +50,7 @@
 
 #include <algorithm>
 #include <limits>
+#include <map>
 #include <numeric>
 #include <queue>
 #include <stdexcept>
@@ -799,6 +800,27 @@ std::pair<std::int64_t, std::int64_t> pooled_counts(const ForwardingView& view) 
   return {entries, occurrences};
 }
 
+void index_occurrences(ForwardingNetwork& net) {
+  const auto n = net.occurrence_edge_positions.size();
+  net.edge_occurrence_offsets.assign(net.edges.size() + 1, 0);
+  for (std::size_t o = 0; o < n; ++o) {
+    if (!net.dark(o)) ++net.edge_occurrence_offsets[static_cast<std::size_t>(net.occurrence_edge_positions[o]) + 1];
+  }
+  for (std::size_t l = 0; l < net.edges.size(); ++l) {
+    net.max_link_occurrences = std::max<std::int64_t>(net.max_link_occurrences, net.edge_occurrence_offsets[l + 1]);
+    net.edge_occurrence_offsets[l + 1] += net.edge_occurrence_offsets[l];
+  }
+  net.occurrences_by_edge.resize(static_cast<std::size_t>(net.edge_occurrence_offsets.back()));
+  std::vector<std::int32_t> fill(net.edge_occurrence_offsets.begin(), net.edge_occurrence_offsets.end() - 1);
+  // Occurrences are numbered by item, items by (demand, head, entry index), a pooled item's by
+  // member then head: each link's list comes out in the loss rule's order (demands, then heads
+  // ascending, then entries ascending).
+  for (std::size_t o = 0; o < n; ++o) {
+    if (net.dark(o)) continue;
+    net.occurrences_by_edge[static_cast<std::size_t>(fill[static_cast<std::size_t>(net.occurrence_edge_positions[o])]++)] = static_cast<std::int32_t>(o);
+  }
+}
+
 // The network of `views` (one per demand, in the loss rule's demand order) on `free`. `lossy`: black
 // holes make dark occurrences; otherwise a black-holed link serves 0 (the lossless bound).
 ForwardingNetwork build_forwarding_network(std::span<const ForwardingView* const> views, const AvailableCapacityFn& free,
@@ -1030,23 +1052,7 @@ ForwardingNetwork build_forwarding_network(std::span<const ForwardingView* const
     const auto& plan = *it.prepared_route;
     for (std::size_t pos = 0; pos < plan.topological_order.size(); ++pos) net.router_entry_positions[static_cast<std::size_t>(it.first_router_position) + pos] = static_cast<std::int32_t>(i);
   }
-  net.edge_occurrence_offsets.assign(net.edges.size() + 1, 0);
-  for (std::size_t o = 0; o < n; ++o) {
-    if (!net.dark(o)) ++net.edge_occurrence_offsets[static_cast<std::size_t>(net.occurrence_edge_positions[o]) + 1];
-  }
-  for (std::size_t l = 0; l < net.edges.size(); ++l) {
-    net.max_link_occurrences = std::max<std::int64_t>(net.max_link_occurrences, net.edge_occurrence_offsets[l + 1]);
-    net.edge_occurrence_offsets[l + 1] += net.edge_occurrence_offsets[l];
-  }
-  net.occurrences_by_edge.resize(static_cast<std::size_t>(net.edge_occurrence_offsets.back()));
-  std::vector<std::int32_t> fill(net.edge_occurrence_offsets.begin(), net.edge_occurrence_offsets.end() - 1);
-  // Occurrences are numbered by item, items by (demand, head, entry index), a pooled item's by
-  // member then head: each link's list comes out in the loss rule's order (demands, then heads
-  // ascending, then entries ascending).
-  for (std::size_t o = 0; o < n; ++o) {
-    if (net.dark(o)) continue;
-    net.occurrences_by_edge[static_cast<std::size_t>(fill[static_cast<std::size_t>(net.occurrence_edge_positions[o])]++)] = static_cast<std::int32_t>(o);
-  }
+  index_occurrences(net);
   return net;
 }
 
@@ -1498,8 +1504,13 @@ public:
 
   // Per demand its per-head injections; one ProgramFlow per demand.
   std::vector<ProgramFlow> run(std::span<const std::span<const Amount>> injections);
+  void run_installed(std::span<const std::size_t> order, std::span<const InstalledDemand> demands);
+  [[nodiscard]] Amount arrival(std::size_t o) const noexcept { return arrival_[o]; }
+  [[nodiscard]] Amount carried(std::size_t o) const noexcept { return carried_[o]; }
+  [[nodiscard]] Amount delivered(std::size_t i) const noexcept { return delivered_[i]; }
 
 private:
+  void evaluate();
   // Event ids: barriers [0, nb), routers [nb, nb + num_pos).
   [[nodiscard]] std::int32_t router(const ForwardingNetwork::Item& it, std::int32_t pos) const noexcept {
     return num_barriers_ + it.first_router_position + pos;
@@ -2177,6 +2188,67 @@ std::vector<ProgramFlow> LossyForwardingEvaluator::run(std::span<const std::span
     }
     if (view.pooled) head_delivered_[d].assign(k, 0);
   }
+  evaluate();
+  if (iterated_) {
+#if NETGRAPH_CORE_PRIVATE_HOOKS
+    if (thread_lossy_counters().corrupt && !carried_.empty()) {
+      // The planted fault of the check's test: one carried amount changed after the rounds.
+      for (auto& c : carried_) {
+        if (c > 0) {
+          --c;
+          break;
+        }
+      }
+    }
+#endif
+    verify();
+  }
+  for (std::size_t i = 0; i < net_.entry_occurrences.size(); ++i) {
+    const auto& it = net_.entry_occurrences[i];
+    auto& out = outs[static_cast<std::size_t>(it.demand)];
+    if (it.pooled) {
+      const ForwardingView& view = *net_.views[static_cast<std::size_t>(it.demand)];
+      const auto& delivered = head_delivered_[static_cast<std::size_t>(it.demand)];
+      for (std::size_t h = 0; h < view.num_sources(); ++h) {
+        auto& f = out.entries[static_cast<std::size_t>(view.entries_for_source(h).front())];
+        f.delivered = delivered[h];
+        out.delivered += delivered[h];
+      }
+      // By member (ascending EdgeId), each occurrence to its head's entry.
+      for (std::int32_t j = 0; j < it.num_occurrences; ++j) {
+        const auto o = static_cast<std::size_t>(it.first_occurrence + j);
+        auto& f = out.entries[static_cast<std::size_t>(view.entries_for_source(static_cast<std::size_t>(net_.occurrence_heads[o])).front())];
+        const EdgeId e = net_.edges[static_cast<std::size_t>(net_.occurrence_edge_positions[o])];
+        if (carried_[o] != 0) f.edge_flows.emplace_back(e, carried_[o]);
+        if (arrival_[o] != carried_[o]) f.edge_drops.emplace_back(e, arrival_[o] - carried_[o]);
+      }
+      continue;
+    }
+    auto& f = out.entries[static_cast<std::size_t>(it.entry_position)];
+    f.delivered = delivered_[i];
+    out.delivered += delivered_[i];
+    for (std::int32_t j = 0; j < it.num_occurrences; ++j) {
+      const auto o = static_cast<std::size_t>(it.first_occurrence + j);
+      const EdgeId e = net_.edges[static_cast<std::size_t>(net_.occurrence_edge_positions[o])];
+      if (carried_[o] != 0) f.edge_flows.emplace_back(e, carried_[o]);
+      if (arrival_[o] != carried_[o]) f.edge_drops.emplace_back(e, arrival_[o] - carried_[o]);
+    }
+    if (it.tunnel_position >= 0) {
+      sort_pairs(f.edge_flows);
+      sort_pairs(f.edge_drops);
+    }
+  }
+  return outs;
+}
+
+void LossyForwardingEvaluator::run_installed(
+    std::span<const std::size_t> order, std::span<const InstalledDemand> demands) {
+  shares_.reserve(order.size());
+  for (auto i : order) shares_.push_back({demands[i].units});
+  evaluate();
+}
+
+void LossyForwardingEvaluator::evaluate() {
   // Compute no-drop loads first, then identify barriers.
   std::vector<Amount> U0;
   std::vector<Amount> scratch;
@@ -2327,56 +2399,6 @@ std::vector<ProgramFlow> LossyForwardingEvaluator::run(std::span<const std::span
     }
     delivered_[i] = d;
   }
-  if (iterated_) {
-#if NETGRAPH_CORE_PRIVATE_HOOKS
-    if (thread_lossy_counters().corrupt && !carried_.empty()) {
-      // The planted fault of the check's test: one carried amount changed after the rounds.
-      for (auto& c : carried_) {
-        if (c > 0) {
-          --c;
-          break;
-        }
-      }
-    }
-#endif
-    verify();
-  }
-  for (std::size_t i = 0; i < net_.entry_occurrences.size(); ++i) {
-    const auto& it = net_.entry_occurrences[i];
-    auto& out = outs[static_cast<std::size_t>(it.demand)];
-    if (it.pooled) {
-      const ForwardingView& view = *net_.views[static_cast<std::size_t>(it.demand)];
-      const auto& delivered = head_delivered_[static_cast<std::size_t>(it.demand)];
-      for (std::size_t h = 0; h < view.num_sources(); ++h) {
-        auto& f = out.entries[static_cast<std::size_t>(view.entries_for_source(h).front())];
-        f.delivered = delivered[h];
-        out.delivered += delivered[h];
-      }
-      // By member (ascending EdgeId), each occurrence to its head's entry.
-      for (std::int32_t j = 0; j < it.num_occurrences; ++j) {
-        const auto o = static_cast<std::size_t>(it.first_occurrence + j);
-        auto& f = out.entries[static_cast<std::size_t>(view.entries_for_source(static_cast<std::size_t>(net_.occurrence_heads[o])).front())];
-        const EdgeId e = net_.edges[static_cast<std::size_t>(net_.occurrence_edge_positions[o])];
-        if (carried_[o] != 0) f.edge_flows.emplace_back(e, carried_[o]);
-        if (arrival_[o] != carried_[o]) f.edge_drops.emplace_back(e, arrival_[o] - carried_[o]);
-      }
-      continue;
-    }
-    auto& f = out.entries[static_cast<std::size_t>(it.entry_position)];
-    f.delivered = delivered_[i];
-    out.delivered += delivered_[i];
-    for (std::int32_t j = 0; j < it.num_occurrences; ++j) {
-      const auto o = static_cast<std::size_t>(it.first_occurrence + j);
-      const EdgeId e = net_.edges[static_cast<std::size_t>(net_.occurrence_edge_positions[o])];
-      if (carried_[o] != 0) f.edge_flows.emplace_back(e, carried_[o]);
-      if (arrival_[o] != carried_[o]) f.edge_drops.emplace_back(e, arrival_[o] - carried_[o]);
-    }
-    if (it.tunnel_position >= 0) {
-      sort_pairs(f.edge_flows);
-      sort_pairs(f.edge_drops);
-    }
-  }
-  return outs;
 }
 
 // The joint evaluation of demands (one network, one evaluator).
@@ -2854,9 +2876,191 @@ ReplayOptions prepare_replay_options(const Graph& graph, const Eligibility* down
   return {std::move(repair), std::move(switches), capacities};
 }
 
+namespace {
+
+void validate_installed(const InstalledForwarding& p, std::size_t edge_count) {
+  check_forwarding_count(ForwardingCounter::Router, std::int64_t{1} + std::ssize(p.nodes));
+  check_forwarding_count(ForwardingCounter::Occurrence, std::ssize(p.edges));
+  if (p.offsets.size() != p.nodes.size() + 1 || p.offsets.front() != 0 ||
+      p.offsets.back() != std::ssize(p.edges) || !std::ranges::is_sorted(p.offsets) ||
+      p.successors.size() != p.edges.size() || p.reasons.size() != p.edges.size()) {
+    throw std::invalid_argument("invalid installed forwarding columns");
+  }
+  std::vector<EdgeId> live;
+  live.reserve(p.edges.size());
+  for (std::size_t v = 0; v < p.nodes.size(); ++v) {
+    if (p.nodes[v] < 0) throw std::invalid_argument("invalid installed node");
+    for (auto i = p.offsets[v]; i < p.offsets[v + 1]; ++i) {
+      const auto slot = static_cast<std::size_t>(i);
+      const auto edge = p.edges[slot];
+      const auto next = p.successors[slot];
+      const auto reason = p.reasons[slot];
+      if (edge < -1 || (edge >= 0 && static_cast<std::size_t>(edge) >= edge_count) ||
+          reason < 0 || (reason > 0 && next != -1) ||
+          (reason == 0 && (edge < 0 || next <= static_cast<std::int32_t>(v) || next >= std::ssize(p.nodes)))) {
+        throw std::invalid_argument("invalid installed forwarding branch");
+      }
+      if (reason == 0) live.push_back(edge);
+    }
+  }
+  std::ranges::sort(live);
+  if (std::ranges::adjacent_find(live) != live.end()) {
+    throw std::invalid_argument("a live edge may appear only once per installed program");
+  }
+}
+
+// A terminal loss is a dark occurrence, so it takes its split but competes
+// for no capacity. Its unused successor is the final position of the layout.
+PreparedRoute prepare_installed(const InstalledForwarding& p, std::int32_t source) {
+  PreparedRoute plan;
+  plan.allocation = RouteAllocation::Equal;
+  plan.forwarding_edges = p.edges;
+  const auto terminal = static_cast<std::int32_t>(p.nodes.size());
+  auto layout = plan.layout(std::span(&p.nodes[static_cast<std::size_t>(source)], 1), {},
+                            p.nodes.size() + 1, p.edges.size());
+  layout.source_positions[0] = source;
+  std::ranges::copy(p.nodes, layout.topological_order.begin());
+  for (std::size_t v = 0; v < p.nodes.size(); ++v) {
+    layout.outgoing_begin[v] = p.offsets[v];
+    layout.outgoing_end[v] = p.offsets[v + 1];
+    layout.is_destination[v] = p.offsets[v] == p.offsets[v + 1];
+  }
+  for (std::size_t b = 0; b < p.edges.size(); ++b) {
+    layout.edge_destination_positions[b] = p.reasons[b] == 0 ? p.successors[b] : terminal;
+  }
+  layout.is_destination.back() = 1;
+  return plan;
+}
+
+void replay_installed_priority(std::span<const InstalledForwarding> programs,
+                               std::span<const InstalledDemand> demands, std::span<const std::size_t> order,
+                               InstalledReplay& out) {
+  check_forwarding_count(ForwardingCounter::Entry, std::ssize(order));
+  std::int64_t vertices = 0;
+  std::int64_t branches = 0;
+  for (auto i : order) {
+    const auto& p = programs[demands[i].program];
+    vertices += std::ssize(p.nodes) + 1;
+    branches += std::ssize(p.edges);
+  }
+  check_forwarding_count(ForwardingCounter::Router, vertices);
+  check_forwarding_count(ForwardingCounter::Occurrence, branches);
+
+  ForwardingNetwork net;
+  net.entry_occurrences.reserve(order.size());
+  net.router_entry_positions.reserve(static_cast<std::size_t>(vertices));
+  net.occurrence_entry_positions.reserve(static_cast<std::size_t>(branches));
+  net.occurrence_route_positions.reserve(static_cast<std::size_t>(branches));
+  net.occurrence_dark.reserve(static_cast<std::size_t>(branches));
+  net.occurrence_heads.resize(static_cast<std::size_t>(branches));
+  std::map<std::pair<std::size_t, std::int32_t>, PreparedRoute> plans;
+  for (auto i : order) {
+    const auto& d = demands[i];
+    const auto& p = programs[d.program];
+    const auto [it, fresh] = plans.try_emplace({d.program, d.source});
+    if (fresh) {
+      it->second = prepare_installed(p, d.source);
+      net.edges.insert(net.edges.end(), p.edges.begin(), p.edges.end());
+    }
+    const auto row = static_cast<std::int32_t>(net.entry_occurrences.size());
+    const auto count = static_cast<std::int32_t>(p.edges.size());
+    ForwardingNetwork::Item item;
+    item.demand = row;
+    item.entry_position = 0;
+    item.prepared_route = &it->second;
+    item.source_position = d.source;
+    item.first_router_position = net.num_router_positions;
+    item.first_occurrence = static_cast<std::int32_t>(net.occurrence_entry_positions.size());
+    item.num_occurrences = count;
+    net.entry_occurrences.push_back(item);
+    net.num_router_positions += item.num_routers();
+    net.router_entry_positions.insert(net.router_entry_positions.end(), static_cast<std::size_t>(item.num_routers()), row);
+    net.occurrence_entry_positions.insert(net.occurrence_entry_positions.end(), static_cast<std::size_t>(count), row);
+    for (std::int32_t b = 0; b < count; ++b) {
+      net.occurrence_route_positions.push_back(b);
+      const bool dark = p.reasons[static_cast<std::size_t>(b)] != 0;
+      net.occurrence_dark.push_back(dark);
+      net.any_dark |= dark;
+    }
+  }
+  std::ranges::sort(net.edges);
+  net.edges.erase(std::unique(net.edges.begin(), net.edges.end()), net.edges.end());
+  net.available_capacity.reserve(net.edges.size());
+  for (auto e : net.edges) net.available_capacity.push_back(e < 0 ? 0 : out.remaining[static_cast<std::size_t>(e)]);
+  net.occurrence_edge_positions.reserve(static_cast<std::size_t>(branches));
+  for (auto i : order) {
+    for (auto e : programs[demands[i].program].edges) net.occurrence_edge_positions.push_back(edge_position(net, e));
+  }
+  index_occurrences(net);
+  LossyForwardingEvaluator solver(net);
+  solver.run_installed(order, demands);
+
+  for (std::size_t row = 0; row < order.size(); ++row) {
+    const auto i = order[row];
+    const auto& p = programs[demands[i].program];
+    auto& delivery = out.demands[i];
+    delivery.delivered = solver.delivered(row);
+    Amount unaccounted = demands[i].units - delivery.delivered;
+    const auto first = static_cast<std::size_t>(net.entry_occurrences[row].first_occurrence);
+    for (std::size_t v = 0; v < p.nodes.size(); ++v) {
+      for (auto b = p.offsets[v]; b < p.offsets[v + 1]; ++b) {
+        const auto j = static_cast<std::size_t>(b);
+        const auto offered = solver.arrival(first + j);
+        const auto carried = solver.carried(first + j);
+        if (offered == 0 && carried == 0) continue;
+        const auto edge = p.edges[j];
+        const Amount lost = offered - carried;
+        if (carried < 0 || lost < 0 || lost > unaccounted ||
+            (carried > 0 && (p.reasons[j] != 0 || carried > out.remaining[static_cast<std::size_t>(edge)]))) {
+          throw std::logic_error("installed forwarding did not conserve units or capacity");
+        }
+        unaccounted -= lost;
+        if (carried > 0) out.remaining[static_cast<std::size_t>(edge)] -= carried;
+        delivery.branches.push_back({b, edge, p.nodes[v], p.reasons[j], offered, carried});
+      }
+    }
+    if (unaccounted != 0) throw std::logic_error("installed forwarding did not conserve units");
+  }
+}
+
+} // namespace
+
+InstalledReplay replay_installed_tables(std::span<const Amount> capacities, std::span<const InstalledForwarding> programs,
+                                        std::span<const InstalledDemand> demands) {
+  if (capacities.size() > static_cast<std::size_t>(std::numeric_limits<EdgeId>::max()) ||
+      std::ranges::any_of(capacities, [](Amount n) { return n < 0 || n >= kDomainLimit; })) {
+    throw std::invalid_argument("invalid installed capacities");
+  }
+  for (const auto& p : programs) validate_installed(p, capacities.size());
+  for (const auto& d : demands) {
+    if (d.program >= programs.size() || d.source < 0 || d.source >= std::ssize(programs[d.program].nodes) ||
+        d.units < 0 || d.units >= kDomainLimit) {
+      throw std::invalid_argument("invalid installed forwarding demand");
+    }
+  }
+  InstalledReplay out {{capacities.begin(), capacities.end()}, std::vector<InstalledDelivery>(demands.size())};
+  std::vector<std::size_t> order;
+  order.reserve(demands.size());
+  for (std::size_t i = 0; i < demands.size(); ++i) if (demands[i].units > 0) order.push_back(i);
+  std::stable_sort(order.begin(), order.end(), [&](auto a, auto b) { return demands[a].priority < demands[b].priority; });
+  for (std::size_t first = 0; first < order.size();) {
+    auto end = first + 1;
+    while (end < order.size() && demands[order[first]].priority == demands[order[end]].priority) ++end;
+    replay_installed_priority(programs, demands, std::span<const std::size_t>(order).subspan(first, end - first), out);
+    first = end;
+  }
+  return out;
+}
+
 } // namespace netgraph::core::detail
 
 namespace netgraph::core {
+
+InstalledReplay replay_installed(std::span<const Amount> capacities, std::span<const InstalledForwarding> programs,
+                                 std::span<const InstalledDemand> demands) {
+  return detail::replay_installed_tables(capacities, programs, demands);
+}
+
 
 std::vector<ForwardingDelivery> replay_forwarding(const Graph& graph, const PriorityPlacement& placement,
     const Eligibility* down, std::span<const NodeId> local_repair, std::span<const NodeId> switchover,

@@ -1,6 +1,7 @@
 /* Forwarding of fixed traffic over installed programs after a failure. */
 #pragma once
 
+#include <array>
 #include <optional>
 #include <memory>
 #include <span>
@@ -73,5 +74,46 @@ struct ForwardingDelivery {
     const Graph& graph, const PriorityPlacement& placement, const Eligibility* down = nullptr,
     std::span<const NodeId> local_repair = {}, std::span<const NodeId> switchover = {},
     std::optional<std::span<const Amount>> capacities = std::nullopt);
+
+// One installed FIB in topological order, with CSR branch offsets and branches in
+// split order. The caller supplies node and reason identifiers. A vertex with
+// no branches delivers. A branch with reason 0 traverses its edge and continues
+// at a later vertex. A positive reason stops the branch (successor -1), on its
+// edge or at the vertex itself when edge is -1.
+struct InstalledForwarding {
+  std::vector<NodeId> nodes;
+  std::vector<std::int32_t> offsets;
+  std::vector<EdgeId> edges;
+  std::vector<std::int32_t> successors, reasons;
+};
+
+struct InstalledDemand {
+  std::size_t program;
+  std::int32_t source;  // position in the program, not a physical node id
+  std::int64_t priority;
+  Amount units;
+};
+
+struct InstalledDelivery {
+  Amount delivered = 0;
+  // (branch index, edge, node, reason, offered, carried) for positive offers.
+  // Offered minus carried is lost here. Reason 0 means capacity loss when they
+  // differ. A local drop has edge -1 and does not load any edge.
+  std::vector<std::array<Amount, 6>> branches;
+};
+
+struct InstalledReplay {
+  std::vector<Amount> remaining;
+  std::vector<InstalledDelivery> demands;
+};
+
+// Replay complete installed tables. Unlike route programs prepared for
+// replay_forwarding, these retain branches that never reach a destination.
+// The prefix before a local drop carries traffic and consumes capacity normally.
+// Branches split equally with remainder in input order. Lower priorities go
+// first, ties for capacity use demand input order. Results follow demand order.
+[[nodiscard]] InstalledReplay replay_installed(
+    std::span<const Amount> capacities, std::span<const InstalledForwarding> programs,
+    std::span<const InstalledDemand> demands);
 
 } // namespace netgraph::core
