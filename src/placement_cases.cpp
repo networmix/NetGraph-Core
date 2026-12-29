@@ -15,6 +15,7 @@
 #include "netgraph/core/detail/program_data.hpp"
 #include "netgraph/core/shortest_path_cache.hpp"
 #include "netgraph/core/detail/private_hooks.hpp"
+#include "netgraph/core/detail/search_detail.hpp"
 #include "netgraph/core/detail/tunnel_setup.hpp"
 #include "netgraph/core/route_structures.hpp"
 
@@ -32,6 +33,7 @@ using Readings = std::array<Units, 4>;
 struct Shape {
   std::size_t rows{}, scopes{};
   bool ecmp{};
+  detail::TunnelDistances distances{};
 };
 
 Shape validate(const Graph& g, const std::vector<CasePriority>& priorities, const std::vector<PlacementCase>& cases,
@@ -105,6 +107,28 @@ Shape validate(const Graph& g, const std::vector<CasePriority>& priorities, cons
     }
   }
   return shape;
+}
+
+// Pay for one search per node only with at least as many pair visits.
+// The table belongs to this batch, with at most 1 MiB of costs across all workers.
+std::vector<std::vector<Cost>> batch_distances(const Graph& g, const std::vector<CasePriority>& priorities,
+                                               std::size_t cases, const std::function<void()>& checkpoint) {
+  const auto nodes = static_cast<std::size_t>(g.num_nodes());
+  if (cases < 2 || !nodes || nodes > (1U << 20) / sizeof(Cost) / nodes) return {};
+  std::size_t pairs = 0;
+  for (const auto& p : priorities)
+    for (const auto& set : p.sets)
+      if (!std::get<CentralizedTE>(set.routing).prefer_headroom) ++pairs;
+  if (pairs <= (nodes - 1) / cases) return {};
+
+  std::vector<std::vector<Cost>> distances;
+  distances.reserve(nodes);
+  for (NodeId v = 0; v < g.num_nodes(); ++v) {
+    auto& row = distances.emplace_back(detail::static_distances_from(g, v));
+    std::ranges::replace(row, kUnreachable, kDomainLimit);
+    if (checkpoint && (v + 1) % 16 == 0) checkpoint();
+  }
+  return distances;
 }
 
 // T2 admits heads on reachability, including zero-capacity edges. Share one reverse
@@ -283,7 +307,7 @@ struct Plan {
 using Plans = std::vector<Plan>;
 
 detail::T2Layout plan(const Graph& g, const CasePriority& p, Roster& roster, const Eligibility& marks, const Units& free,
-                      std::vector<Assignment>& sets, const Plan* healthy) {
+                      std::vector<Assignment>& sets, const Plan* healthy, detail::TunnelDistances distances = {}) {
   for (const auto& r : p.rows) sets[r.set].offered += r.units;
   std::vector<detail::TunnelPair> pairs;
   for (std::size_t i = 0; i < p.sets.size(); ++i) {
@@ -305,7 +329,7 @@ detail::T2Layout plan(const Graph& g, const CasePriority& p, Roster& roster, con
       std::ranges::none_of(pairs, [](const auto& pair) { return pair.count.up_to; })) {
     previous.emplace(detail::EarlierLayout{healthy->layout, healthy->free});
   }
-  return detail::t2_layout(g, pairs, free, previous ? &*previous : nullptr);
+  return detail::t2_layout(g, pairs, free, previous ? &*previous : nullptr, distances);
 }
 
 // Deletions cannot create an equal or shorter route. Preserve the whole split
@@ -400,7 +424,7 @@ Solution solve(const Graph& g, const std::vector<CasePriority>& priorities, Shap
         forward_ecmp(g, p, down, *dags, base, keep, available, free, loads, solution, start, first_case, c.costs);
       } else {
         std::vector<Assignment> sets(p.sets.size());
-        auto layout = plan(g, p, roster, marks, free, sets, base);
+        auto layout = plan(g, p, roster, marks, free, sets, base, shape.distances);
         if (capture) capture->push_back({std::move(free), {}});
         free = std::move(layout.left);
         for (std::size_t i = 0; i < sets.size(); ++i) {
@@ -724,7 +748,8 @@ void run_parts(const Graph& g, std::vector<Part>& parts, Shape shape, const std:
       job.keep = local->loads;
       job.costs = local->costs;
       const bool capture = begin == 0 && key->nodes.empty() && key->edges.empty() && key->capacities.empty();
-      local->solved = solve(g, part->priorities, {part->rows.size(), part->scopes.size()}, job, order, false, begin == 0,
+      const Shape local_shape{part->rows.size(), part->scopes.size(), false, shape.distances};
+      local->solved = solve(g, part->priorities, local_shape, job, order, false, begin == 0,
                             begin == 0 ? empty : part->healthy, capture ? &part->healthy : nullptr, &part->edges);
     });
     for (auto i = begin; i < end; ++i) {
@@ -784,7 +809,9 @@ CaseBatch place_cases(const Graph& g, const std::vector<CasePriority>& prioritie
                          std::span<const Amount> order, bool paths, std::int32_t workers,
                          const std::function<void()>& checkpoint) {
   if (workers < 1) throw std::invalid_argument("workers must be positive");
-  const auto shape = validate(g, priorities, cases, order);
+  auto shape = validate(g, priorities, cases, order);
+  const auto distances = batch_distances(g, priorities, cases.size(), checkpoint);
+  shape.distances = distances;
   CaseBatch batch;
   batch.cases.resize(cases.size());
   std::map<Amount, Maximum> maxima;

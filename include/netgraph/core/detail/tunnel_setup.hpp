@@ -79,8 +79,10 @@ struct EarlierLayout {
   const T2Layout& layout;
   std::span<const Amount> free;
 };
+// Optional all-pairs lower bounds on the intact graph, shared by a batch.
+using TunnelDistances = std::span<const std::vector<Cost>>;
 [[nodiscard]] T2Layout t2_layout(const Graph& g, std::span<const TunnelPair> pairs, std::span<const Amount> free,
-                                 const EarlierLayout* earlier = nullptr);
+                                 const EarlierLayout* earlier = nullptr, TunnelDistances distances = {});
 
 constexpr U128 wide_units(Amount value) noexcept { return {0, static_cast<std::uint64_t>(value)}; }
 

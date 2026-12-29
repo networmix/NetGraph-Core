@@ -123,7 +123,8 @@ Not scheduled. One entry per item: what it is, and why it is not scheduled or wh
   per request width. Exhaust the search before reporting insufficient bandwidth so a
   route above the cost ceiling keeps its distinct status.
 - **One native call per failure batch** — `place_cases` covers single-ended controller
-  LSPs and plain ECMP without admission. Measure other policies with mask conversion,
+  LSPs and plain ECMP without admission. Batches of T2 tunnels can share a bounded table
+  of distances for directed searches and strict cost bounds. Measure other policies with mask conversion,
   demands and results included before moving more of NetGraph's case loop into Core.
 - **Other unknown performance leads** — Use [workload measurements](design/routing-performance/measuring.md)
   to decide whether to reduce support construction or admission sweeps, return fewer

@@ -18,11 +18,13 @@
 
 #include "netgraph/core/detail/ledger_access.hpp"
 #include "netgraph/core/detail/policy_engine.hpp"
+#include "netgraph/core/detail/private_hooks.hpp"
 #include "netgraph/core/detail/tunnel_setup.hpp"
 #include "netgraph/core/evaluators.hpp"
 #include "netgraph/core/flow_ledger.hpp"
 #include "netgraph/core/flow_policy.hpp"
 #include "netgraph/core/forwarding_program.hpp"
+#include "netgraph/core/placement_cases.hpp"
 #include "netgraph/core/priority_placement.hpp"
 #include "test_utils.hpp"
 
@@ -278,6 +280,54 @@ TEST(T2Layout, ExemptEdges) {
     EXPECT_EQ(lo(r.plan->headroom_penalty), Amount {1} << 31);
     EXPECT_EQ(lo(r.plan->total_tunnel_cost), 8);
   }
+}
+
+// The older pair needs two units, so only 0-1-3 fits. Cutting its feeder
+// frees 1-3. At equal cost the direct edge wins on hops. Even a dearer edge
+// wins if the original tunnel did not fit its whole share.
+TEST(T2Batch, NewlyWideEdgeMustBeStrictlyDearerAndTheOldShareWhole) {
+  const auto routing = centralized(SourceAllocation::Equal, {}, TunnelCount {1, false});
+  for (const Cost cost : {1, 2, 3}) {
+    const auto g = ordered(4, {{0, 1, 2, 1}, {1, 2, 1, 1}, {1, 3, 2, cost}, {2, 3, 1, 1}});
+    for (const Amount offer : {1, 2}) {
+      const CasePriority older {{{{0}, {3}, routing}}, {{0, 0, 2}}};
+      const CasePriority later {{{{1}, {3}, routing}}, {{0, 0, offer}}};
+      std::vector<PlacementCase> jobs(3);
+      jobs[1].edges = jobs[2].edges = {0};
+#if NETGRAPH_CORE_PRIVATE_HOOKS
+      detail::earlier_turns.store(0);
+#endif
+      const auto out = place_cases(*g, {older, later}, jobs, Amounts{0, 1, 2, 3}, true, 2);
+      EXPECT_EQ(out.cases[0].paths, (Edges{0, 2, 1, 3}));
+      const bool reuse = cost > 2 && offer == 1;
+      for (const auto i : {1, 2}) {
+        EXPECT_EQ(out.cases[i].paths, (reuse ? Edges{1, 3} : Edges{2}));
+        EXPECT_EQ(out.cases[i].totals.back()[1], offer);
+      }
+#if NETGRAPH_CORE_PRIVATE_HOOKS
+      EXPECT_EQ(detail::earlier_turns.load(), reuse ? 2U : 0U);
+#endif
+    }
+  }
+}
+
+TEST(T2Batch, EqualQueueCostsSettleBothSuffixesBeforeChoosingTheFirstEdge) {
+  // Both two-hop paths cost three. The first edge leads to the dearer
+  // suffix. Node 4 can reach the tail but has no prefix from the head.
+  const auto g = ordered(5, {{0, 1, 1, 1}, {0, 2, 1, 2}, {1, 3, 1, 2}, {2, 3, 1, 1}, {4, 3, 1, kL62 - 7}});
+  const auto routing = centralized(SourceAllocation::Equal, {}, TunnelCount {1, false});
+  const CasePriority priority {{{{0}, {3}, routing}}, {{0, 0, 1}}};
+  std::vector<PlacementCase> jobs(5);
+  jobs[1].edges = {2};
+  jobs[2].edges = {3};
+  jobs[3].edges = {0, 1};
+  jobs[4].edges = {4};
+  const auto out = place_cases(*g, {priority}, jobs, Amounts{0, 1, 2, 3, 4}, true, 4);
+  EXPECT_EQ(out.cases[0].paths, (Edges{0, 2}));
+  EXPECT_EQ(out.cases[1].paths, (Edges{1, 3}));
+  EXPECT_EQ(out.cases[2].paths, (Edges{0, 2}));
+  EXPECT_TRUE(out.cases[3].paths.empty());
+  EXPECT_EQ(out.cases[4].paths, (Edges{0, 2}));
 }
 
 // ---------------------------------------------------------------- up to L

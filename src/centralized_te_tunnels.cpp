@@ -19,7 +19,8 @@
   lexicographically. Each is a sum of nonnegative prices and the last one grows by 1 per edge, so
   labels grow strictly and the walk from the head may take, at each node, the smallest EdgeId whose
   prices close the labels exactly. An edge that leaves a destination is not used: a path stops at the
-  first destination that it meets.
+  first destination that it meets. In batches the queue can use the distance from the head on
+  the intact graph as a potential. This changes neither the labels nor the choice of a tight edge.
 
   A pair repeats its last path without a search if the share is the same and still fits: V only
   falls, so the edges that fit were already fitting then and the least path among them is the same.
@@ -29,7 +30,9 @@
   V is known for both at each of them. A pair whose count has not changed has the same share. If W
   units were planned then, on a path that still has them, the result is the same unless some edge
   has gained room that counts: then a path that was too narrow for W, or for more than W if the
-  share did not fit whole, may be open now. With the headroom price, V must be the same on all edges.
+  share did not fit whole, may be open now. For a whole unmarked share a newly wide edge can
+  be ruled out if every path through it costs strictly more. With the headroom price, V must
+  be the same on all edges.
 
   Counts "up to": such pairs start at one tunnel. After each layout, every pair below its limit that
   has less planned than its design, or whose tunnels use marked edges, gets one more, and the whole
@@ -92,18 +95,40 @@ std::uint64_t headroom_price(const Graph& g, std::size_t e, Amount left, Amount 
 // The searches of one layout. Per-node state is stamped, so a search touches only what it reaches.
 class PathSearch {
 public:
-  explicit PathSearch(const Graph& graph)
-      : g_(graph), labels_(nodes()), widths_(nodes(), 0), seen_(nodes(), 0), done_(nodes(), 0), end_(nodes(), 0) {}
+  PathSearch(const Graph& graph, TunnelDistances distances)
+      : g_(graph), labels_(nodes()), widths_(nodes(), 0), seen_(nodes(), 0), done_(nodes(), 0), end_(nodes(), 0),
+        distances_(distances) {}
+
+  // Any newly possible path uses some newly wide edge. Equality can win
+  // on hop count or EdgeId. Compare by subtraction to avoid adding three costs.
+  bool costlier(const TunnelPair& pair, std::size_t e, Cost budget) const {
+    if (distances_.empty() || pair.destinations.size() != 1) return false;
+    const auto prefix = distances_[index(pair.head)][index(g_.edge_sources()[e])];
+    if (prefix > budget) return true;
+    budget -= prefix;
+    const auto cost = g_.edge_costs()[e];
+    return cost > budget ||
+           distances_[index(g_.edge_destinations()[e])][index(pair.destinations.front())] > budget - cost;
+  }
 
   // The least path of the pair over the edges with left >= width.
   std::optional<FoundPath> least(const TunnelPair& pair, std::span<const Amount> left, Amount width, bool marks) {
     start(pair);
+    // Reverse A*: the physical distance from the head is consistent
+    // under cuts. On a tight edge even equal queue costs put the shorter
+    // suffix first by hop count. Reconstruction uses the original labels.
+    const bool directed = !distances_.empty() && !marks && !pair.prefer_headroom;
+    const auto key = [&](Label label, NodeId u) {
+      // A simple path costs < 2^62, an unreachable prefix is capped at 2^62.
+      if (directed) label.cost += distances_[index(pair.head)][index(u)];
+      return label;
+    };
     using Entry = std::pair<Label, NodeId>;
     std::priority_queue<Entry, std::vector<Entry>, std::greater<>> queue;
     for (NodeId d : pair.destinations) {
       if (!mark_seen(d)) continue;
       labels_[index(d)] = {};
-      queue.push({{}, d});
+      queue.push({key({}, d), d});
     }
     const auto price = [&](EdgeId e) {
       const auto i = static_cast<std::size_t>(e);
@@ -111,9 +136,10 @@ public:
                     pair.prefer_headroom ? headroom_price(g_, i, left[i], width) : 0, 1};
     };
     while (!queue.empty()) {
-      const auto [label, v] = queue.top();
+      const auto v = queue.top().second;
       queue.pop();
       if (done_[index(v)] == turn_) continue;
+      const auto label = labels_[index(v)];
       done_[index(v)] = turn_;
       if (v == pair.head) break;
       for_edges_into(pair, v, [&](EdgeId e, NodeId u) {
@@ -121,7 +147,7 @@ public:
         const auto next = label + price(e);
         if (!mark_seen(u) && !(next < labels_[index(u)])) return;
         labels_[index(u)] = next;
-        queue.push({next, u});
+        queue.push({key(next, u), u});
       });
     }
     if (done_[index(pair.head)] != turn_) return std::nullopt;
@@ -226,6 +252,7 @@ private:
   std::vector<Label> labels_;
   std::vector<Amount> widths_;
   std::vector<std::uint64_t> seen_, done_, end_;
+  TunnelDistances distances_;
 };
 
 // What a layout leaves open for one pair.
@@ -271,7 +298,7 @@ public:
 
   // The tunnel j of pair i if the search for it would give the same again, else nullptr.
   const TunnelSetupResult* same(const TunnelPair& pair, std::size_t i, std::int64_t j, std::int64_t count, Amount share,
-                                std::span<const Amount> left) {
+                                std::span<const Amount> left, const PathSearch& search, bool marks) {
     if (layout_ == nullptr) return nullptr;
     const auto& layout = layout_->pairs[i];
     if (std::ssize(layout.tunnels) != count) return nullptr;
@@ -288,11 +315,14 @@ public:
         changed_.pop_back();
         continue;
       }
-      if (pair.prefer_headroom || (left_[e] < enough && left[e] >= width && left[e] > left_[e])) return nullptr;
+      if (pair.prefer_headroom) return nullptr;
+      if (left_[e] < enough && left[e] >= width && left[e] > left_[e]) {
+        if (marks || width == 0 || width != share || !search.costlier(pair, e, old.path_cost)) return nullptr;
+      }
       ++k;
     }
-    // A cut can remove even an edge used at width zero. No new edge
-    // becomes eligible. Price changes under headroom were excluded above.
+    // A cut can remove even an edge used at width zero. Any newly wide edge
+    // is too costly. Price changes under headroom were excluded above.
     const bool fits = std::ranges::all_of(old.edges, [&](EdgeId e) {
       return (!pair.eligibility || pair.eligibility->allows_edge(e)) && left[static_cast<std::size_t>(e)] >= width;
     });
@@ -361,7 +391,7 @@ Attempt lay(const Graph& g, PathSearch& search, std::span<const TunnelPair> pair
       if (same && !before.shrunk && !pair.prefer_headroom && fits(to.tunnels[before.slot].edges, share)) {
         const auto& old = to.tunnels[before.slot];
         path = FoundPath {old.edges, old.path_cost};
-      } else if (const auto* old = earlier.same(pair, i, j, counts[i], share, left)) {
+      } else if (const auto* old = earlier.same(pair, i, j, counts[i], share, left, search, pair_marks)) {
 #if NETGRAPH_CORE_PRIVATE_HOOKS
         earlier_turns.fetch_add(1, std::memory_order_relaxed);
 #endif
@@ -460,9 +490,9 @@ Attempt grow(const Graph& g, PathSearch& search, std::span<const TunnelPair> pai
 } // namespace
 
 T2Layout t2_layout(const Graph& g, std::span<const TunnelPair> pairs, std::span<const Amount> free,
-                   const EarlierLayout* earlier) {
+                   const EarlierLayout* earlier, TunnelDistances distances) {
   if (pairs.empty()) return {{}, {free.begin(), free.end()}};
-  PathSearch search(g);
+  PathSearch search(g, distances);
   const bool marks = std::ranges::any_of(pairs, [](const TunnelPair& p) { return p.last_resort != nullptr; });
   auto chosen = grow(g, search, pairs, free, marks, earlier);
   if (marks && std::ranges::any_of(chosen.shortages, &Shortage::short_of_design)) {

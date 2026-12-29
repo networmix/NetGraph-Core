@@ -24,6 +24,7 @@ release.
 
 ### Changed
 
+- **Controller LSP batches** in `place_cases` can share distances on the intact graph to guide path searches and rule out more expensive alternatives after failures. Equal-cost alternatives still compete under the same tie rules.
 - **Admission on shared tunnels** is faster when links are full and each claim uses one source and one T2 or Pinned set with a single head. The speedup also applies when a failure cuts off a head. Results are unchanged.
 - **Tunnels of a controller**: **BREAKING** `CentralizedTE` with a tunnel count now lays tunnels in rounds. Each head in turn lays its next tunnel for an equal share of its design demand, on the cheapest path that has this much left after the tunnels before it. If the share fits nowhere, the tunnel is planned with the largest bandwidth that fits. Before, all tunnels of all heads had one common size, which the weakest head limited, and equal tunnels could stay on a link that was too narrow for them while another path had room. For example, with links of 4 and 10, four tunnels and a demand of 16, the tunnels were planned with 3 each and are now planned with 4, 4, 4 and 2. See [tunnels of a controller](https://github.com/networmix/NetGraph-Core/blob/v0.16.0/docs/semantics.md#t2-tunnels-of-a-controller).
 - **`TunnelCount(limit, up_to=True)`**: **BREAKING** Every head now gets its own count. It starts with one tunnel, and heads whose shares do not fit get more, up to the limit. Before, all heads had the same count.
