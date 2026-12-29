@@ -1550,9 +1550,9 @@ with the same capacity division as `replay_forwarding`. A route program represen
 reach a destination and omits branches that cannot reach it. An installed table can contain
 those branches. Traffic uses capacity on every edge it traverses before a local drop.
 
-Each table has five integer columns `(nodes, offsets, edges, successors, reasons)`.
-`nodes` gives the caller's node identifier at each vertex, in topological order. Its
-`offsets` start with zero and give the branch ranges as `offsets[v]:offsets[v + 1]`.
+Each table has five signed 32-bit integer columns `(nodes, offsets, edges, successors, reasons)`.
+`nodes` gives the caller's nonnegative node identifier at each vertex, in topological order.
+`offsets` starts with zero and gives the branch ranges as `offsets[v]:offsets[v + 1]`.
 A vertex without branches delivers. At other vertices, whole units are divided equally among
 the branches, with the first branches taking the remainder.
 
@@ -1562,8 +1562,11 @@ the branches, with the first branches taking the remainder.
   direction on which the units were offered, or `-1` for a drop at the node itself.
   Such branches consume no capacity.
 
-A demand is `(program, source_position, priority, units)`, with positions numbered from
-zero. Amounts and capacities are in `[0, 2^62)`. Lower numeric priorities take precedence.
+A demand has four integers `(program, source_position, priority, units)`. Positions are numbered
+from zero. The source position is a signed 32-bit integer and the priority a signed 64-bit integer.
+Amounts and capacities are in `[0, 2^62)`. A program record with a different number of columns or
+a demand record with a different number of integers raises `TypeError` in Python.
+Lower numeric priorities take precedence.
 Within a priority, full edges divide their capacity by highest averages, with ties in
 demand input order.
 
