@@ -524,3 +524,47 @@ def test_twins_with_a_cut_in_the_first_case_and_a_late_repetition():
         split = solve(False, count)
         for name in FIELDS - {"paths", "tunnels"}:
             np.testing.assert_equal(getattr(split, name), getattr(whole, name))
+
+
+@pytest.mark.parametrize("idle_edge", [False, True])
+def test_idle_nodes_preserve_twins_and_zero_load_ties(idle_edge):
+    import _netgraph_core as ext
+    from private_hooks import HOOKS
+
+    size = 8
+    n = size + int(idle_edge)
+    g = ngc.Graph(
+        2 * size + 2,
+        list(range(0, 2 * n, 2)),
+        list(range(1, 2 * n, 2)),
+        [10] * n,
+        [1] * n,
+        1.0,
+    )
+    pairs = sets(g, [(2 * i, 2 * i + 1) for i in range(size)])
+    p = [(pairs, [x for i in range(size) for x in (i, 0, 0)])]
+    edges = [x for i in range(size) for x in (i + 1, i)]
+    jobs = (
+        [0] * (size + 3),
+        [size + 1, 2 * size],
+        edges,
+        [],
+        [],
+        [size + 2, size, 1] if idle_edge else [],
+    )
+
+    def solve(paths):
+        return ngc.place_lsp_cases(
+            g, p, jobs, order=list(reversed(range(n))), paths=paths
+        )
+
+    whole = solve(True)
+    if HOOKS:
+        ext._take_lsp_counts()
+    split = solve(False)
+    if HOOKS:
+        # Only the uncut and cut active layouts. An idle edge has three
+        # availability states of its own, without any controller turns.
+        assert ext._take_lsp_counts()[0] == (5 if idle_edge else 2)
+    for name in FIELDS - {"paths", "tunnels"}:
+        np.testing.assert_equal(getattr(split, name), getattr(whole, name))

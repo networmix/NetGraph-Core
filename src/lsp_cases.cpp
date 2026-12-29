@@ -490,7 +490,8 @@ void translate(LspCase& c, const Part& from, const Part& to) {
   for (auto& item : c.capacities) item.first = to.edges[position(from.edges, item.first)];
 }
 
-// Idle edges can participate in a zero-load tie. Assign their parts to part 0.
+// Keep idle components together, separate from the active signatures.
+// Their edges can still participate in a zero-load tie.
 std::vector<Part> split(const Graph& g, const std::vector<LspPriority>& priorities,
                         const std::vector<LspCase>& cases, std::span<const Amount> order) {
   if (cases.size() < 2 || std::ranges::any_of(cases, [](const auto& job) { return !job.marked.empty(); })) return {};
@@ -504,17 +505,18 @@ std::vector<Part> split(const Graph& g, const std::vector<LspPriority>& prioriti
   for (const auto& priority : priorities)
     for (const auto& set : priority.sets) active.try_emplace(ids.find(set.sources.front()), active.size());
   if (active.size() < 2) return {};
-  std::vector<Part> parts(active.size());
+  std::vector<Part> parts(active.size() + 1);
   auto owner = [&](NodeId node) {
     const auto it = active.find(ids.find(node));
-    return it == active.end() ? std::size_t{0} : it->second;
+    return it == active.end() ? active.size() : it->second;
   };
   for (NodeId v = 0; v < g.num_nodes(); ++v) parts[owner(v)].nodes.push_back(v);
+  if (parts.back().nodes.empty()) parts.pop_back();
   auto edge_owner = [&](EdgeId e) { return owner(g.edge_sources()[e]); };
   for (EdgeId e = 0; e < g.num_edges(); ++e) parts[edge_owner(e)].edges.push_back(e);
   std::size_t row = 0;
   for (const auto& priority : priorities) {
-    for (auto& part : parts) part.priorities.emplace_back();
+    for (std::size_t p = 0; p < active.size(); ++p) parts[p].priorities.emplace_back();
     // Map each global set to its component and local turn within the priority.
     std::vector<std::pair<std::size_t, std::size_t>> index;
     for (const auto& set : priority.sets) {
@@ -630,8 +632,10 @@ void run_parts(const Graph& g, std::vector<Part>& parts, Shape shape, const std:
     Local* local;
   };
   std::vector<Work> jobs;
-  for (auto& part : parts)
+  for (auto& part : parts) {
+    if (part.priorities.empty() && part.edges.empty()) continue;
     for (auto& [key, local] : part.jobs) jobs.push_back({&part, &key, &local});
+  }
   std::ranges::sort(jobs, {}, [](const Work& w) { return w.local->first; });
   const Plans empty;
   std::size_t next = 0;
