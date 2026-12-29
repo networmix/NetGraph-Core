@@ -14,21 +14,8 @@ failure by a unit for each tunnel. If you compare results across versions, calcu
 NetGraph 0.29.0 requires `netgraph-core>=0.15.0,<0.16`, so upgrade NetGraph to 0.30.0 together with this
 release.
 
-### Added
-
-- [`lay_lsp_parts`](docs/semantics.md#a-round-of-local-controller-layouts) lays independent controller installations together. Each uses its own measured traffic and earlier loads.
-- [`place_cases`](docs/semantics.md#a-batch-of-placements) solves failure cases
-  together for ECMP and controller LSPs without admission, or for single-source,
-  single-destination controlled TE at every priority. Controlled TE uses the same
-  turns as `place_priority` and reports units refused for lack of a route or capacity.
-  Callers can retain loads for selected cases, including ties at the largest loss.
-  Python defaults to one worker. Controlled TE uses at most eight, subject to the
-  requested limit and the estimated memory needed for the flows.
-
 ### Changed
 
-- **ECMP batches** in `place_cases` can update full loads from the intact network after a failure. Flows that reach the same overloaded direction still share its capacity in demand order.
-- **Controller LSP batches** in `place_cases` can share distances on the intact graph to guide path searches and rule out more expensive alternatives after failures. Equal-cost alternatives still compete under the same tie rules.
 - **Admission on shared tunnels** is faster when links are full and each claim uses one source and one T2 or Pinned set with a single head. The speedup also applies when a failure cuts off a head. Results are unchanged.
 - **Tunnels of a controller**: **BREAKING** `CentralizedTE` with a tunnel count now lays tunnels in rounds. Each head in turn lays its next tunnel for an equal share of its design demand, on the cheapest path that has this much left after the tunnels before it. If the share fits nowhere, the tunnel is planned with the largest bandwidth that fits. Before, all tunnels of all heads had one common size, which the weakest head limited, and equal tunnels could stay on a link that was too narrow for them while another path had room. For example, with links of 4 and 10, four tunnels and a demand of 16, the tunnels were planned with 3 each and are now planned with 4, 4, 4 and 2. See [tunnels of a controller](https://github.com/networmix/NetGraph-Core/blob/v0.16.0/docs/semantics.md#t2-tunnels-of-a-controller).
 - **`TunnelCount(limit, up_to=True)`**: **BREAKING** Every head now gets its own count. It starts with one tunnel, and heads whose shares do not fit get more, up to the limit. Before, all heads had the same count.
@@ -42,18 +29,20 @@ release.
 - **Paths of a controller without a tunnel count**: **BREAKING** When `CentralizedTE` cuts its flow into paths, it now follows links to the lowest next node ID first, and parallel links in the order of your input. Before, links of lower cost came first. This decides which links fail together, so delivery after a failure can change. For example, two paths cross the parallel links `a1` and `a2` and then `b1` and `b2`, and `a1` costs more than `a2`. The paths used to be `a1` with `b2` and `a2` with `b1`, and are now `a1` with `b1` and `a2` with `b2`. With an offer of 10 units, losing `a1` and `b1` used to stop all traffic and now leaves 5 units, while losing `a1` and `b2` used to leave 5 units and now stops all traffic. See [CentralizedTE](https://github.com/networmix/NetGraph-Core/blob/v0.16.0/docs/semantics.md#centralizedte).
 - **Search in Python**: **BREAKING** `SpfOptions` no longer has `min_residual`. To leave out edges with little free capacity, set their entries in `residual` to zero.
 - **Graph in Python**: **BREAKING** `Graph.max_edge_cost` and `Graph.edge_cost_gcd` are gone. Calculate them from the costs that you pass to `Graph`.
-- **`ForwardingConvergenceError`**: **BREAKING** This exception is now a `RuntimeError` and no longer a `ValueError`, because the input is valid. Code that catches `ValueError` for it has to name the new class. In C++ it derives from `std::runtime_error`.
+- **`ForwardingConvergenceError`**: **BREAKING** This exception is now a `RuntimeError` and no longer a `ValueError`, because the input is valid. Code that catches `ValueError` for it has to name the new class. Its `reason` is `"period-2"` for alternating states or `"round-limit"` when the rounds run out, and `edges` lists the edges of the cycle whose losses did not settle. In C++ it derives from `std::runtime_error`, and its constructor takes a `ForwardingConvergenceReason` first and the edges second.
 - **Replay in C++**: **BREAKING** To use the capacities of the graph, pass `std::nullopt` to `replay_forwarding` in place of an empty span. The overload for a braced list is gone, so put the rows into a `std::vector<ForwardingReplay>`.
 - **Tunnel plans in C++**: **BREAKING** `design_demand` of `TunnelPlan` holds its amount as `Counter128`.
 - **Replay of shared LSP sets**: When a replay is refused because several claims compete for a link behind a shared tunnel, the exception is now a `ContendedThroughTailError`. It is still a `ValueError`, and its `edge` and `claims` name the link and the ranks of the claims.
 
 ### Added
 
+- **Many failure cases in one call**: [`place_cases`](docs/semantics.md#a-batch-of-placements) places the same priorities under many failures. It takes ECMP and the LSPs of a controller without admission, and controlled TE for claims with one source and one destination, with the same turns as `place_priority`. It reports the units refused for lack of a route or of capacity, and can keep the loads of chosen cases, including all that tie for the largest loss. By default it uses one thread. For controlled TE it uses at most eight, and fewer if the flows need much memory.
+- **Independent layouts in one call**: [`lay_lsp_parts`](docs/semantics.md#a-round-of-local-controller-layouts) lays the LSPs of several independent controllers, each for its own measured traffic and beside the older loads on its links.
+- **Replay of your own forwarding tables**: [`replay_installed`](docs/semantics.md#installed-forwarding-replay) sends demands over tables that you supply and shares full links as `replay_forwarding` does. The tables may contain branches that end in a drop.
 - **Plans across priorities**: `PriorityPlacement.plannable` is the bandwidth that the LSP sets of a controller have left for the next priority to plan on. It counts their plans and not the traffic that they carry. Pass it to `place_priority` as `plannable`.
 - **`designs` of `place_priority`**: gives an LSP set of a controller another demand to plan for than the sum of the offers that may use it.
 - **`place_lsp_sets`**: lays the LSP sets of a controller for given designs, without claims.
 - **LSP sets with laid tunnels**: an `LspSet` with `Pinned` routing sends claims over tunnels that were laid before, and `PriorityPlacement.lsp_programs` has the tunnels of each set. The claims share them like those of any other set.
-- **`ForwardingConvergenceError`**: `reason` is `"period-2"` for alternating states or `"round-limit"` when the rounds run out. `edges` lists the edges of the cycle whose losses did not settle. The C++ constructor takes a `ForwardingConvergenceReason` first and the edges second.
 
 ### Fixed
 
