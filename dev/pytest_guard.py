@@ -232,7 +232,10 @@ EXPECTED_OFF_SKIPS = [
         "tests/py/test_distributed_te.py::test_t1_getters_survive_python_allocation_failures[p.records()]"
     ),
     (
-        "tests/py/test_distributed_te.py::test_t1_getters_survive_python_allocation_failures[r.plan.design_by_head]"
+        "tests/py/test_distributed_te.py::test_t1_getters_survive_python_allocation_failures[r.plan.by_head]"
+    ),
+    (
+        "tests/py/test_distributed_te.py::test_t1_getters_survive_python_allocation_failures[r.plan.by_head[0].design_demand]"
     ),
     "tests/py/test_distributed_te.py::test_t1_getters_survive_python_allocation_failures[r.plan]",
     (
@@ -269,13 +272,13 @@ EXPECTED_OFF_SKIPS = [
         "tests/py/test_centralized_te_tunnels.py::test_t2_getters_survive_python_allocation_failures[type(r).__repr__(r)]"
     ),
     (
-        "tests/py/test_centralized_te_tunnels.py::test_t2_getters_survive_python_allocation_failures[r.plan.max_fractional_bandwidth_per_tunnel]"
+        "tests/py/test_centralized_te_tunnels.py::test_t2_getters_survive_python_allocation_failures[r.plan.by_head]"
     ),
     (
         "tests/py/test_centralized_te_tunnels.py::test_t2_getters_survive_python_allocation_failures[r.plan.headroom_penalty]"
     ),
     (
-        "tests/py/test_centralized_te_tunnels.py::test_t2_getters_survive_python_allocation_failures[r.plan.heads_with_capacity]"
+        "tests/py/test_centralized_te_tunnels.py::test_t2_getters_survive_python_allocation_failures[r.plan.by_head[0].design_demand]"
     ),
     (
         "tests/py/test_centralized_te_tunnels.py::test_t2_getters_survive_python_allocation_failures[r.plan.total_tunnel_cost]"
