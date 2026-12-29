@@ -827,7 +827,8 @@ if __name__ != "__main__":
     def check(name, proc, rows, started):
         """The checks of one scenario's rows."""
         reached = [r for r in rows if r["k"] is not None and r["hit"]]
-        for row in reached:
+        for k, row in enumerate(reached):
+            assert row["k"] == k and row["seen"] > k, row
             if row["error"] is None:
                 # std::stable_partition's optional nothrow buffer may fail and fall back.
                 # Absorption is valid only with exactly the reference result and state.
@@ -853,7 +854,11 @@ if __name__ != "__main__":
         assert done["error"] is None, done
         assert done["value_ok"], done
         assert done["state_ok"], done
-        assert done["seen"] == len(reached), done
+        # A result's address selects a pybind11 registry shard on free-threaded
+        # Python. Growing its bucket table can cost an allocation on one attempt
+        # but not the next. Every index of the completing call must have been hit.
+        assert not done["hit"] and done["k"] == started == len(reached), done
+        assert FEW.get(name, 10) <= done["seen"] <= done["k"], done
         for row in reached:
             if row["error"] is None:
                 # A successful fallback holds exactly the result's native allocations,
@@ -894,6 +899,21 @@ if __name__ != "__main__":
             }
         )
         check("fallback", proc, rows, 10)
+        # One more allocation failed than the completing call needed. Keep
+        # checking that extra attempt, and reject gaps and an untested tail.
+        extra = dict(rows[1], k=10, seen=11)
+        varied = [*rows[:-1], extra, dict(rows[-1], k=11)]
+        check("fallback", proc, varied, 11)
+        for index, field, wrong in (
+            (-2, "state_ok", False),
+            (-2, "k", 9),
+            (-2, "seen", 10),
+            (-1, "seen", 12),
+        ):
+            broken = [dict(row) for row in varied]
+            broken[index][field] = wrong
+            with pytest.raises(AssertionError):
+                check("fallback", proc, broken, 11)
         for field, wrong in (("value_ok", False), ("state_ok", False), ("live", 4)):
             corrupted = [dict(row) for row in rows]
             corrupted[0][field] = wrong
@@ -978,7 +998,7 @@ if __name__ != "__main__":
         # result, raises another exception, leaks native allocations or changes the state;
         # one that crashes, outlasts its sweep, or exits with status 0 after a failure;
         # one with fewer allocations than the floor; and one whose completing call raises,
-        # returns another value or state, makes fewer allocations than failed before it, or returns
+        # returns another value or state, makes no allocations despite the floor, or returns
         # a plain value in place of its result.
         attempts = (
             'assert len(reached) == len(rows) - 1, f"{name}: {len(reached)} attempts"'
@@ -1001,7 +1021,10 @@ if __name__ != "__main__":
             ("control.raises_when_done", 'assert done["error"] is None, done'),
             ("control.other_value", 'assert done["value_ok"], done'),
             ("control.other_state", 'assert done["state_ok"], done'),
-            ("control.fewer_allocations", 'assert done["seen"] == len(reached), done'),
+            (
+                "control.fewer_allocations",
+                'assert FEW.get(name, 10) <= done["seen"] <= done["k"], done',
+            ),
             ("control.discards", 'assert done["value_ok"], done'),
         ):
             proc, rows, started = run_child(name)
