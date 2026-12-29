@@ -122,9 +122,9 @@ Not scheduled. One entry per item: what it is, and why it is not scheduled or wh
   reverse-distance potential across its attempts. Track unreachable nodes separately
   per request width. Exhaust the search before reporting insufficient bandwidth so a
   route above the cost ceiling keeps its distinct status.
-- **One native call per failure batch** — Move NetGraph's case loop into Core if work
-  under the interpreter lock limits parallel runs. Include conversion of masks,
-  demands and results when timing the full command.
+- **One native call per failure batch** — `place_cases` covers single-ended controller
+  LSPs and plain ECMP without admission. Measure other policies with mask conversion,
+  demands and results included before moving more of NetGraph's case loop into Core.
 - **Other unknown performance leads** — Use [workload measurements](design/routing-performance/measuring.md)
   to decide whether to reduce support construction or admission sweeps, return fewer
   failure fields, reuse workers, offer columnar results, specialize search queues,

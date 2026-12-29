@@ -2458,11 +2458,11 @@ If a claim's sources are pooled behind one artificial node, `synthetic_ingress` 
 that node to the physical sources. This works with LSP sets and with a pinned tunnel program, whose
 tunnels must all start on these edges.
 
-### A batch of controller placements
+### A batch of placements
 
-Use `place_lsp_cases(graph, priorities, cases, *, order, loads=None, paths=False, costs=False, workers=1)` for the
+Use `place_cases(graph, priorities, cases, *, order, loads=None, paths=False, costs=False, workers=1)` for the
 same traffic under many failures. Pass a positive worker count to solve independent cases in parallel.
-Controls, ties and errors follow input order. Each priority is a pair of LSP sets in planning order
+Controls, ties and errors follow input order. For controller LSPs each priority is a pair of sets in planning order
 and a flat sequence of triples (set index within this priority, scope index, offered units)
 in sharing order. Give priorities from highest to lowest, number scopes from zero and
 keep the sum of all offers below 2^62. Each set has one physical head and one distinct
@@ -2470,6 +2470,15 @@ tail, a T2 controller without support or weights, and optionally an eligibility 
 Rows sharing a set take consecutive turns over its working tunnels. All offers are sent
 without admission. Older plans reduce planning capacity and actual flows reduce service
 capacity.
+
+For plain ECMP pass `(None, rows)` instead. Each group of four integers in `rows`
+gives a source, distinct destination, scope index and offered units, in sharing
+order. All shortest paths, including parallel edges, split traffic equally.
+The routes use the live graph regardless of remaining bandwidth. Last-resort
+marks affect LSPs only. ECMP consumes the actual traffic on each edge for
+both planning and service. All rows of a priority share overloaded edges at
+once, with earlier rows winning ties. For example, on a single edge 0 → 1 of
+capacity 5, `[(None, [0, 1, 1, 4, 0, 1, 0, 4])]` delivers 3 and 2, in that order.
 
 The six integer sequences in `cases` give one control index per case and five flat lists
 of changes. Give pairs (case, node) for failed nodes, then pairs (case, edge) for failed
@@ -2479,7 +2488,7 @@ in each case. Zero cuts an edge. Use a separate graph for a partial reduction wi
 headroom pricing. Give one tie rank per edge in `order`. Smaller ranks win, then the
 lower edge index.
 
-The returned `LspCaseColumns` has named, read-only int64 matrices. In `answer.index`, each case has four references into
+The returned `CaseColumns` has named, read-only int64 matrices. In `answer.index`, each case has four references into
 `values` for delivery, source drops, edge drops and excused units in concatenated row
 order. A control refers to itself in the input and has its own full columns. A later
 case may refer to a column of that control with -2. An unavailable reading is -1.
@@ -2509,7 +2518,7 @@ once and include only positive units from strictly older priorities. Give their
 cumulative measured amount at each priority. The controller also subtracts the
 tunnels it has planned at older priorities. The result gives the paths of working
 tunnels as edge IDs, by part, set in concatenated priority order and tunnel number.
-Use the same single-ended sets as in `place_lsp_cases`. Each part chooses its own
+Use the same single-ended sets as in `place_cases`. Each part chooses its own
 counts for `up_to`.
 
 ## The shortest-path cache
@@ -2818,7 +2827,7 @@ namespace `netgraph::core`.
 | `flow_record.hpp` | `FlowId`, `Counter128`, `FlowRecord` |
 | `flow_ledger.hpp` | `FlowLedger` |
 | `flow_policy.hpp` | `FlowPolicy`, its configuration and result types, `Termination`, `ForwardingConvergenceError`; `apply_actions`, `BatchMode`, `Place`, `Replace`, `Forward`, `Action` |
-| `lsp_cases.hpp` | `LspOffer`, `LspPriority`, `LspCase`, `LspCaseResult`, `LspBatch`, `place_lsp_cases`, `LspPart`, `LspPaths`, `lay_lsp_parts` |
+| `placement_cases.hpp` | `CaseOffer`, `CasePriority`, `PlacementCase`, `CaseResult`, `CaseBatch`, `place_cases`, `LspPart`, `LspPaths`, `lay_lsp_parts` |
 | `priority_placement.hpp` | `ClaimId`, `LspSetId`, `Claim`, `LspSet`, `PriorityPlacement`, `place_priority`, `PlacedLspSet`, `LspSetPlacement`, `place_lsp_sets` |
 | `forwarding_replay.hpp` | `ForwardingReplay`, `ForwardingDelivery`, `replay_forwarding`, `ContendedThroughTailError` |
 | `shortest_path_cache.hpp` | `ShortestPathCache`, `ShortestPathCacheMiss` |

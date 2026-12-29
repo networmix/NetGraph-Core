@@ -68,13 +68,13 @@ __all__: list[str] = [
     "ForwardingDelivery",
     "replay_forwarding",
     "Claim",
-    "LspCaseColumns",
+    "CaseColumns",
     "LspSet",
     "PlacedLspSet",
     "LspSetPlacement",
     "PriorityPlacement",
     "lay_lsp_parts",
-    "place_lsp_cases",
+    "place_cases",
     "place_lsp_sets",
     "place_priority",
     "AbsoluteCost",
@@ -2153,9 +2153,9 @@ class LspSetPlacement:
         The PlacedLspSet of each set by rank (read-only).
         """
 
-class LspCaseColumns:
+class CaseColumns:
     """
-    Read-only matrices and failed cases of a controller batch.
+    Read-only matrices and failed cases of a placement batch.
     """
 
     def __init__(self, _no_public_constructor: typing.Never, /) -> None: ...
@@ -3063,11 +3063,11 @@ def lay_lsp_parts(
     Returns live paths by part and set in concatenated priority order.
     """
 
-def place_lsp_cases(
+def place_cases(
     graph: Graph,
     priorities: collections.abc.Sequence[
         tuple[
-            collections.abc.Sequence[LspSet],
+            collections.abc.Sequence[LspSet] | None,
             collections.abc.Sequence[typing.SupportsIndex]
             | numpy.typing.NDArray[numpy.integer],
         ]
@@ -3101,10 +3101,11 @@ def place_lsp_cases(
     paths: bool = False,
     costs: bool = False,
     workers: typing.SupportsIndex = 1,
-) -> LspCaseColumns:
+) -> CaseColumns:
     """
-    Lay single-ended controller sets for a batch of failures and share overloaded links.
-    Priorities contain sets and flat (set, scope, units) triples. Cases contain controls,
+    Place single-ended priorities under failures and share overloaded links.
+    Each priority is (sets, flat set/scope/units triples) for controller LSPs or
+    (None, flat source/destination/scope/units groups) for ECMP. Cases contain controls,
     flat (case, index) pairs for nodes, edges, marks and excused nodes, then flat capacity
     triples (case, edge, units). See docs/semantics.md for output columns and selection.
     """

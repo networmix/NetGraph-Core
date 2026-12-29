@@ -1,5 +1,5 @@
 // Plan on the residual of older plans. Forward on the residual of older deliveries.
-#include "netgraph/core/lsp_cases.hpp"
+#include "netgraph/core/placement_cases.hpp"
 
 #include <algorithm>
 #include <map>
@@ -12,6 +12,8 @@
 
 #include "netgraph/core/detail/graph_access.hpp"
 #include "netgraph/core/detail/parallel.hpp"
+#include "netgraph/core/detail/program_data.hpp"
+#include "netgraph/core/shortest_path_cache.hpp"
 #include "netgraph/core/detail/private_hooks.hpp"
 #include "netgraph/core/detail/tunnel_setup.hpp"
 #include "netgraph/core/route_structures.hpp"
@@ -29,9 +31,10 @@ using Readings = std::array<Units, 4>;
 
 struct Shape {
   std::size_t rows{}, scopes{};
+  bool ecmp{};
 };
 
-Shape validate(const Graph& g, const std::vector<LspPriority>& priorities, const std::vector<LspCase>& cases,
+Shape validate(const Graph& g, const std::vector<CasePriority>& priorities, const std::vector<PlacementCase>& cases,
                std::span<const Amount> order) {
   Shape shape;
   Amount total = 0;
@@ -57,9 +60,18 @@ Shape validate(const Graph& g, const std::vector<LspPriority>& priorities, const
       if (set.eligibility && set.eligibility->graph_uid() != g.uid())
         throw invalid("LSP eligibility belongs to another graph");
     }
+    if (!priority.ecmp.empty()) {
+      if (!priority.sets.empty()) throw std::invalid_argument("ECMP and LSPs in the same priority");
+      shape.ecmp = true;
+      for (auto [a, b] : priority.ecmp)
+        if (a == b || a < 0 || a >= g.num_nodes() || b < 0 || b >= g.num_nodes())
+          throw std::invalid_argument("expected two distinct ECMP nodes of the graph");
+    }
     shape.rows += priority.rows.size();
     for (const auto& row : priority.rows) {
-      if (row.set >= priority.sets.size()) throw std::invalid_argument("unknown LSP set");
+      if (!priority.ecmp.empty()) {
+        if (row.set >= priority.ecmp.size()) throw std::invalid_argument("unknown ECMP pair");
+      } else if (row.set >= priority.sets.size()) throw std::invalid_argument("unknown LSP set");
       if (row.units < 0 || row.units >= kDomainLimit - total)
         throw std::invalid_argument("offers must total less than 2^62 units");
       total += row.units;
@@ -156,14 +168,14 @@ void shares(const Assignment& set, Amount first, Amount units, Visit visit) {
 }
 
 struct Solution {
-  LspCaseResult result;
+  CaseResult result;
   Readings rows;
   Amount loss{};
 };
 
-void deliver(const Graph& g, const Eligibility& down, const LspPriority& p, const std::vector<Assignment>& sets,
+void deliver(const Graph& g, const Eligibility& down, const CasePriority& p, const std::vector<Assignment>& sets,
              Units& available, std::vector<Units>& loads, Readings& rows, std::size_t start,
-             LspCaseResult* first_case, LspCaseResult* costs) {
+             CaseResult* first_case, CaseResult* costs) {
   const auto record = [&](std::size_t row, Cost cost, Amount units) {
     if (!units) return;
     auto& cells = costs->costs;
@@ -250,7 +262,7 @@ void deliver(const Graph& g, const Eligibility& down, const LspPriority& p, cons
   for (std::size_t e = 0; e < available.size(); ++e) available[e] -= offered[e];
 }
 
-void consider(LspCaseResult& out, std::span<const Amount> order, Amount e, Amount load, Amount capacity, Amount other) {
+void consider(CaseResult& out, std::span<const Amount> order, Amount e, Amount load, Amount capacity, Amount other) {
   if (!capacity) return;
   auto& [edge, used, cap, ties] = out.fullest;
   const auto a = detail::mul_u64(load, cap), b = detail::mul_u64(used, capacity);
@@ -265,10 +277,12 @@ void consider(LspCaseResult& out, std::span<const Amount> order, Amount e, Amoun
 struct Plan {
   Units free;
   detail::T2Layout layout;
+  std::vector<std::shared_ptr<const ForwardingProgram>> routes{};
+
 };
 using Plans = std::vector<Plan>;
 
-detail::T2Layout plan(const Graph& g, const LspPriority& p, Roster& roster, const Eligibility& marks, const Units& free,
+detail::T2Layout plan(const Graph& g, const CasePriority& p, Roster& roster, const Eligibility& marks, const Units& free,
                       std::vector<Assignment>& sets, const Plan* healthy) {
   for (const auto& r : p.rows) sets[r.set].offered += r.units;
   std::vector<detail::TunnelPair> pairs;
@@ -294,7 +308,59 @@ detail::T2Layout plan(const Graph& g, const LspPriority& p, Roster& roster, cons
   return detail::t2_layout(g, pairs, free, previous ? &*previous : nullptr);
 }
 
-Solution solve(const Graph& g, const std::vector<LspPriority>& priorities, Shape shape, const LspCase& c,
+// Deletions cannot create an equal or shorter route. Preserve the whole split
+// including zero-flow branches, but never a delivery or residual capacity.
+bool intact(const ForwardingProgram& program, const Eligibility& down) {
+  const auto& data = detail::ProgramAccess::data(program);
+  return data.entries.empty() ||
+      std::ranges::all_of(*data.common_replay_support, [&](EdgeId e) { return down.allows_edge(e); });
+}
+
+void forward_ecmp(const Graph& g, const CasePriority& p, const Eligibility& down, ShortestPathCache& dags,
+                  const Plan* base, Plan* keep, Units& available, Units& free, std::vector<Units>& loads,
+                  Solution& solution, std::size_t start, bool first, bool costs) {
+  std::vector<ForwardingReplay> replays;
+  replays.reserve(p.rows.size());
+  for (const auto& row : p.rows) {
+    const auto [a, b] = p.ends(row);
+    const auto j = replays.size();
+    std::shared_ptr<const ForwardingProgram> program;
+    if (base && j < base->routes.size() && intact(*base->routes[j], down)) {
+      program = base->routes[j];
+    } else {
+      // Share a reverse search across sources for this case only.
+      const std::array target{b};
+      auto dag = dags.lookup(g, target, Direction::Reverse, &down);
+      program = ForwardingProgram::from_dag(g, std::array{a}, target, dag);
+      if (dags.stats().bytes > 16 * 1024 * 1024) dags.clear();
+    }
+    if (keep) keep->routes.push_back(program);
+    replays.push_back({std::move(program), {{a, row.units}}, {}});
+  }
+  auto& out = solution.result;
+  const auto results = replay_forwarding(g, replays, &down, {}, {}, std::span<const Amount>(available));
+  for (std::size_t j = 0; j < results.size(); ++j) {
+    const auto& d = results[j];
+    const auto id = static_cast<Amount>(start + j);
+    solution.rows[0][start + j] = d.delivered;
+    solution.rows[1][start + j] = d.source_drops;
+    if (costs && d.delivered) {
+      const auto& entry = detail::ProgramAccess::data(*replays[j].program).entries.front();
+      out.costs.push_back({id, entry.min_route_cost, d.delivered});
+    }
+    for (auto [e, n] : d.edge_drops) {
+      solution.rows[2][start + j] += n;
+      if (first) out.drops.push_back({id, e, n});
+    }
+    for (auto [e, n] : d.edge_flows) {
+      available[e] -= n;
+      free[e] = std::max<Amount>(0, free[e] - n);
+      if (!loads.empty()) loads[p.rows[j].scope][e] += n;
+    }
+  }
+}
+
+Solution solve(const Graph& g, const std::vector<CasePriority>& priorities, Shape shape, const PlacementCase& c,
                std::span<const Amount> order, bool paths, bool first_case, const Plans& healthy,
                Plans* capture = nullptr, const std::vector<EdgeId>* component = nullptr) {
 #if NETGRAPH_CORE_PRIVATE_HOOKS
@@ -323,29 +389,37 @@ Solution solve(const Graph& g, const std::vector<LspPriority>& priorities, Shape
   std::vector<Units> loads;
   if (c.keep || c.candidate) loads.resize(shape.scopes, Units(capacity.size()));
   std::size_t start = 0;
+  std::optional<ShortestPathCache> dags;
+  if (shape.ecmp) dags.emplace(g);
   for (std::size_t k = 0; k < priorities.size(); ++k) {
     const auto& p = priorities[k];
-    std::vector<Assignment> sets(p.sets.size());
-    auto layout = plan(g, p, roster, marks, free, sets, k < healthy.size() ? &healthy[k] : nullptr);
-    if (capture) capture->push_back({std::move(free), {}});
-    free = std::move(layout.left);
-    for (std::size_t i = 0; i < sets.size(); ++i) {
-      auto& set = sets[i];
-      if (set.pair >= layout.pairs.size()) continue;
-      for (const auto& t : layout.pairs[set.pair].tunnels) {
-        const bool up = t.status == TunnelStatus::Up;
-        if (up) set.active.push_back(&t);
-        if (paths) {
-          out.tunnels.push_back({static_cast<Amount>(k), static_cast<Amount>(i), t.planned,
-                                 static_cast<Amount>(out.paths.size()), up ? static_cast<Amount>(t.edges.size()) : -1});
-          out.paths.insert(out.paths.end(), t.edges.begin(), t.edges.end());
-        }
-      }
-    }
-    if (capture) capture->back().layout = std::move(layout);
+    const auto* base = k < healthy.size() ? &healthy[k] : nullptr;
     try {
-      deliver(g, down, p, sets, available, loads, solution.rows, start, first_case ? &out : nullptr,
-              c.costs ? &out : nullptr);
+      if (!p.ecmp.empty()) {
+        auto* keep = capture ? &capture->emplace_back() : nullptr;
+        forward_ecmp(g, p, down, *dags, base, keep, available, free, loads, solution, start, first_case, c.costs);
+      } else {
+        std::vector<Assignment> sets(p.sets.size());
+        auto layout = plan(g, p, roster, marks, free, sets, base);
+        if (capture) capture->push_back({std::move(free), {}});
+        free = std::move(layout.left);
+        for (std::size_t i = 0; i < sets.size(); ++i) {
+          auto& set = sets[i];
+          if (set.pair >= layout.pairs.size()) continue;
+          for (const auto& t : layout.pairs[set.pair].tunnels) {
+            const bool up = t.status == TunnelStatus::Up;
+            if (up) set.active.push_back(&t);
+            if (paths) {
+              out.tunnels.push_back({static_cast<Amount>(k), static_cast<Amount>(i), t.planned,
+                                     static_cast<Amount>(out.paths.size()), up ? static_cast<Amount>(t.edges.size()) : -1});
+              out.paths.insert(out.paths.end(), t.edges.begin(), t.edges.end());
+            }
+          }
+        }
+        if (capture) capture->back().layout = std::move(layout);
+        deliver(g, down, p, sets, available, loads, solution.rows, start, first_case ? &out : nullptr,
+                c.costs ? &out : nullptr);
+      }
     } catch (const ForwardingConvergenceError& error) {
       out = {};
       out.failure = error;
@@ -353,8 +427,8 @@ Solution solve(const Graph& g, const std::vector<LspPriority>& priorities, Shape
       return solution;
     }
     for (const auto& row : p.rows) {
-      const auto& s = p.sets[row.set];
-      const bool excuse = excluded[s.sources.front()] || excluded[s.destinations.front()];
+      const auto [a, b] = p.ends(row);
+      const bool excuse = excluded[a] || excluded[b];
       if (excuse) solution.rows[3][start] = row.units;
       for (const auto pos : {row.scope, shape.scopes}) {
         auto& sum = out.totals[pos];
@@ -406,18 +480,18 @@ struct Local {
 };
 
 struct ByChanges {
-  static auto key(const LspCase& c) { return std::tie(c.nodes, c.edges, c.excused, c.capacities); }
-  bool operator()(const LspCase& a, const LspCase& b) const { return key(a) < key(b); }
+  static auto key(const PlacementCase& c) { return std::tie(c.nodes, c.edges, c.excused, c.capacities); }
+  bool operator()(const PlacementCase& a, const PlacementCase& b) const { return key(a) < key(b); }
 };
 
 struct Part {
-  std::vector<LspPriority> priorities;
+  std::vector<CasePriority> priorities;
   std::vector<std::size_t> rows, scopes;  // local to global, in order of first use
   std::vector<NodeId> nodes;             // ascending graph ids
   std::vector<EdgeId> edges;
   std::size_t representative{};
   Plans healthy;
-  std::map<LspCase, Local, ByChanges> jobs;
+  std::map<PlacementCase, Local, ByChanges> jobs;
   std::vector<Local*> cases;
 };
 
@@ -483,7 +557,7 @@ void find_twins(const Graph& g, std::vector<Part>& parts, std::span<const Amount
 }
 
 // Translate the projected failure before looking it up in the representative.
-void translate(LspCase& c, const Part& from, const Part& to) {
+void translate(PlacementCase& c, const Part& from, const Part& to) {
   for (auto& v : c.nodes) v = to.nodes[position(from.nodes, v)];
   for (auto& v : c.excused) v = to.nodes[position(from.nodes, v)];
   for (auto& e : c.edges) e = to.edges[position(from.edges, e)];
@@ -492,8 +566,8 @@ void translate(LspCase& c, const Part& from, const Part& to) {
 
 // Keep idle components together, separate from the active signatures.
 // Their edges can still participate in a zero-load tie.
-std::vector<Part> split(const Graph& g, const std::vector<LspPriority>& priorities,
-                        const std::vector<LspCase>& cases, std::span<const Amount> order) {
+std::vector<Part> split(const Graph& g, const std::vector<CasePriority>& priorities,
+                        const std::vector<PlacementCase>& cases, std::span<const Amount> order) {
   if (cases.size() < 2 || std::ranges::any_of(cases, [](const auto& job) { return !job.marked.empty(); })) return {};
   Components ids(g);
   for (const auto& priority : priorities)
@@ -535,7 +609,7 @@ std::vector<Part> split(const Graph& g, const std::vector<LspPriority>& prioriti
   find_twins(g, parts, order);
   for (std::size_t i = 0; i < cases.size(); ++i) {
     const auto& job = cases[i];
-    std::vector<LspCase> projected(parts.size());
+    std::vector<PlacementCase> projected(parts.size());
     for (auto v : job.nodes) projected[owner(v)].nodes.push_back(v);
     for (auto v : job.excused) projected[owner(v)].excused.push_back(v);
     for (auto e : job.edges) projected[edge_owner(e)].edges.push_back(e);
@@ -623,12 +697,12 @@ Solution combine(const std::vector<Part>& parts, std::size_t i, Shape shape, std
 }
 
 template <class Publish>
-void run_parts(const Graph& g, std::vector<Part>& parts, Shape shape, const std::vector<LspCase>& cases,
+void run_parts(const Graph& g, std::vector<Part>& parts, Shape shape, const std::vector<PlacementCase>& cases,
                std::span<const Amount> order, std::int32_t workers, Publish publish,
                const std::function<void()>& checkpoint) {
   struct Work {
     Part* part;
-    const LspCase* key;
+    const PlacementCase* key;
     Local* local;
   };
   std::vector<Work> jobs;
@@ -677,7 +751,8 @@ std::vector<LspPaths> lay_lsp_parts(const std::vector<LspPart>& parts) {
       throw std::invalid_argument("expected one graph and loads for each priority");
     const auto& g = *part.graph;
     const auto caps = g.edge_capacity_units();
-    validate(g, part.priorities, {}, caps);
+    if (validate(g, part.priorities, {}, caps).ecmp)
+      throw std::invalid_argument("expected LSP sets for controller parts");
     auto& paths = result.emplace_back();
     const auto clear = g.eligibility({}, {});
     Roster roster(g, clear);
@@ -705,12 +780,12 @@ std::vector<LspPaths> lay_lsp_parts(const std::vector<LspPart>& parts) {
   return result;
 }
 
-LspBatch place_lsp_cases(const Graph& g, const std::vector<LspPriority>& priorities, const std::vector<LspCase>& cases,
+CaseBatch place_cases(const Graph& g, const std::vector<CasePriority>& priorities, const std::vector<PlacementCase>& cases,
                          std::span<const Amount> order, bool paths, std::int32_t workers,
                          const std::function<void()>& checkpoint) {
   if (workers < 1) throw std::invalid_argument("workers must be positive");
   const auto shape = validate(g, priorities, cases, order);
-  LspBatch batch;
+  CaseBatch batch;
   batch.cases.resize(cases.size());
   std::map<Amount, Maximum> maxima;
   auto publish = [&](std::size_t i, Solution& solved) {
@@ -747,7 +822,7 @@ LspBatch place_lsp_cases(const Graph& g, const std::vector<LspPriority>& priorit
     if (!out.kept) decltype(out.loads)().swap(out.loads);
   };
 
-  if (!paths) {
+  if (!paths && !shape.ecmp) {
     auto parts = split(g, priorities, cases, order);
     if (!parts.empty()) {
       run_parts(g, parts, shape, cases, order, workers, publish, checkpoint);

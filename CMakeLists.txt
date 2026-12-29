@@ -77,7 +77,7 @@ add_library(netgraph_core STATIC
   src/shortest_path_cache.cpp
   src/flow_policy.cpp
   src/priority_placement.cpp
-  src/lsp_cases.cpp
+  src/placement_cases.cpp
   src/priority_flow.cpp
   src/priority_lsp.cpp
   src/evaluators.cpp
@@ -108,7 +108,7 @@ pybind11_add_module(_netgraph_core
   bindings/python/flow_policy_config.cpp
   bindings/python/placement_result.cpp
   bindings/python/priority_placement.cpp
-  bindings/python/lsp_cases.cpp
+  bindings/python/placement_cases.cpp
   bindings/python/forwarding_replay.cpp
   bindings/python/shortest_path_cache.cpp
   bindings/python/flow_policy.cpp

@@ -1043,8 +1043,8 @@ def to_units(
     resolution: int | float | numpy.integer | numpy.floating,
 ) -> int | numpy.typing.NDArray[numpy.int64]: ...
 
-class LspCaseColumns:
-    # reason: only place_lsp_cases constructs the answer
+class CaseColumns:
+    # reason: only place_cases constructs the answer
     # generated: (none)
     def __init__(self, _no_public_constructor: typing.Never, /) -> None: ...
     # reason: exact type of the costs field in the batch
@@ -1093,12 +1093,12 @@ class LspCaseColumns:
     def values(self) -> numpy.typing.NDArray[numpy.int64]: ...
 
 # reason: Exact integer columns in flat input arrays, int64 matrices and case failures in the answer.
-# generated: def place_lsp_cases(graph: Graph, priorities: collections.abc.Sequence, cases: tuple, *, order: typing.Any, loads: typing.Any = None, paths: bool = False, costs: bool = False, workers: typing.Any = 1) -> LspCaseColumns:
-def place_lsp_cases(
+# generated: def place_cases(graph: Graph, priorities: collections.abc.Sequence, cases: tuple, *, order: typing.Any, loads: typing.Any = None, paths: bool = False, costs: bool = False, workers: typing.Any = 1) -> CaseColumns:
+def place_cases(
     graph: Graph,
     priorities: collections.abc.Sequence[
         tuple[
-            collections.abc.Sequence[LspSet],
+            collections.abc.Sequence[LspSet] | None,
             collections.abc.Sequence[typing.SupportsIndex]
             | numpy.typing.NDArray[numpy.integer],
         ]
@@ -1132,7 +1132,7 @@ def place_lsp_cases(
     paths: bool = False,
     costs: bool = False,
     workers: typing.SupportsIndex = 1,
-) -> LspCaseColumns: ...
+) -> CaseColumns: ...
 
 # reason: Exact set and integer sequences in priority order, live paths by part and set.
 # generated: def lay_lsp_parts(parts: collections.abc.Sequence) -> list[list[list[list[int]]]]:

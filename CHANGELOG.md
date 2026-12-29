@@ -17,8 +17,8 @@ release.
 ### Added
 
 - [`lay_lsp_parts`](docs/semantics.md#a-round-of-local-controller-layouts) lays independent controller installations together. Each uses its own measured traffic and earlier loads.
-- [`place_lsp_cases`](docs/semantics.md#a-batch-of-controller-placements) computes
-  failures of the same controller traffic together. It reports losses by cause
+- [`place_cases`](docs/semantics.md#a-batch-of-placements) computes
+  failures of the same ECMP or controller traffic together. It reports losses by cause
   and can retain loads for selected cases, including ties at the largest loss.
   The caller sets `workers` for parallel cases. Python defaults to one worker.
 

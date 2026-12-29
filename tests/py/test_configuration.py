@@ -636,7 +636,7 @@ def _bool_parameters():
         )
         priorities = [([ngc.LspSet(0, 1, routing)], [0, 0, 1])]
         cases = ([0], [], [], [], [], [])
-        return ngc.place_lsp_cases(g, priorities, cases, order=[0, 1], **flags)
+        return ngc.place_cases(g, priorities, cases, order=[0, 1], **flags)
 
     params = [
         (
@@ -675,11 +675,11 @@ def _bool_parameters():
             ).parallel_edges,
         ),
         (
-            "place_lsp_cases:paths",
+            "place_cases:paths",
             lambda v: len(place(paths=v).paths) == 1,
         ),
         (
-            "place_lsp_cases:costs",
+            "place_cases:costs",
             lambda v: len(place(costs=v).costs) == 1,
         ),
         (

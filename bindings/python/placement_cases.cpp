@@ -1,5 +1,5 @@
 // One conversion at each end of a batch. All the input arrays are copied before detaching.
-#include "netgraph/core/lsp_cases.hpp"
+#include "netgraph/core/placement_cases.hpp"
 
 #include "integers.hpp"
 #include "native_call.hpp"
@@ -8,18 +8,29 @@
 namespace netgraph::core::bindings {
 namespace {
 
-struct LspCaseColumns {
+struct CaseColumns {
   py::array values, drops, index, fullest, kept, totals, loads, costs, tunnels, paths;
   py::dict failures;
 };
 
-std::vector<LspPriority> demands(const py::sequence& priorities) {
-  std::vector<LspPriority> result;
+std::vector<CasePriority> demands(const py::sequence& priorities) {
+  std::vector<CasePriority> result;
   for (auto item : priorities) {
-    auto [sets, values] = py::cast<std::pair<std::vector<LspSet>, py::object>>(item);
+    auto [sets, values] = py::cast<std::pair<py::object, py::object>>(item);
     const auto rows = integer_sequence<Amount>(values, "rows");
+    if (sets.is_none()) {
+      if (rows.size() % 4) throw py::value_error("expected source, destination, scope and units per ECMP row");
+      auto& p = result.emplace_back();
+      for (std::size_t j = 0; j < rows.size(); j += 4) {
+        if (!std::in_range<NodeId>(rows[j]) || !std::in_range<NodeId>(rows[j + 1]) || rows[j + 2] < 0)
+          throw py::value_error("invalid ECMP node or scope");
+        p.rows.push_back({p.ecmp.size(), static_cast<std::size_t>(rows[j + 2]), rows[j + 3]});
+        p.ecmp.emplace_back(static_cast<NodeId>(rows[j]), static_cast<NodeId>(rows[j + 1]));
+      }
+      continue;
+    }
     if (rows.size() % 3) throw py::value_error("expected triples of set, scope and units");
-    LspPriority p{std::move(sets), {}};
+    CasePriority p{sets.cast<std::vector<LspSet>>(), {}};
     for (std::size_t j = 0; j < rows.size(); j += 3) {
       if (rows[j] < 0 || rows[j + 1] < 0) throw py::value_error("negative set or scope");
       p.rows.push_back({static_cast<std::size_t>(rows[j]), static_cast<std::size_t>(rows[j + 1]), rows[j + 2]});
@@ -47,10 +58,10 @@ std::vector<Amount> selection_flags(const py::handle& values) {
   return mask;
 }
 
-std::vector<LspCase> failures(const py::tuple& input, const py::object& selection) {
+std::vector<PlacementCase> failures(const py::tuple& input, const py::object& selection) {
   if (input.size() != 6) throw py::value_error("expected controls, nodes, edges, marks, excused nodes and capacities");
   const auto control = integer_sequence<Amount>(input[0], "controls");
-  std::vector<LspCase> result(control.size());
+  std::vector<PlacementCase> result(control.size());
   for (std::size_t j = 0; j < result.size(); ++j) {
     if (control[j] < 0) throw py::value_error("case " + std::to_string(j) + ": negative control");
     result[j].control = static_cast<std::size_t>(control[j]);
@@ -89,9 +100,9 @@ std::vector<LspCase> failures(const py::tuple& input, const py::object& selectio
   return result;
 }
 
-LspCaseColumns columns(const LspBatch& batch, std::size_t width) {
+CaseColumns columns(const CaseBatch& batch, std::size_t width) {
   const auto n = batch.cases.size();
-  LspCaseColumns answer;
+  CaseColumns answer;
   const auto matrix = [](py::array& field, std::size_t height, std::size_t size) {
     py::array_t<Amount> data({height, size});
     auto* out = data.mutable_data();
@@ -160,19 +171,19 @@ LspCaseColumns columns(const LspBatch& batch, std::size_t width) {
 
 }  // namespace
 
-void register_lsp_cases(py::module_& m) {
-  py::class_<LspCaseColumns>(m, "LspCaseColumns", "Read-only matrices and failed cases of a controller batch.")
-      .def_readonly("values", &LspCaseColumns::values)
-      .def_readonly("drops", &LspCaseColumns::drops)
-      .def_readonly("index", &LspCaseColumns::index)
-      .def_readonly("fullest", &LspCaseColumns::fullest)
-      .def_readonly("kept", &LspCaseColumns::kept)
-      .def_readonly("totals", &LspCaseColumns::totals)
-      .def_readonly("loads", &LspCaseColumns::loads)
-      .def_readonly("costs", &LspCaseColumns::costs)
-      .def_readonly("tunnels", &LspCaseColumns::tunnels)
-      .def_readonly("paths", &LspCaseColumns::paths)
-      .def_readonly("failures", &LspCaseColumns::failures);
+void register_placement_cases(py::module_& m) {
+  py::class_<CaseColumns>(m, "CaseColumns", "Read-only matrices and failed cases of a placement batch.")
+      .def_readonly("values", &CaseColumns::values)
+      .def_readonly("drops", &CaseColumns::drops)
+      .def_readonly("index", &CaseColumns::index)
+      .def_readonly("fullest", &CaseColumns::fullest)
+      .def_readonly("kept", &CaseColumns::kept)
+      .def_readonly("totals", &CaseColumns::totals)
+      .def_readonly("loads", &CaseColumns::loads)
+      .def_readonly("costs", &CaseColumns::costs)
+      .def_readonly("tunnels", &CaseColumns::tunnels)
+      .def_readonly("paths", &CaseColumns::paths)
+      .def_readonly("failures", &CaseColumns::failures);
   m.def(
       "lay_lsp_parts",
       [](const py::sequence& parts) {
@@ -204,7 +215,7 @@ void register_lsp_cases(py::module_& m) {
       "Each priority gives sets, offers and flat (edge, older non-mesh load) pairs.\n"
       "Returns live paths by part and set in concatenated priority order.");
   m.def(
-      "place_lsp_cases",
+      "place_cases",
       [](const std::shared_ptr<Graph>& graph, const py::sequence& priorities, const py::tuple& cases,
          const py::object& order, const py::object& loads, StrictBool paths, StrictBool costs,
          const py::object& workers) {
@@ -221,7 +232,7 @@ void register_lsp_cases(py::module_& m) {
           if (Detached::interrupted(state)) throw Interrupted{};
         };
         try {
-          auto result = native_call([&] { return place_lsp_cases(*graph, p, c, rank, paths, count, checkpoint); });
+          auto result = native_call([&] { return place_cases(*graph, p, c, rank, paths, count, checkpoint); });
           return columns(result, width);
         } catch (const Interrupted&) {
           throw py::error_already_set();
@@ -230,8 +241,9 @@ void register_lsp_cases(py::module_& m) {
       py::arg("graph").none(false), py::arg("priorities"), py::arg("cases"), py::kw_only(), py::arg("order"),
       py::arg("loads") = py::none(), py::arg("paths") = false,
       py::arg("costs") = false, py::arg("workers") = 1,
-      "Lay single-ended controller sets for a batch of failures and share overloaded links.\n"
-      "Priorities contain sets and flat (set, scope, units) triples. Cases contain controls,\n"
+      "Place single-ended priorities under failures and share overloaded links.\n"
+      "Each priority is (sets, flat set/scope/units triples) for controller LSPs or\n"
+      "(None, flat source/destination/scope/units groups) for ECMP. Cases contain controls,\n"
       "flat (case, index) pairs for nodes, edges, marks and excused nodes, then flat capacity\n"
       "triples (case, edge, units). See docs/semantics.md for output columns and selection.");
 }

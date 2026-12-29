@@ -1,4 +1,4 @@
-/* Independent placements of the same single-ended controller demands. */
+/* Independent placements of the same single-ended demands. */
 #pragma once
 
 #include <array>
@@ -10,12 +10,12 @@
 
 namespace netgraph::core {
 
-struct LspOffer {
+struct CaseOffer {
   std::size_t set, scope;
   Amount units;
 };
 
-struct LspCase {
+struct PlacementCase {
   std::vector<NodeId> nodes, excused;
   std::vector<EdgeId> edges, marked;
   std::vector<std::pair<EdgeId, Amount>> capacities;
@@ -24,22 +24,29 @@ struct LspCase {
   Amount group{};
 };
 
-struct LspPriority {
+struct CasePriority {
   std::vector<LspSet> sets;
-  std::vector<LspOffer> rows;  // local set indices, sharing ties in row order
+  std::vector<CaseOffer> rows;  // Local indices, sharing ties in row order.
+  // Either one set per LSP group, or one (source, destination) per ECMP row.
+  std::vector<std::pair<NodeId, NodeId>> ecmp{};
+  [[nodiscard]] std::pair<NodeId, NodeId> ends(const CaseOffer& row) const {
+    if (!ecmp.empty()) return ecmp[row.set];
+    const auto& s = sets[row.set];
+    return {s.sources.front(), s.destinations.front()};
+  }
 };
 
 // A controller reading in one AS. Beside each priority, the cumulative
 // measured non-mesh loads of strictly older priorities in graph order.
 struct LspPart {
   std::shared_ptr<const Graph> graph;
-  std::vector<LspPriority> priorities;
+  std::vector<CasePriority> priorities;
   std::vector<std::vector<std::pair<EdgeId, Amount>>> older;
 };
 using LspPaths = std::vector<std::vector<std::vector<EdgeId>>>;
 [[nodiscard]] std::vector<LspPaths> lay_lsp_parts(const std::vector<LspPart>& parts);
 
-struct LspCaseResult {
+struct CaseResult {
   // For each reading: -1 unavailable, -2 equal to this study's control, else
   // the index of a full column. Scope totals are always computed independently.
   using Totals = std::array<Amount, 5>;           // offered, delivered, source loss, edge loss, excused
@@ -56,13 +63,13 @@ struct LspCaseResult {
   std::size_t failed_priority{};
 };
 
-struct LspBatch {
-  std::vector<LspCaseResult> cases;
+struct CaseBatch {
+  std::vector<CaseResult> cases;
   std::vector<std::vector<Amount>> columns;
 };
 
-[[nodiscard]] LspBatch place_lsp_cases(const Graph& graph, const std::vector<LspPriority>& priorities,
-                                       const std::vector<LspCase>& cases, std::span<const Amount> order, bool paths,
+[[nodiscard]] CaseBatch place_cases(const Graph& graph, const std::vector<CasePriority>& priorities,
+                                       const std::vector<PlacementCase>& cases, std::span<const Amount> order, bool paths,
                                        std::int32_t workers, const std::function<void()>& checkpoint = {});
 
 }  // namespace netgraph::core

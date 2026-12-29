@@ -36,7 +36,7 @@ def sets(g, ends, count=1, grow=False, headroom=False):
 
 
 def batch(g, priorities, changes=((), (), (), (), ()), controls=(0,), loads=None, **kw):
-    return ngc.place_lsp_cases(
+    return ngc.place_cases(
         g,
         priorities,
         (controls, *changes),
@@ -62,7 +62,7 @@ def test_same_component_is_solved_once_and_unchanged_tunnel_follows_control():
     g = ngc.Graph(4, [0, 0, 2], [1, 1, 3], [9] * 3, [1, 2, 1], 1.0)
     pairs = sets(g, [(0, 1), (2, 3)])
     ext._take_lsp_counts()
-    out = ngc.place_lsp_cases(
+    out = ngc.place_cases(
         g,
         [(pairs, [0, 0, 3, 1, 0, 5])],
         ([0, 0], (), [1, 1], (), (), ()),
@@ -239,7 +239,7 @@ def test_threads_publish_in_order_across_windows():
     baseline = place(1)
     for count in (2, 7):
         result = place(count)
-        assert isinstance(result, ngc.LspCaseColumns)
+        assert isinstance(result, ngc.CaseColumns)
         for name in FIELDS:
             np.testing.assert_equal(getattr(result, name), getattr(baseline, name))
     for count in (0, -1, True, 1.5):
@@ -313,7 +313,7 @@ def test_two_failing_components_keep_the_same_first_diagnostic():
     cases = ([0] * 4, [], [1, 0, 2, 7, 3, 0, 3, 7], [], [], [])
 
     def place(paths):
-        return ngc.place_lsp_cases(g, p, cases, order=list(range(14)), paths=paths)
+        return ngc.place_cases(g, p, cases, order=list(range(14)), paths=paths)
 
     whole = place(True)
     assert whole.failures[0][2:] == ([2, 4, 5, 6], "round-limit")
@@ -363,7 +363,7 @@ def test_unique_local_failures_match_whole_graph(seed):
     rng.shuffle(order)
 
     def place(paths):
-        return ngc.place_lsp_cases(
+        return ngc.place_cases(
             g,
             p,
             cases,
@@ -478,7 +478,7 @@ def test_twin_parts_translate_local_ids_and_require_equal_order(difference):
     jobs = ([0] * 8, [3, 2, 4, 3], [1, 0, 2, 2], [], [3, 2, 4, 3], [5, 1, 1, 6, 3, 1])
 
     def solve(paths):
-        return ngc.place_lsp_cases(
+        return ngc.place_cases(
             g,
             p,
             jobs,
@@ -508,7 +508,7 @@ def test_twins_with_a_cut_in_the_first_case_and_a_late_repetition():
     jobs = ([0] * n, [], [0, 0, 1, 3, 20, 1, 28, 0, 28, 2], [], [], [])
 
     def solve(paths, workers):
-        return ngc.place_lsp_cases(
+        return ngc.place_cases(
             g,
             p,
             jobs,
@@ -554,9 +554,7 @@ def test_idle_nodes_preserve_twins_and_zero_load_ties(idle_edge):
     )
 
     def solve(paths):
-        return ngc.place_lsp_cases(
-            g, p, jobs, order=list(reversed(range(n))), paths=paths
-        )
+        return ngc.place_cases(g, p, jobs, order=list(reversed(range(n))), paths=paths)
 
     whole = solve(True)
     if HOOKS:
@@ -568,3 +566,32 @@ def test_idle_nodes_preserve_twins_and_zero_load_ties(idle_edge):
         assert ext._take_lsp_counts()[0] == (5 if idle_edge else 2)
     for name in FIELDS - {"paths", "tunnels"}:
         np.testing.assert_equal(getattr(split, name), getattr(whole, name))
+
+
+@pytest.mark.parametrize("workers", [1, 4, 8])
+def test_ecmp_shares_in_row_order_across_priorities_and_cuts(workers):
+    g = ngc.Graph(3, [0, 0, 1], [1, 1, 2], [5, 5, 7], [1, 1, 2], 1.0)
+    # The first row has the higher scope number. The second priority
+    # still routes to a full edge instead of refusing the offer.
+    p = [(None, [0, 2, 1, 5, 0, 2, 0, 5]), (None, [1, 2, 2, 1])]
+    jobs = ([], [1, 0, 2, 2], [], [], [3, 2, 3])
+    out = batch(g, p, jobs, [0] * 36, workers=workers, costs=True)
+    assert read(out, 0) == [[4, 3, 0], [0, 0, 0], [1, 2, 1], [0, 0, 0]]
+    assert read(out, 1)[0] == [3, 2, 1]
+    assert read(out, 2)[1] == [5, 5, 1]
+    assert read(out, 3)[0] == [2, 1, 0]
+    assert read(out, 35) == read(out, 0)
+    assert out.costs[:2].tolist() == [[0, 0, 3, 4], [0, 1, 3, 3]]
+    with pytest.raises(ValueError, match="case 35: invalid failed edge"):
+        batch(g, p, ([], [35, 3], [], [], []), [0] * 36, workers=workers)
+
+
+def test_ecmp_input_checks_and_mixed_priorities():
+    g = ngc.Graph(2, [0], [1], [5], [1], 1.0)
+    for row in ([0], [0, 1, -1, 1], [0, 1, 0, -1], [0, 0, 0, 1], [0, 2**32, 0, 1]):
+        with pytest.raises(ValueError):
+            batch(g, [(None, row)])
+    a = (None, [0, 1, 0, 3])
+    b = (sets(g, [(0, 1)]), [0, 1, 4])
+    assert read(batch(g, [a, b]), 0)[0] == [3, 2]
+    assert read(batch(g, [b, a]), 0)[0] == [4, 1]

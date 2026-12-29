@@ -383,8 +383,10 @@ ng.CentralizedTE(
 )
 
 batch_graph = ng.Graph(2, [0], [1], [10], [1], 1.0)
-columns = ng.place_lsp_cases(batch_graph, [], ([0], [], [], [], [], []), order=[0])
-assert_type(columns, ng.LspCaseColumns)
+columns = ng.place_cases(
+    batch_graph, [(None, [0, 1, 0, 1])], ([0], [], [], [], [], []), order=[0]
+)
+assert_type(columns, ng.CaseColumns)
 assert_type(columns.values, npt.NDArray[np.int64])
 assert_type(columns.failures, dict[int, tuple[int, str, list[int], str]])
 assert int(columns.index[0, 0]) == 0
