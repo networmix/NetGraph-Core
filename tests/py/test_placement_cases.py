@@ -4,7 +4,7 @@ import random
 
 import numpy as np
 import pytest
-from private_hooks import needs_hooks
+from private_hooks import HOOKS
 
 import netgraph_core as ngc
 
@@ -54,14 +54,14 @@ def read(result, case, control=0):
     ]
 
 
-@needs_hooks
 def test_same_component_is_solved_once_and_unchanged_tunnel_follows_control():
     import _netgraph_core as ext
 
     # The cut only removes a more expensive parallel edge in the first part.
     g = ngc.Graph(4, [0, 0, 2], [1, 1, 3], [9] * 3, [1, 2, 1], 1.0)
     pairs = sets(g, [(0, 1), (2, 3)])
-    ext._take_lsp_counts()
+    if HOOKS:
+        ext._take_lsp_counts()
     out = ngc.place_cases(
         g,
         [(pairs, [0, 0, 3, 1, 0, 5])],
@@ -71,7 +71,8 @@ def test_same_component_is_solved_once_and_unchanged_tunnel_follows_control():
     assert read(out, 1)[0] == [3, 5]
     # Two healthy components and one changed component. A whole-graph
     # fallback would solve twice, missing local reuse would solve four times.
-    assert ext._take_lsp_counts() == (3, 1)
+    if HOOKS:
+        assert ext._take_lsp_counts() == (3, 1)
 
 
 def test_up_to_scores_disconnected_components_together():
@@ -416,15 +417,16 @@ def test_boolean_masks_and_invalid_last_case():
         batch(g, [(sets(g, [(0, 0)]), [0, 0, 5])])
 
 
-@needs_hooks
 def test_invalid_last_case_is_rejected_before_solving_the_control():
     import _netgraph_core as ext
 
     g = ngc.Graph(2, [0], [1], [3], [1], 1.0)
-    ext._take_lsp_counts()
+    if HOOKS:
+        ext._take_lsp_counts()
     with pytest.raises(ValueError, match="case 1: invalid failed edge"):
         batch(g, [], ((), [1, 1], (), (), ()), [0, 0])
-    assert ext._take_lsp_counts() == (0, 0)
+    if HOOKS:
+        assert ext._take_lsp_counts() == (0, 0)
 
 
 @pytest.mark.parametrize(
@@ -432,7 +434,6 @@ def test_invalid_last_case_is_rejected_before_solving_the_control():
 )
 def test_twin_parts_translate_local_ids_and_require_equal_order(difference):
     import _netgraph_core as ext
-    from private_hooks import HOOKS
 
     # Interleaved node IDs and offers. Keep the two scopes of each part
     # distinct even though the corresponding rows have identical readings.
@@ -529,7 +530,6 @@ def test_twins_with_a_cut_in_the_first_case_and_a_late_repetition():
 @pytest.mark.parametrize("idle_edge", [False, True])
 def test_idle_nodes_preserve_twins_and_zero_load_ties(idle_edge):
     import _netgraph_core as ext
-    from private_hooks import HOOKS
 
     size = 8
     n = size + int(idle_edge)
