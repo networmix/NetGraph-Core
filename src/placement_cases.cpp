@@ -277,7 +277,10 @@ void deliver(const Graph& g, const Eligibility& down, const CasePriority& p, con
       }
     }
   }
-  for (std::size_t e = 0; e < available.size(); ++e) available[e] -= offered[e];
+  for (std::size_t e = 0; e < available.size(); ++e) {
+    if (offered[e] > available[e]) throw std::logic_error("LSP forwarding exceeds remaining service");
+    available[e] -= offered[e];
+  }
 }
 
 void consider(CaseResult& out, std::span<const Amount> order, Amount e, Amount load, Amount capacity, Amount other) {
@@ -414,6 +417,7 @@ void forward_ecmp(const Graph& g, const CasePriority& p, const Eligibility& down
   std::vector<ForwardingReplay> replays;
   std::vector<std::size_t> crossing;
   auto carry = [&](std::size_t j, EdgeId e, Amount n) {
+    if (n > available[e]) throw std::logic_error("ECMP forwarding exceeds remaining service");
     available[e] -= n;
     free[e] = std::max<Amount>(0, free[e] - n);
     if (!loads.empty()) loads[p.rows[j].scope][e] += n;
