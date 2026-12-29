@@ -630,6 +630,14 @@ def _bool_parameters():
     dag = ngc.PredecessorDAG.from_csr(g, [0, 0, 2], [0, 0], [0, 1])
     S = ngc.SourceAllocation.EQUAL
 
+    def place(**flags):
+        routing = ngc.CentralizedTE(
+            source_allocation=S, tunnel_count=ngc.TunnelCount(1)
+        )
+        priorities = [([ngc.LspSet(0, 1, routing)], [0, 0, 1])]
+        cases = ([0], [], [], [], [], [])
+        return ngc.place_lsp_cases(g, priorities, cases, order=[0, 1], **flags)
+
     params = [
         (
             "ShortestPaths.__init__:multipath",
@@ -667,6 +675,14 @@ def _bool_parameters():
             ).parallel_edges,
         ),
         (
+            "place_lsp_cases:paths",
+            lambda v: len(place(paths=v).paths) == 1,
+        ),
+        (
+            "place_lsp_cases:costs",
+            lambda v: len(place(costs=v).costs) == 1,
+        ),
+        (
             "resolve_to_paths:split_parallel_edges",
             lambda v: len(ngc.resolve_to_paths(g, dag, 0, 1, split_parallel_edges=v))
             == 2,
@@ -695,7 +711,7 @@ def test_bools_are_strict():
     # class named like NumPy's bool, an object with __bool__, None, an int or a string.
     params = _bool_parameters()
     assert {name for name, _ in params} == _stub_bool_parameters()
-    assert len(params) == 16
+    assert len(params) == 18
     fakes = [fake() for fake in FAKE_NUMPY_BOOLS]
     for name, make in params:
         for bad in (*fakes, _Truthy(), None, 0, 1, "x", np.int64(1), np.array([True])):
