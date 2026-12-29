@@ -109,28 +109,6 @@ Shape validate(const Graph& g, const std::vector<CasePriority>& priorities, cons
   return shape;
 }
 
-// Pay for one search per node only with at least as many pair visits.
-// The table belongs to this batch, with at most 1 MiB of costs across all workers.
-std::vector<std::vector<Cost>> batch_distances(const Graph& g, const std::vector<CasePriority>& priorities,
-                                               std::size_t cases, const std::function<void()>& checkpoint) {
-  const auto nodes = static_cast<std::size_t>(g.num_nodes());
-  if (cases < 2 || !nodes || nodes > (1U << 20) / sizeof(Cost) / nodes) return {};
-  std::size_t pairs = 0;
-  for (const auto& p : priorities)
-    for (const auto& set : p.sets)
-      if (!std::get<CentralizedTE>(set.routing).prefer_headroom) ++pairs;
-  if (pairs <= (nodes - 1) / cases) return {};
-
-  std::vector<std::vector<Cost>> distances;
-  distances.reserve(nodes);
-  for (NodeId v = 0; v < g.num_nodes(); ++v) {
-    auto& row = distances.emplace_back(detail::static_distances_from(g, v));
-    std::ranges::replace(row, kUnreachable, kDomainLimit);
-    if (checkpoint && (v + 1) % 16 == 0) checkpoint();
-  }
-  return distances;
-}
-
 // T2 admits heads on reachability, including zero-capacity edges. Share one reverse
 // walk per target and mask. Omitting unreachable heads matters for up_to and marks.
 class Roster {
@@ -659,6 +637,45 @@ std::vector<Part> split(const Graph& g, const std::vector<CasePriority>& priorit
   return parts;
 }
 
+// Pay for one search per node only with at least as many pair visits.
+// The table belongs to this batch, with at most 1 MiB of costs across all workers.
+std::vector<std::vector<Cost>> batch_distances(const Graph& g, const std::vector<CasePriority>& priorities,
+                                               const std::vector<PlacementCase>& cases, const std::vector<Part>& parts,
+                                               const std::function<void()>& checkpoint) {
+  const auto nodes = static_cast<std::size_t>(g.num_nodes());
+  if (cases.size() < 2 || !nodes || nodes > (1U << 20) / sizeof(Cost) / nodes) return {};
+  // Projecting failures can collapse many scenarios into one job. Twins
+  // have no jobs of their own. Marked searches use a different ordering.
+  std::size_t needed = nodes;
+  auto count = [&](const auto& groups, std::size_t jobs) {
+    if (jobs < 2) return;
+    for (const auto& p : groups)
+      for (const auto& set : p.sets)
+        if (!std::get<CentralizedTE>(set.routing).prefer_headroom) {
+          if (jobs >= needed) {
+            needed = 0;
+            return;
+          }
+          needed -= jobs;
+        }
+  };
+  if (parts.empty()) {
+    count(priorities, std::ranges::count_if(cases, [](const auto& c) { return c.marked.empty(); }));
+  } else {
+    for (const auto& part : parts) count(part.priorities, part.jobs.size());
+  }
+  if (needed) return {};
+
+  std::vector<std::vector<Cost>> distances;
+  distances.reserve(nodes);
+  for (NodeId v = 0; v < g.num_nodes(); ++v) {
+    auto& row = distances.emplace_back(detail::static_distances_from(g, v));
+    std::ranges::replace(row, kUnreachable, kDomainLimit);
+    if (checkpoint && (v + 1) % 16 == 0) checkpoint();
+  }
+  return distances;
+}
+
 Solution combine(const std::vector<Part>& parts, std::size_t i, Shape shape, std::span<const Amount> order,
                  bool loads, bool costs) {
   Solution all;
@@ -810,8 +827,6 @@ CaseBatch place_cases(const Graph& g, const std::vector<CasePriority>& prioritie
                          const std::function<void()>& checkpoint) {
   if (workers < 1) throw std::invalid_argument("workers must be positive");
   auto shape = validate(g, priorities, cases, order);
-  const auto distances = batch_distances(g, priorities, cases.size(), checkpoint);
-  shape.distances = distances;
   CaseBatch batch;
   batch.cases.resize(cases.size());
   std::map<Amount, Maximum> maxima;
@@ -849,12 +864,13 @@ CaseBatch place_cases(const Graph& g, const std::vector<CasePriority>& prioritie
     if (!out.kept) decltype(out.loads)().swap(out.loads);
   };
 
-  if (!paths && !shape.ecmp) {
-    auto parts = split(g, priorities, cases, order);
-    if (!parts.empty()) {
-      run_parts(g, parts, shape, cases, order, workers, publish, checkpoint);
-      return batch;
-    }
+  std::vector<Part> parts;
+  if (!paths && !shape.ecmp) parts = split(g, priorities, cases, order);
+  const auto distances = batch_distances(g, priorities, cases, parts, checkpoint);
+  shape.distances = distances;
+  if (!parts.empty()) {
+    run_parts(g, parts, shape, cases, order, workers, publish, checkpoint);
+    return batch;
   }
 
   // Keep a bounded window even if every case is a candidate for loads. Only
