@@ -43,6 +43,7 @@ PUBLIC = {
     "ForwardingReplay",
     "ForwardingDelivery",
     "replay_forwarding",
+    "replay_installed",
     "Claim",
     "CaseColumns",
     "LspSet",
