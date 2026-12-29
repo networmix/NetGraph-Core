@@ -123,9 +123,17 @@ Not scheduled. One entry per item: what it is, and why it is not scheduled or wh
   per request width. Exhaust the search before reporting insufficient bandwidth so a
   route above the cost ceiling keeps its distinct status.
 - **One native call per failure batch** — `place_cases` covers single-ended controller
-  LSPs and plain ECMP without admission. Batches of T2 tunnels can share a bounded table
-  of distances for directed searches and strict cost bounds. Measure other policies with mask conversion,
-  demands and results included before moving more of NetGraph's case loop into Core.
+  LSPs and plain ECMP without admission, and single-pair TE with controlled admission.
+  Batches of T2 tunnels can share a bounded table of distances for directed searches and
+  strict cost bounds. Measure other policies with mask conversion, demands and results
+  included before moving more of NetGraph's case loop into Core.
+- **Reuse controlled TE results across identical network planes** — With link and flow
+  order preserved, enabling reuse produced no differences across 400 questions. The
+  number of results actually reused was not measured. Before enabling reuse in
+  `place_cases`, prove that matching planes with the same failures and remaining
+  capacities preserves every priority turn and tie break, including those decided by
+  input position. Count reuse and compare complete results, including loads, loss
+  causes and path costs. Include cases with reordered links or flows.
 - **Other unknown performance leads** — Use [workload measurements](design/routing-performance/measuring.md)
   to decide whether to reduce support construction or admission sweeps, return fewer
   failure fields, reuse workers, offer columnar results, specialize search queues,
