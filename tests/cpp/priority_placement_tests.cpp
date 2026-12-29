@@ -9,6 +9,7 @@
 #include "netgraph/core/detail/priority_turns.hpp"
 #include "netgraph/core/evaluators.hpp"
 #include "netgraph/core/priority_placement.hpp"
+#include "netgraph/core/placement_cases.hpp"
 #include "test_utils.hpp"
 
 using netgraph::core::Claim;
@@ -539,4 +540,52 @@ TEST(PriorityPlacement, SpindleByAddress) {
   const auto p = place_priority(graph, claims);
   EXPECT_EQ(amounts(p), (std::vector<Amount> {16, 16, 16, 16, 16, 24, 16, 24}));
   EXPECT_EQ(vec(p.service()), std::vector<Amount>(12, 0));
+}
+
+TEST(PriorityPlacement, ControlledCasesUseTheSameTurnsAndResidualService) {
+  const auto graph = std::make_shared<const Graph>(make_graph(2, {{0, 1, 3, 1}, {0, 1, 2, 4}}));
+  const auto& g = *graph;
+  CasePriority older, younger;
+  older.controlled = {{0, 1}};
+  older.rows = {{0, 0, 4}, {0, 1, 4}};
+  younger.controlled = {{0, 1}};
+  younger.rows = {{0, 1, 1}};
+  std::vector<PlacementCase> jobs(40);
+  for (std::size_t i = 0; i < jobs.size(); ++i) {
+    auto& job = jobs[i];
+    job.costs = job.keep = true;
+    if (i % 4 == 1) job.edges = {1};
+    if (i % 4 == 2) job.nodes = job.excused = {1};
+    if (i % 4 == 3) job.capacities = {{0, 2}};
+  }
+  const std::vector<Amount> order{0, 1};
+  const auto batch = place_cases(g, {older, younger}, jobs, order, false, 8);
+  for (std::size_t i = 0; i < jobs.size(); ++i) {
+    const auto& job = jobs[i];
+    const auto& result = batch.cases[i];
+    const auto mask = std::make_shared<const Eligibility>(g.eligibility(job.nodes, job.edges));
+    std::vector<Amount> service{3, 2};
+    for (auto [e, n] : job.capacities) service[e] = n;
+    for (EdgeId e = 0; e < 2; ++e) if (!mask->allows_edge(e)) service[e] = 0;
+    const auto claim = Claim{{0}, {1}, 4, CentralizedTE{SourceAllocation::Optimized}, mask};
+    const std::vector<std::pair<ClaimId, Claim>> claims{{0, claim}, {1, claim}};
+    const auto reference = place_priority(graph, claims, {}, {}, service, {}, {}, {});
+    auto expected = amounts(reference);
+    expected.push_back(0);
+    const auto column = [&](std::size_t j) {
+      auto id = result.columns[j];
+      return batch.columns[id == -2 ? batch.cases.front().columns[j] : id];
+    };
+    EXPECT_EQ(column(0), expected);
+    EXPECT_EQ(column(1), job.nodes.empty() ? std::vector<Amount>({0, 0, 0}) : std::vector<Amount>({4, 4, 1}));
+    EXPECT_EQ(column(3), column(1));
+    std::vector<std::uint64_t> costs(3);
+    for (auto [row, cost, units] : result.costs) costs[row] += static_cast<std::uint64_t>(cost * units);
+    for (const auto& [id, row] : reference.rows()) EXPECT_EQ(costs[id], row.total_cost->lo);
+    EXPECT_EQ(costs[2], 0);
+  }
+  int calls = 0;
+  EXPECT_THROW((void)place_cases(g, {older}, jobs, order, false, 4, [&] {
+    if (++calls == 3) throw std::runtime_error("interrupted");
+  }), std::runtime_error);
 }

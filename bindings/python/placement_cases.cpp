@@ -18,14 +18,18 @@ std::vector<CasePriority> demands(const py::sequence& priorities) {
   for (auto item : priorities) {
     auto [sets, values] = py::cast<std::pair<py::object, py::object>>(item);
     const auto rows = integer_sequence<Amount>(values, "rows");
-    if (sets.is_none()) {
+    const bool controlled = py::isinstance<py::str>(sets) && sets.cast<std::string>() == "controlled";
+    if (sets.is_none() || controlled) {
+      if (controlled && (rows.empty() || rows.size() % 4))
+        throw py::value_error("expected source, destination, scope and units per controlled TE row");
       if (rows.size() % 4) throw py::value_error("expected source, destination, scope and units per ECMP row");
       auto& p = result.emplace_back();
+      auto& pairs = controlled ? p.controlled : p.ecmp;
       for (std::size_t j = 0; j < rows.size(); j += 4) {
         if (!std::in_range<NodeId>(rows[j]) || !std::in_range<NodeId>(rows[j + 1]) || rows[j + 2] < 0)
-          throw py::value_error("invalid ECMP node or scope");
-        p.rows.push_back({p.ecmp.size(), static_cast<std::size_t>(rows[j + 2]), rows[j + 3]});
-        p.ecmp.emplace_back(static_cast<NodeId>(rows[j]), static_cast<NodeId>(rows[j + 1]));
+          throw py::value_error(controlled ? "invalid controlled TE node or scope" : "invalid ECMP node or scope");
+        p.rows.push_back({pairs.size(), static_cast<std::size_t>(rows[j + 2]), rows[j + 3]});
+        pairs.emplace_back(static_cast<NodeId>(rows[j]), static_cast<NodeId>(rows[j + 1]));
       }
       continue;
     }
@@ -243,7 +247,8 @@ void register_placement_cases(py::module_& m) {
       py::arg("costs") = false, py::arg("workers") = 1,
       "Place single-ended priorities under failures and share overloaded links.\n"
       "Each priority is (sets, flat set/scope/units triples) for controller LSPs or\n"
-      "(None, flat source/destination/scope/units groups) for ECMP. Cases contain controls,\n"
+      "(None, flat source/destination/scope/units groups) for ECMP. Use 'controlled' instead\n"
+      "of None for an all-controlled centralized TE batch. Cases contain controls,\n"
       "flat (case, index) pairs for nodes, edges, marks and excused nodes, then flat capacity\n"
       "triples (case, edge, units). See docs/semantics.md for output columns and selection.");
 }

@@ -695,11 +695,13 @@ bool protect(std::span<const Row> rows, std::span<Amount> spare) {
   return true;
 }
 
+} // namespace
+
 // On an entirely routed priority no fixed program needs to be evaluated
 // at a tentative level. Keep each row's pending increments on its current
 // path, and materialize them only at the row's next event. Each direction
 // independently indexes the rows that need its unprotected capacity.
-std::vector<Amount> fill_free(std::span<const Row> rows, std::span<const Amount> offers,
+std::vector<Amount> detail::fill_free(std::span<PriorityFlow* const> rows, std::span<const Amount> offers,
                              std::span<const Amount> entry_service) {
   struct Turn {
     std::uint64_t bucket;
@@ -737,7 +739,7 @@ std::vector<Amount> fill_free(std::span<const Row> rows, std::span<const Amount>
   std::vector<EdgeId> dirty, debited;
   std::vector<Turn> tied;
   auto amount_before = [&](std::size_t row, std::uint64_t bucket) {
-    const auto x = rows[row].controller->amount();
+    const auto x = rows[row]->amount();
     return std::max(x, std::min(cursor[row].limit, detail::turns_before(bucket, offers[row])));
   };
   auto amount_at = [&](std::size_t row, const Turn& frontier) {
@@ -755,14 +757,14 @@ std::vector<Amount> fill_free(std::span<const Row> rows, std::span<const Amount>
     if (resource.members.empty()) return;
     if (resource.members.size() == 1) {
       const auto i = resource.members.front();
-      const auto x = rows[i].controller->amount();
+      const auto x = rows[i]->amount();
       if (cursor[i].limit - x > spare[edge]) events.push({turn(i, x + spare[edge]), e, resource.version});
       return;
     }
     auto left_before = [&](std::uint64_t bucket) {
       Amount left = spare[edge];
       for (auto row : resource.members) {
-        left -= amount_before(row, bucket) - rows[row].controller->amount();
+        left -= amount_before(row, bucket) - rows[row]->amount();
         if (left < 0) return Amount {-1};
       }
       return left;
@@ -770,7 +772,7 @@ std::vector<Amount> fill_free(std::span<const Row> rows, std::span<const Amount>
     Amount wanted = spare[edge];
     long double served = 0, offered = 0;
     for (auto i : resource.members) {
-      const auto x = rows[i].controller->amount();
+      const auto x = rows[i]->amount();
       if (wanted >= 0) wanted -= cursor[i].limit - x;
       served += x;
       offered += offers[i];
@@ -824,7 +826,7 @@ std::vector<Amount> fill_free(std::span<const Row> rows, std::span<const Amount>
   };
   auto attach = [&](std::size_t row) {
     auto& q = cursor[row];
-    auto& flow = *rows[row].controller;
+    auto& flow = *rows[row];
     q.limit = flow.amount() + flow.own_path_room();
     if (q.limit > flow.amount()) flow.shared_path(q.shared);
     for (EdgeId e : q.shared) {
@@ -845,7 +847,7 @@ std::vector<Amount> fill_free(std::span<const Row> rows, std::span<const Amount>
     }
     q.shared.clear();
     ++q.version;
-    q.limit = rows[row].controller->amount();
+    q.limit = rows[row]->amount();
   };
   auto settle = [&] {
     std::sort(dirty.begin(), dirty.end());
@@ -857,13 +859,13 @@ std::vector<Amount> fill_free(std::span<const Row> rows, std::span<const Amount>
     current = spare;
     for (std::size_t j = 0; j < rows.size(); ++j) {
       if (cursor[j].shared.empty()) continue;
-      const auto extra = amount_at(j, frontier) - rows[j].controller->amount();
+      const auto extra = amount_at(j, frontier) - rows[j]->amount();
       for (EdgeId e : cursor[j].shared) current[static_cast<std::size_t>(e)] -= extra;
     }
   };
   for (;;) {
     for (std::size_t i = 0; i < rows.size(); ++i) {
-      auto& flow = *rows[i].controller;
+      auto& flow = *rows[i];
       cursor[i].limit = grants[i] = flow.amount();
       if (flow.amount() == offers[i]) continue;
       if (flow.returning()) events.push({turn(i, flow.amount()), -1, cursor[i].version});
@@ -880,7 +882,7 @@ std::vector<Amount> fill_free(std::span<const Row> rows, std::span<const Amount>
         overflow(event.edge);
         continue;
       }
-      auto& flow = *rows[row].controller;
+      auto& flow = *rows[row];
       // This direction's prediction has been consumed. Even if the row
       // leaves it, the remaining members need a new event.
       if (event.edge >= 0) dirty.push_back(event.edge);
@@ -916,7 +918,7 @@ std::vector<Amount> fill_free(std::span<const Row> rows, std::span<const Amount>
     }
     bool gained = false, complete = true;
     for (std::size_t i = 0; i < rows.size(); ++i) {
-      auto& flow = *rows[i].controller;
+      auto& flow = *rows[i];
       flow.push(cursor[i].limit - flow.amount(), spare);
       detach(i);
       gained |= flow.amount() > grants[i];
@@ -925,9 +927,11 @@ std::vector<Amount> fill_free(std::span<const Row> rows, std::span<const Amount>
     }
     dirty.clear();
     if (!gained || complete) return grants;
-    for (const auto& row : rows) row.controller->release(spare);
+    for (const auto& row : rows) row->release(spare);
   }
 }
+
+namespace {
 
 // Between path and resource events, the active controllers' paths are
 // constant. Index their pending uses by resource and find the first
@@ -1223,7 +1227,12 @@ PriorityPlacement place_priority(std::shared_ptr<const Graph> graph,
   };
   const bool routed = std::ranges::any_of(rows, [](const Row& row) { return row.controller != nullptr; });
   const bool all_routed = routed && std::ranges::all_of(rows, [](const Row& row) { return row.controller != nullptr; });
-  const auto grants = all_routed ? fill_free(rows, offers, C) :
+  std::vector<detail::PriorityFlow*> controllers;
+  if (all_routed) {
+    controllers.reserve(rows.size());
+    for (const auto& row : rows) controllers.push_back(row.controller.get());
+  }
+  const auto grants = all_routed ? detail::fill_free(controllers, offers, C) :
       routed ? fill_routed(rows, offers, choices, C, probe, choose, scratch) : fill_fixed(offers, choices, probe, choose);
   std::vector<PlacementResult> projections(rows.size());
   for (std::size_t i = 0; i < rows.size(); ++i) {

@@ -2513,6 +2513,17 @@ both planning and service. All rows of a priority share overloaded edges at
 once, with earlier rows winning ties. For example, on a single edge 0 → 1 of
 capacity 5, `[(None, [0, 1, 1, 4, 0, 1, 0, 4])]` delivers 3 and 2, in that order.
 
+For controlled centralized TE use `("controlled", rows)` at every priority,
+with the same groups of four integers as ECMP. Each flow has one source,
+one destination, optimized allocation and unrestricted routes. Offers compete
+for remaining service by the turns of `place_priority`. Only actual loads
+reduce the service available to younger priorities. This form rejects marks
+and `paths=True`. The two loss columns in `values` and `totals` now count
+units refused for lack of a route and units refused for lack of capacity,
+respectively. These units were never admitted. The excused column and the
+rules for excluding excused units from totals remain the same. Path costs
+come from decomposing each final flow after all rerouting within the priority.
+
 The six integer sequences in `cases` give one control index per case and five flat lists
 of changes. Give pairs (case, node) for failed nodes, then pairs (case, edge) for failed
 edges, then for last-resort edges, then pairs (case, node) for failed ends whose offers

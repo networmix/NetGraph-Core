@@ -77,4 +77,8 @@ private:
   std::vector<std::pair<Cost, Amount>> curve_;
 };
 
+// All rows have freely routed controllers. The input order breaks ties.
+[[nodiscard]] std::vector<Amount> fill_free(std::span<PriorityFlow* const> rows, std::span<const Amount> offers,
+                                            std::span<const Amount> entry_service);
+
 } // namespace netgraph::core::detail

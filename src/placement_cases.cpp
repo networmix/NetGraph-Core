@@ -14,6 +14,7 @@
 #include "netgraph/core/detail/graph_access.hpp"
 #include "netgraph/core/detail/parallel.hpp"
 #include "netgraph/core/detail/program_data.hpp"
+#include "netgraph/core/detail/priority_flow.hpp"
 #include "netgraph/core/shortest_path_cache.hpp"
 #include "netgraph/core/detail/private_hooks.hpp"
 #include "netgraph/core/detail/search_detail.hpp"
@@ -35,6 +36,8 @@ struct Shape {
   std::size_t rows{}, scopes{};
   bool ecmp{};
   detail::TunnelDistances distances{};
+  bool controlled{};
+  const detail::PriorityArcs* arcs{};
 };
 
 Shape validate(const Graph& g, const std::vector<CasePriority>& priorities, const std::vector<PlacementCase>& cases,
@@ -45,6 +48,13 @@ Shape validate(const Graph& g, const std::vector<CasePriority>& priorities, cons
   if (order.size() != g.edge_capacity_units().size()) throw std::invalid_argument("order needs one rank per edge");
   for (std::size_t k = 0; k < priorities.size(); ++k) {
     const auto& priority = priorities[k];
+    if (!priority.controlled.empty()) {
+      if (!priority.ecmp.empty() || !priority.sets.empty()) throw std::invalid_argument("mixed controlled priority");
+      shape.controlled = true;
+      for (auto [a, b] : priority.controlled)
+        if (a == b || a < 0 || a >= g.num_nodes() || b < 0 || b >= g.num_nodes())
+          throw std::invalid_argument("expected two distinct controlled TE nodes of the graph");
+    }
     for (std::size_t j = 0; j < priority.sets.size(); ++j) {
       const auto& set = priority.sets[j];
       const auto invalid = [&](const char* reason) {
@@ -72,7 +82,9 @@ Shape validate(const Graph& g, const std::vector<CasePriority>& priorities, cons
     }
     shape.rows += priority.rows.size();
     for (const auto& row : priority.rows) {
-      if (!priority.ecmp.empty()) {
+      if (!priority.controlled.empty()) {
+        if (row.set >= priority.controlled.size()) throw std::invalid_argument("unknown controlled TE pair");
+      } else if (!priority.ecmp.empty()) {
         if (row.set >= priority.ecmp.size()) throw std::invalid_argument("unknown ECMP pair");
       } else if (row.set >= priority.sets.size()) throw std::invalid_argument("unknown LSP set");
       if (row.units < 0 || row.units >= kDomainLimit - total)
@@ -82,12 +94,15 @@ Shape validate(const Graph& g, const std::vector<CasePriority>& priorities, cons
       shape.scopes = std::max(shape.scopes, row.scope + 1);
     }
   }
+  if (shape.controlled && std::ranges::any_of(priorities, [](const auto& p) { return p.controlled.empty(); }))
+    throw std::invalid_argument("controlled TE requires an all-controlled batch");
   if (shape.scopes > shape.rows) throw std::invalid_argument("scope index exceeds row count");
   for (std::size_t i = 0; i < cases.size(); ++i) {
     const auto invalid = [i](const char* reason) {
       return std::invalid_argument("case " + std::to_string(i) + ": " + reason);
     };
     const auto& c = cases[i];
+    if (shape.controlled && !c.marked.empty()) throw invalid("controlled TE does not accept marks");
     if (c.control > i || cases[c.control].control != c.control)
       throw invalid("a control must precede its cases and be its own control");
     for (auto v : c.nodes)
@@ -442,6 +457,67 @@ void forward_ecmp(const Graph& g, const CasePriority& p, const Eligibility& down
   }
 }
 
+// Single-ended centralized TE. A shortfall is either a missing path or
+// exhausted capacity. Neither is a drop of already admitted traffic.
+// The common controller reads only the reachable endpoints and source rule
+// for this policy. Excluded edges already have zero available service. Keep
+// topology reachability separate from service exhausted by older priorities.
+void controlled_case(const Graph& g, const CasePriority& p, const Eligibility& down, Roster& roster,
+                     const detail::PriorityArcs* arcs, Units& available, std::vector<Units>& loads,
+                     Solution& solution, std::size_t start, bool costs) {
+  std::optional<detail::PriorityArcs> local;
+  if (!arcs) arcs = &local.emplace(g);
+  FlowLedger ledger(std::shared_ptr<const Graph>(std::shared_ptr<const Graph>{}, &g));
+  std::vector<detail::PolicyEngine> engines;
+  std::vector<detail::PriorityFlow> flows;
+  std::vector<detail::PriorityFlow*> controllers;
+  Units offers;
+  engines.reserve(p.rows.size());
+  flows.reserve(p.rows.size());
+  controllers.reserve(p.rows.size());
+  offers.reserve(p.rows.size());
+  for (const auto& row : p.rows) {
+    const auto [a, b] = p.ends(row);
+    auto& engine = engines.emplace_back(ledger, FlowPolicyConfig{CentralizedTE{SourceAllocation::Optimized},
+                                                               Admission::Lossless});
+    engine.graph = ledger.graph();
+    engine.source_allocation = SourceAllocation::Optimized;
+    if (down.allows_node(b)) engine.allowed_destinations.push_back(b);
+    if (roster.connected(a, b, down)) engine.reachable_sources.push_back(a);
+    controllers.push_back(&flows.emplace_back(engine, row.units, available, *arcs));
+    offers.push_back(row.units);
+  }
+  const auto grants = detail::fill_free(controllers, offers, available);
+  for (std::size_t j = 0; j < flows.size(); ++j) {
+    const auto& row = p.rows[j];
+    const auto i = start + j;
+    const auto& flow = flows[j];
+    solution.rows[0][i] = grants[j];
+    solution.rows[flow.empty_outcome() == Termination::NoRoute ? 1 : 2][i] = row.units - grants[j];
+    if (!grants[j]) continue;
+    const auto carried = flow.carried();
+    for (std::size_t e = 0; e < carried.size(); ++e) {
+      if (!carried[e]) continue;
+      available[e] -= carried[e];
+      if (!loads.empty()) loads[row.scope][e] += carried[e];
+    }
+    if (!costs) continue;
+    // The only destination withdraws the entire grant.
+    const auto paths = detail::decompose(g, {}, Units(carried.begin(), carried.end()), engines[j].reachable_sources,
+                                         engines[j].allowed_destinations);
+    for (const auto& path : paths.paths) {
+      Cost cost = 0;
+      for (auto e : path.edges) cost += g.edge_costs()[e];
+      auto& cells = solution.result.costs;
+      const auto id = static_cast<Amount>(i);
+      if (!cells.empty() && cells.back()[0] == id && cells.back()[1] == cost)
+        cells.back()[2] += path.weight;
+      else
+        cells.push_back({id, cost, path.weight});
+    }
+  }
+}
+
 Solution solve(const Graph& g, const std::vector<CasePriority>& priorities, Shape shape, const PlacementCase& c,
                std::span<const Amount> order, bool paths, bool first_case, const Plans& healthy,
                Plans* capture = nullptr, const std::vector<EdgeId>* component = nullptr) {
@@ -477,7 +553,9 @@ Solution solve(const Graph& g, const std::vector<CasePriority>& priorities, Shap
     const auto& p = priorities[k];
     const auto* base = k < healthy.size() ? &healthy[k] : nullptr;
     try {
-      if (!p.ecmp.empty()) {
+      if (!p.controlled.empty()) {
+        controlled_case(g, p, down, roster, shape.arcs, available, loads, solution, start, c.costs);
+      } else if (!p.ecmp.empty()) {
         auto* keep = capture ? &capture->emplace_back() : nullptr;
         forward_ecmp(g, p, down, *dags, base, keep, available, free, loads, solution, start, first_case, c.costs);
       } else {
@@ -602,6 +680,9 @@ std::optional<Units> signature(const Graph& g, const Part& part, std::span<const
 
   std::set<std::uint64_t> checked;
   for (const auto& priority : part.priorities) {
+    // Controlled paths break ties by original input position. Only share
+    // repeated masks of the same component, never across components.
+    if (!priority.controlled.empty()) return {};
     key.push_back(static_cast<Amount>(priority.sets.size()));
     for (const auto& set : priority.sets) {
       const auto& mask = set.eligibility;
@@ -653,6 +734,8 @@ std::vector<Part> split(const Graph& g, const std::vector<CasePriority>& priorit
   if (cases.size() < 2 || std::ranges::any_of(cases, [](const auto& job) { return !job.marked.empty(); })) return {};
   Components ids(g);
   for (const auto& priority : priorities)
+    for (auto [a, b] : priority.controlled) ids.join(a, b);
+  for (const auto& priority : priorities)
     for (const auto& set : priority.sets) {
       if (std::get<CentralizedTE>(set.routing).tunnel_count->up_to) return {};
       ids.join(set.sources.front(), set.destinations.front());
@@ -660,6 +743,8 @@ std::vector<Part> split(const Graph& g, const std::vector<CasePriority>& priorit
   std::map<NodeId, std::size_t> active;
   for (const auto& priority : priorities)
     for (const auto& set : priority.sets) active.try_emplace(ids.find(set.sources.front()), active.size());
+  for (const auto& priority : priorities)
+    for (auto [a, b] : priority.controlled) active.try_emplace(ids.find(a), active.size());
   if (active.size() < 2) return {};
   std::vector<Part> parts(active.size() + 1);
   auto owner = [&](NodeId node) {
@@ -680,6 +765,12 @@ std::vector<Part> split(const Graph& g, const std::vector<CasePriority>& priorit
       auto& local = parts[p].priorities.back();
       index.emplace_back(p, local.sets.size());
       local.sets.push_back(set);
+    }
+    for (auto pair : priority.controlled) {
+      const auto p = owner(pair.first);
+      auto& local = parts[p].priorities.back();
+      index.emplace_back(p, local.controlled.size());
+      local.controlled.push_back(pair);
     }
     for (auto ask : priority.rows) {
       const auto [p, set] = index[ask.set];
@@ -845,7 +936,7 @@ void run_parts(const Graph& g, std::vector<Part>& parts, Shape shape, const std:
       job.keep = local->loads;
       job.costs = local->costs;
       const bool capture = begin == 0 && key->nodes.empty() && key->edges.empty() && key->capacities.empty();
-      const Shape local_shape{part->rows.size(), part->scopes.size(), false, shape.distances};
+      const Shape local_shape{part->rows.size(), part->scopes.size(), false, shape.distances, shape.controlled, shape.arcs};
       local->solved = solve(g, part->priorities, local_shape, job, order, false, begin == 0,
                             begin == 0 ? empty : part->healthy, capture ? &part->healthy : nullptr, &part->edges);
     });
@@ -945,9 +1036,35 @@ CaseBatch place_cases(const Graph& g, const std::vector<CasePriority>& prioritie
   };
 
   std::vector<Part> parts;
+  if (shape.controlled && paths) throw std::invalid_argument("controlled TE has no LSP sets");
   if (!paths && !shape.ecmp) parts = split(g, priorities, cases, order);
   const auto distances = batch_distances(g, priorities, cases, parts, checkpoint);
   shape.distances = distances;
+  // Populate every possible source before sharing the lazy table with
+  // workers. Over budget, use one local table per active priority instead.
+  std::optional<detail::PriorityArcs> arcs;
+  if (shape.controlled) {
+    // At most eight controllers working on masks concurrently. Limit
+    // their combined dense flow state to about 256 MiB or one mask.
+    std::size_t width = 1;
+    for (const auto& p : priorities) width = std::max(width, p.rows.size());
+    const auto per_flow = 64ULL * g.num_edges() + 96ULL * g.num_nodes() + 1024;
+    const auto budget = (256ULL << 20) / per_flow / width;
+    workers = std::min(workers, static_cast<std::int32_t>(std::clamp<std::size_t>(budget, 1, 8)));
+  }
+  if (shape.controlled && cases.size() > 1) {
+    std::set<NodeId> sources;
+    for (const auto& p : priorities)
+      for (const auto& row : p.rows) sources.insert(p.ends(row).first);
+    if (sources.size() <= (1U << 20) / sizeof(Cost) / static_cast<std::size_t>(g.num_nodes())) {
+      arcs.emplace(g);
+      for (auto a : sources) {
+        (void)arcs->source_prices(g, a);
+        if (checkpoint) checkpoint();
+      }
+      shape.arcs = &*arcs;
+    }
+  }
   if (!parts.empty()) {
     run_parts(g, parts, shape, cases, order, workers, publish, checkpoint);
     return batch;

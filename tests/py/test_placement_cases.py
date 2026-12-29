@@ -658,3 +658,45 @@ def test_ecmp_difference_preserves_split_order_and_recomputes_downstream_remaind
         np.testing.assert_array_equal(
             out.loads[out.loads[:, 0] == i, 1:], only.loads[:, 1:]
         )
+
+
+def test_controlled_component_reuse_and_refusals():
+    import _netgraph_core as ext
+
+    g = ngc.Graph(4, [0, 0, 2], [1, 1, 3], [3, 4, 5], [1, 3, 2], 1.0)
+    priorities = [
+        ("controlled", [0, 1, 0, 4, 2, 3, 1, 7]),
+        ("controlled", [0, 1, 1, 5]),
+    ]
+    if HOOKS:
+        ext._take_lsp_counts()
+    out = ngc.place_cases(
+        g,
+        priorities,
+        ([0, 0, 0], [2, 3], [1, 0], [], [2, 3], []),
+        order=[0, 1, 2],
+        costs=True,
+        loads=([1, 1, 1], [0, 0, 0], [0, 0, 0]),
+        workers=8,
+    )
+    if HOOKS:
+        assert ext._take_lsp_counts()[0] == 4
+    assert read(out, 0)[:3] == [[4, 5, 3], [0, 0, 0], [0, 2, 2]]
+    assert read(out, 1)[:3] == [[4, 5, 0], [0, 0, 0], [0, 2, 5]]
+    assert read(out, 2) == [[4, 0, 3], [0, 7, 0], [0, 0, 2], [0, 7, 0]]
+    assert [r for r in out.costs.tolist() if r[0] == 1] == [
+        [1, 0, 3, 4],
+        [1, 1, 2, 5],
+    ]
+    assert [r for r in out.loads.tolist() if r[0] == 2] == [
+        [2, 0, 0, 3],
+        [2, 0, 1, 1],
+        [2, 1, 1, 3],
+    ]
+    args = ([0], [], [], [], [], [])
+    with pytest.raises(ValueError, match="all-controlled"):
+        ngc.place_cases(g, [*priorities, (None, [0, 1, 0, 1])], args, order=[0, 1, 2])
+    with pytest.raises(ValueError, match="marks"):
+        ngc.place_cases(g, priorities, ([0], [], [], [0, 1], [], []), order=[0, 1, 2])
+    with pytest.raises(ValueError, match="no LSP sets"):
+        ngc.place_cases(g, priorities, args, order=[0, 1, 2], paths=True)

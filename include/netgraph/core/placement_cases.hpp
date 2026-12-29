@@ -29,7 +29,10 @@ struct CasePriority {
   std::vector<CaseOffer> rows;  // Local indices, sharing ties in row order.
   // Either one set per LSP group, or one (source, destination) per ECMP row.
   std::vector<std::pair<NodeId, NodeId>> ecmp{};
+  // Controlled, unrestricted centralized TE. One source and one sink per row.
+  std::vector<std::pair<NodeId, NodeId>> controlled{};
   [[nodiscard]] std::pair<NodeId, NodeId> ends(const CaseOffer& row) const {
+    if (!controlled.empty()) return controlled[row.set];
     if (!ecmp.empty()) return ecmp[row.set];
     const auto& s = sets[row.set];
     return {s.sources.front(), s.destinations.front()};

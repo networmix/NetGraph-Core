@@ -3068,7 +3068,7 @@ def place_cases(
     graph: Graph,
     priorities: collections.abc.Sequence[
         tuple[
-            collections.abc.Sequence[LspSet] | None,
+            collections.abc.Sequence[LspSet] | typing.Literal["controlled"] | None,
             collections.abc.Sequence[typing.SupportsIndex]
             | numpy.typing.NDArray[numpy.integer],
         ]
@@ -3106,7 +3106,8 @@ def place_cases(
     """
     Place single-ended priorities under failures and share overloaded links.
     Each priority is (sets, flat set/scope/units triples) for controller LSPs or
-    (None, flat source/destination/scope/units groups) for ECMP. Cases contain controls,
+    (None, flat source/destination/scope/units groups) for ECMP. Use 'controlled' instead
+    of None for an all-controlled centralized TE batch. Cases contain controls,
     flat (case, index) pairs for nodes, edges, marks and excused nodes, then flat capacity
     triples (case, edge, units). See docs/semantics.md for output columns and selection.
     """

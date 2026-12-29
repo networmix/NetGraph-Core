@@ -1118,7 +1118,7 @@ def place_cases(
     graph: Graph,
     priorities: collections.abc.Sequence[
         tuple[
-            collections.abc.Sequence[LspSet] | None,
+            collections.abc.Sequence[LspSet] | typing.Literal["controlled"] | None,
             collections.abc.Sequence[typing.SupportsIndex]
             | numpy.typing.NDArray[numpy.integer],
         ]
