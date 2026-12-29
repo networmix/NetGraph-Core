@@ -498,6 +498,7 @@ void controlled_case(const Graph& g, const CasePriority& p, const Eligibility& d
     const auto carried = flow.carried();
     for (std::size_t e = 0; e < carried.size(); ++e) {
       if (!carried[e]) continue;
+      if (carried[e] > available[e]) throw std::logic_error("priority controller exceeds entry service");
       available[e] -= carried[e];
       if (!loads.empty()) loads[row.scope][e] += carried[e];
     }
