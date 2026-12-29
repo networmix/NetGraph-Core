@@ -943,7 +943,10 @@ def replay_installed(
         collections.abc.Sequence[typing.SupportsIndex]
         | numpy.typing.NDArray[numpy.integer]
     ],
-) -> tuple[tuple[int, ...], tuple[tuple[int, tuple[tuple[int, int, int, int, int, int], ...]], ...]]: ...
+) -> tuple[
+    tuple[int, ...],
+    tuple[tuple[int, tuple[tuple[int, int, int, int, int, int], ...]], ...],
+]: ...
 
 # reason: ranked claim/set maps and independently optional integer edge budgets
 # generated: def place_priority(graph: Graph, claims: typing.Any, *, lsp_sets: typing.Any = None, designs: typing.Any = None, service: typing.Any = None, reservable: typing.Any = None, plannable: typing.Any = None, outputs: typing.Any = None) -> typing.Any:
