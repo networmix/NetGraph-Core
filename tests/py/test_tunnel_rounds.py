@@ -253,6 +253,18 @@ def test_the_parts_of_an_offer_add_up(offer, ranks):
     assert placed.rows[3].admitted == offer
 
 
+@pytest.mark.parametrize("width", [4000, 5000, 10000])
+def test_two_parts_that_are_almost_whole_make_no_third_unit(width):
+    """The claim of 2 has a share of 5000/5001 at each tail, which is a whole unit but for less
+    than 2^-12, and the sum of both is further from 2 than that."""
+    g, edges = graph(3, [(0, 1, width, 1), (0, 2, width, 1)])
+    pairs = [Pair(0, tail, 0, 1) for tail in (1, 2, 1, 2, 1, 2)]
+    singles = [0, 0] + [width // 2] * 4
+    placed, alone = choose(g, edges, pairs, singles, [(2, [0, 1])])
+    assert alone.divisions == ((1, 1),)
+    assert placed.rows[6].admitted == 2
+
+
 def test_a_marked_tail_gets_nothing_while_others_have_room():
     """Without a share, the tunnel to the drained tail stays up."""
     g, edges = graph(3, [(0, 1, 5, 1), (0, 2, 5, 1)])

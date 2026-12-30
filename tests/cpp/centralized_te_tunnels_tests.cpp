@@ -903,8 +903,11 @@ TEST(TunnelRanges, T2ManyTunnels) {
   const Amount c = (Amount {1} << 60) - 1;
   auto p = make(ordered(5, {{0, 4, c, 1}, {1, 4, c, 1}, {2, 4, c, 1}, {3, 4, c, 1}}), {0, 1, 2, 3}, {4}, t2(16));
   const auto r = p->replace(INF, kL62 - 1);
-  EXPECT_EQ(r.plan->total_planned_bandwidth, kL62 - 4);
-  EXPECT_EQ(r.plan->max_lossless_offer, kL62 - 4);
+  // Shares of the room can miss one unit for each 10^12 of such a design.
+  for (Amount got : {*r.plan->total_planned_bandwidth, *r.plan->max_lossless_offer}) {
+    EXPECT_LE(got, kL62 - 4);
+    EXPECT_GE(got, kL62 - 4 - kL62 / 1'000'000'000'000);
+  }
   EXPECT_EQ(p->replace(INF).plan->total_planned_bandwidth, kL62 - 4);
 }
 
@@ -1207,8 +1210,68 @@ TEST(WholeShares, NoTailTakesTheWholeRest) {
   }
 }
 
-// Two claims of 2^61 on one pair with paths of 2^59 and 3 * 2^58. The level counts 2^13 units of a
-// claim there, and nothing of the room is lost to it.
+// One line leads to n equal tails, and every claim may use all of them. Its share is ask * line / asks,
+// or its ask. Whatever the sizes and the order: every claim gets this without its fraction, or one unit
+// more. Its tails differ by one unit at most, and the claims together fill the line.
+void expect_a_shared_line(int n, Amount line, const Amounts& asks) {
+  Room in {n + 2, {{0, 1, line, 1}}, {}, {}};
+  std::vector<std::size_t> all;
+  for (int t = 0; t < n; ++t) {
+    in.rows.push_back({1, 2 + t, line, 1});
+    in.pairs.emplace_back(0, 2 + t);
+    all.push_back(static_cast<std::size_t>(t));
+  }
+  const Amount asked = sum_of(asks);
+  for (bool turned : {false, true}) {
+    SCOPED_TRACE(testing::Message() << n << " tails, line " << line << ", first ask " << asks[0] << (turned ? ", turned" : ""));
+    in.claims.clear();
+    for (Amount ask : asks) in.claims.push_back({ask, all});
+    if (turned) {
+      std::ranges::reverse(in.claims);
+      for (auto& claim : in.claims) std::ranges::reverse(claim.second);
+    }
+    const auto units = whole_shares(in);
+    Amount together = 0;
+    for (std::size_t c = 0; c < units.size(); ++c) {
+      const Amount ask = in.claims[c].first, got = sum_of(units[c]);
+      const Amount least = asked <= line ? ask : static_cast<Amount>(detail::div_u128(detail::mul_u64(static_cast<std::uint64_t>(ask), static_cast<std::uint64_t>(line)), static_cast<std::uint64_t>(asked)));
+      EXPECT_GE(got, least);
+      EXPECT_LE(got, std::min(ask, least + 1));
+      const auto [low, high] = std::ranges::minmax(units[c]);
+      EXPECT_LE(high - low, 1);
+      together += got;
+    }
+    EXPECT_EQ(together, std::min(line, asked));
+  }
+}
+TEST(WholeShares, ALineBeforeTheForkAtEverySize) {
+  for (int n = 1; n <= 64; ++n) {
+    for (Amount size = 1; size <= 1'000'000'000'000; size *= 10) {
+      expect_a_shared_line(n, size, {size});
+      expect_a_shared_line(n, size + 7, {size, size + 3});
+      expect_a_shared_line(n, size, {2, size, size});
+      expect_a_shared_line(n, 2 * size - 1, {size, 1, 3 * size, 17});
+    }
+  }
+  // Above 10^12 as long as the parts are no finer than the level.
+  expect_a_shared_line(2, (Amount {1} << 50) + 6, {Amount {1} << 51, Amount {1} << 51});
+}
+
+// A claim of 2 has almost a whole unit at each of two tails, and its sum is further from a whole
+// number than each part. Two claims of half a line at every tail stand beside it.
+TEST(WholeShares, TwoPartsThatAreAlmostWhole) {
+  for (Amount w : {4000, 5000, 10'000, 1'000'000}) {
+    const Room in {3, {{0, 1, w, 1}, {0, 2, w, 1}}, {{0, 1}, {0, 2}, {0, 1}, {0, 2}, {0, 1}, {0, 2}},
+                   {{2, {0, 1}}, {w / 2, {2}}, {w / 2, {3}}, {w / 2, {4}}, {w / 2, {5}}}};
+    const auto units = whole_shares(in);
+    EXPECT_GE(sum_of(units[0]), 1) << w;
+    EXPECT_LE(sum_of(units[0]), 2) << w;
+    EXPECT_LE(units[0][0] + units[2 - 1][0] + units[3][0], w) << w;
+    EXPECT_LE(units[0][1] + units[2][0] + units[4][0], w) << w;
+  }
+}
+
+// Two claims of 2^61 on one pair with paths of 2^59 and 3 * 2^58 use the whole room.
 TEST(WholeShares, HugeClaimsUseTheWholeRoom) {
   const Room in {2, {{0, 1, Amount {1} << 59, 1}, {0, 1, Amount {3} << 58, 2}}, {{0, 1}}, {{Amount {1} << 61, {0}}, {Amount {1} << 61, {0}}}};
   const auto units = whole_shares(in, 8);
@@ -1256,14 +1319,20 @@ TEST(WholeShares, NamesMoveOneUnitAtMost) {
   std::mt19937 rng(20261230);
   const auto below = [&](int n) { return static_cast<int>(rng() % static_cast<unsigned>(n)); };
   int moved = 0;
-  for (int trial = 0; trial < 3000; ++trial) {
+  for (int trial = 0; trial < 6000; ++trial) {
     SCOPED_TRACE(trial);
+    // Half of the networks have capacities and asks of very different sizes, up to 2 * 10^12.
+    const auto size = [&, wide = trial % 2 != 0](int most) {
+      Amount x = 1 + below(most);
+      for (int k = wide ? below(12) : 0; k > 0; --k) x = 10 * x + below(10);
+      return x;
+    };
     const int n = 4 + below(5);
     Room in {n, {}, {}, {}};
-    for (int v = 1; v < n; ++v) in.rows.push_back({below(v), v, 1 + below(18), 1 + below(2)});
+    for (int v = 1; v < n; ++v) in.rows.push_back({below(v), v, size(18), 1 + below(2)});
     for (int x = 2 + below(9); x > 0; --x) {
       const int a = below(n), b = below(n);
-      if (a < b) in.rows.push_back({a, b, 1 + below(18), 1 + below(2)});
+      if (a < b) in.rows.push_back({a, b, size(18), 1 + below(2)});
     }
     for (int v = 1; v < n; ++v) in.pairs.emplace_back(0, v);
     for (int c = 1 + below(6); c > 0; --c) {
@@ -1271,7 +1340,7 @@ TEST(WholeShares, NamesMoveOneUnitAtMost) {
       std::iota(options.begin(), options.end(), 0);
       std::ranges::shuffle(options, rng);
       options.resize(1 + static_cast<std::size_t>(below(static_cast<int>(options.size()))));
-      in.claims.push_back({1 + below(24), options});
+      in.claims.push_back({size(24), options});
     }
     std::vector<NodeId> name(static_cast<std::size_t>(n));
     std::iota(name.begin(), name.end(), 0);

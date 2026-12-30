@@ -8,24 +8,30 @@
   next way. A pair takes no more than its tunnels can carry over its widest path. A claim ends with
   its whole ask or when no way is left.
 
-  Then whole units. The share of a claim at a pair is rounded down, which gives back a part of a unit
-  on the ways taken last. A claim then takes units until it has the whole part of its share in all,
-  first the claims that had their whole ask. The others go on for the unit that they had begun, on
-  the cheapest path that still has room for one. Turns of one unit go as in priority_turns.hpp. A
-  unit goes to the pair where the claim is furthest below its share, or to such a pair of the last way
-  if the claim had its whole ask. So a claim has at most one unit more than the whole part of its share
-  at a pair. If no such pair has room, one unit of another claim can move
-  out of the way, to a pair where that claim is below its share too. If that does not help either,
-  only parts of units are left. The claim keeps its share, and a tunnel may be planned smaller. So
-  names decide about one unit of a claim in all, and about one at each of its pairs.
+  Growth is exact in integers. A claim that divides over n pairs grows by one integer part at each,
+  its rate divided by n and rounded down, and the edges are charged with these same parts. So the share
+  of a claim in all is the sum of its parts, also on an edge before they divide, and it never exceeds
+  the ask. Inside a pair, a part that divides at a node is rounded up, so edges are not overfilled.
 
-  Arithmetic: the level runs from 0 to 2^48, a part of a claim is a multiple of 1 / kWhole, and one
-  unit is kWhole * 2^48 / 2^s, where all claims together ask less than 2^(44 + s), and s <= 56. Sums of
-  integers do not depend on their order, so equal claims get equal shares whatever their rank.
-  What a claim uses is rounded up, and what it gets and the level are rounded down, so the shares fit
-  and never exceed the ask. An amount that is less than 2^-12 of a unit below a whole one counts as
-  whole. A level is worth more than a unit only to an ask above 2^48. Such a claim takes longer turns
-  for the unit that it had begun, up to the levels that rounding may have cost it.
+  Then whole units, which are rounded in one place. Every share in all is raised by 2^-12 of a unit,
+  in equal amounts at the pairs that it uses, and then rounded down, in all and at every pair. So the
+  whole parts at the pairs never add up to more than the whole part in all, and this never to more than
+  the ask. The claim takes units until it has the whole part in all, and last the unit that it had
+  begun, if a path has room for it. At a pair it never has more than one unit above the whole part.
+
+  What a pair has above its whole part is taken back from the ways taken last. A claim takes the next
+  unit at the pair where it is furthest below its share, or at such a pair of the last way if it had its
+  whole ask. Turns go as in priority_turns.hpp, first the claims that had their whole ask. If no pair
+  that is owed a unit has room, one unit of another claim can move out of the way, to a pair where that
+  claim is below its share too. If that does not help either, only parts of units are left there. The
+  claim keeps its share, and a tunnel may be planned smaller. The rest of an edge counts as a unit from
+  2^-12 below it. This only chooses among ways and never changes a sum. So names decide about one unit
+  of a claim in all, and about one at each of its pairs.
+
+  Sizes: the level runs from 0 to 2^L, and one unit is 2^(22 + L), with L = 105 - T if all claims
+  together ask less than 2^T, and 60 at most. Between two events, a claim loses less than ask / 2^L to
+  the rounding of the level, and a part less than 2^-22 of a unit. For asks up to 10^12 that come to
+  2^50 or less together, both stay far below 2^-12 of a unit.
 */
 #include <algorithm>
 #include <memory>
@@ -43,9 +49,7 @@
 namespace netgraph::core::detail {
 namespace {
 
-constexpr std::uint64_t kFull = std::uint64_t {1} << 48;
-constexpr std::uint64_t kOdd = 14549535;  // 3 * 3 * 5 * 7 * 11 * 13 * 17 * 19: up to 22 equal parts are exact
-constexpr std::uint64_t kWhole = kOdd << 8;
+constexpr int kRateBits = 22;  // of a unit for each ask of one, at the full level
 
 constexpr std::size_t at(std::int64_t i) noexcept { return static_cast<std::size_t>(i); }
 
@@ -55,8 +59,7 @@ U128 shr(U128 v, int k) noexcept {
   if (k >= 64) return {0, v.hi >> (k - 64)};
   return {v.hi >> k, (v.lo >> k) | (v.hi << (64 - k))};
 }
-U128 shr_up(U128 v, int k) noexcept { return shr(add(v, sub(shl({0, 1}, k), {0, 1})), k); }
-std::uint64_t part_of(std::uint64_t whole, std::size_t n) noexcept { return (whole + n - 1) / n; }
+U128 part_up(U128 whole, std::size_t n) noexcept { return divmod_wide(add(whole, {0, n - 1}), n).first; }
 
 struct Label {
   std::int64_t marks {0};
@@ -71,7 +74,7 @@ public:
   Fan(const Graph& g, const TunnelPair& pair)
       : g_(g), head_(pair.head), mask_(pair.eligibility), marks_(pair.last_resort), label_(at(g.num_nodes())),
         rank_(at(g.num_nodes()), -1), goal_(at(g.num_nodes()), 0), seen_(at(g.num_nodes()), 0),
-        flow_(at(g.num_nodes()), 0) {}
+        flow_(at(g.num_nodes())) {}
 
   [[nodiscard]] bool serves(const TunnelPair& p) const noexcept {
     return p.head == head_ && p.eligibility == mask_ && p.last_resort == marks_;
@@ -136,20 +139,21 @@ public:
     return best;
   }
 
-  // Split `whole` over the least paths of the pair, equally at every node.
+  // Split `whole` over the least paths of the pair, equally at every node and rounded up.
   template <class Open, class Use>
-  void split(const TunnelPair& pair, Open open, std::uint64_t whole, Use use) {
+  void split(const TunnelPair& pair, Open open, U128 whole, Use use) {
     const auto nodes = on_way(pair, open);
     flow_[at(head_)] = whole;
     for (NodeId u : nodes) {
-      const auto flow = std::exchange(flow_[at(u)], 0);
+      const auto flow = std::exchange(flow_[at(u)], U128 {});
       std::size_t ways = 0;
       each_least(u, open, [&](EdgeId, NodeId) { ++ways; });
       if (ways == 0) continue;
-      const auto part = part_of(flow, ways);
+      const auto part = part_up(flow, ways);
       each_least(u, open, [&](EdgeId e, NodeId v) {
         use(e, part);
-        flow_[at(v)] = std::min(whole, flow_[at(v)] + part);
+        const auto sum = add(flow_[at(v)], part);
+        flow_[at(v)] = sum > whole ? whole : sum;
       });
     }
   }
@@ -224,19 +228,20 @@ private:
   std::vector<Label> label_;
   std::vector<std::int64_t> rank_;
   std::vector<std::uint8_t> goal_;
-  std::vector<std::uint64_t> seen_, flow_;
+  std::vector<std::uint64_t> seen_;
+  std::vector<U128> flow_;
   std::vector<NodeId> order_ {};
 };
 
-// How a claim grows between two events: its part in each pair, and in all that this part uses.
+// How a claim grows with one step of the level: its part in each pair, and in all that this part uses.
 struct Way {
   struct Use {
     std::size_t resource;
-    std::uint64_t part;
+    U128 part;
   };
   struct Branch {
     std::size_t option;
-    std::uint64_t part;
+    U128 part;
     std::vector<Use> uses {};
   };
   std::vector<Branch> branches {};
@@ -255,10 +260,10 @@ RoomShares share_room(const Graph& g, std::span<const TunnelPair> pairs, std::sp
   const auto E = free.size();
   U128 total {};
   for (const auto& claim : claims) total = add(total, claim.ask);
-  const int s = std::max(0, bits(total) - 44), shift = 56 - s;
-  const auto wide = [&](U128 units) { return shl(times(units, kOdd), shift); };
-  const auto whole_of = [&](U128 v) { return static_cast<Amount>(divmod_wide(shr(v, shift), kOdd).first.lo); };
-  const U128 unit = wide({0, 1}), nearly = shr(unit, 12);
+  const int levels = std::min(60, 105 - bits(total)), shift = kRateBits + levels;
+  const std::uint64_t full = std::uint64_t {1} << levels;
+  const auto whole_of = [&](U128 v) { return static_cast<Amount>(shr(v, shift).lo); };
+  const U128 unit = shl({0, 1}, shift), nearly = shr(unit, 12), noise = shr(unit, 16);
 
   RoomShares out;
   std::vector<Fan> fans;
@@ -272,7 +277,7 @@ RoomShares share_room(const Graph& g, std::span<const TunnelPair> pairs, std::sp
 
   // The room of every edge, then what the tunnels of every pair can carry.
   std::vector<U128> room(E + pairs.size());
-  const auto set_room = [&](std::size_t r, U128 units) { room[r] = wide(std::min(units, total, [](U128 a, U128 b) { return a < b; })); };
+  const auto set_room = [&](std::size_t r, U128 units) { room[r] = shl(std::min(units, total, [](U128 a, U128 b) { return a < b; }), shift); };
   for (std::size_t e = 0; e < E; ++e) set_room(e, wide_units(free[e]));
   std::vector<std::vector<Amount>> widths;
   widths.reserve(fans.size());
@@ -317,34 +322,30 @@ RoomShares share_room(const Graph& g, std::span<const TunnelPair> pairs, std::sp
     auto way = std::make_shared<Way>();
     for (auto k : options) {
       const auto p = claim.pairs[k];
-      auto& branch = way->branches.emplace_back(k, part_of(kWhole, options.size()));
+      auto& branch = way->branches.emplace_back(k, divmod_wide(shl(claim.ask, kRateBits), options.size()).first);
       branch.uses.push_back({E + p, branch.part});
-      fans[fan[p]].split(pairs[p], is_open, branch.part, [&](EdgeId e, std::uint64_t part) { branch.uses.push_back({at(e), part}); });
+      fans[fan[p]].split(pairs[p], is_open, branch.part, [&](EdgeId e, U128 part) { branch.uses.push_back({at(e), part}); });
     }
     return way;
   };
-  const auto rate_of = [&](const RoomClaim& claim, std::uint64_t part) { return shr_up(times(claim.ask, part), s); };
-  // What a claim gets at each pair of its way while the level rises by `step`.
-  const auto grown_by = [&](const RoomClaim& claim, std::uint64_t step, const Way& way) {
-    return divmod_wide(times(shr(times(claim.ask, kWhole), s), step), way.branches.size()).first;
-  };
-
   std::vector<Growth> growth(claims.size());
   std::vector<std::size_t> live;
   const auto start = [&](std::size_t c) {
     auto& own = growth[c];
     own.way = way_of(claims[c]);
     if (!own.way) return false;
-    for (const auto& b : own.way->branches) for (const auto& u : b.uses) rate[u.resource] = add(rate[u.resource], rate_of(claims[c], u.part));
+    for (const auto& b : own.way->branches) for (const auto& u : b.uses) rate[u.resource] = add(rate[u.resource], u.part);
     return true;
   };
   for (std::size_t c = 0; c < claims.size(); ++c) {
     growth[c].given.resize(claims[c].pairs.size());
     if (claims[c].ask > U128 {} && start(c)) live.push_back(c);
   }
+  U128 widest {};
+  for (const auto& claim : claims) widest = std::max(widest, shl(claim.ask, kRateBits), [](U128 a, U128 b) { return a < b; });
   std::vector<std::uint8_t> hit(room.size(), 0);
   for (std::uint64_t level = 0; !live.empty();) {
-    auto step = kFull - level;
+    auto step = full - level;
     for (std::size_t r = 0; r < room.size(); ++r) {
       if (rate[r] > U128 {} && times(rate[r], step) > room[r]) step = div_u128(room[r], rate[r]);
     }
@@ -356,13 +357,12 @@ RoomShares share_room(const Graph& g, std::span<const TunnelPair> pairs, std::sp
       auto& own = growth[c];
       if (step == 0) break;
       own.past.emplace_back(step, own.way);
-      const auto grown = grown_by(claims[c], step, *own.way);
-      for (const auto& b : own.way->branches) own.given[b.option] = add(own.given[b.option], grown);
+      for (const auto& b : own.way->branches) own.given[b.option] = add(own.given[b.option], times(b.part, step));
     }
-    if (kFull - level < 4) break;  // what rounding may have left
+    if (times(widest, full - level) < noise) break;  // the claims that are left have their whole ask
     std::ranges::fill(hit, 0);
     for (std::size_t r = 0; r < room.size(); ++r) {
-      if (rate[r] > U128 {} && room[r] < times(rate[r], 4)) {
+      if (rate[r] > U128 {} && (room[r] < noise || room[r] < times(rate[r], 4))) {
         hit[r] = 1;
         open[r] = 0;
       }
@@ -374,12 +374,12 @@ RoomShares share_room(const Graph& g, std::span<const TunnelPair> pairs, std::sp
         return std::ranges::any_of(b.uses, [&](const Way::Use& u) { return hit[u.resource] != 0; });
       });
       if (!blocked) return false;
-      for (const auto& b : own.way->branches) for (const auto& u : b.uses) rate[u.resource] = sub(rate[u.resource], rate_of(claims[c], u.part));
+      for (const auto& b : own.way->branches) for (const auto& u : b.uses) rate[u.resource] = sub(rate[u.resource], u.part);
       return !start(c);
     });
   }
 
-  // Whole units.
+  // Whole units: rounded here, and only here.
   struct Turn {
     Amount units;
     std::size_t claim;
@@ -388,7 +388,6 @@ RoomShares share_room(const Graph& g, std::span<const TunnelPair> pairs, std::sp
   const auto ask_of = [&](std::size_t c) {
     return claims[c].ask < wide_units(kDomainLimit) ? static_cast<Amount>(claims[c].ask.lo) : kDomainLimit - 1;
   };
-  const auto lost_to_levels = [&](std::size_t c) { return ask_of(c) >> 46; };
   const auto later = [&](const Turn& a, const Turn& b) {
     const int order = compare_turns(a.units, ask_of(a.claim), b.units, ask_of(b.claim));
     return order != 0 ? order > 0 : a.claim > b.claim;
@@ -396,38 +395,42 @@ RoomShares share_room(const Graph& g, std::span<const TunnelPair> pairs, std::sp
   std::vector<Turn> complete, others, begun;
   std::vector<std::uint8_t> to_the_end(claims.size(), 0);
   for (std::size_t c : live) to_the_end[c] = 1;
-  // How far a claim is below its exact share at each pair, in 2^-12 of a unit.
+  // How far a claim is below its share at each pair, in 2^-12 of a unit.
   std::vector<std::vector<std::int64_t>> below(claims.size());
   constexpr std::int64_t kUnit = 1 << 12;
   out.units.resize(claims.size());
   for (std::size_t c = 0; c < claims.size(); ++c) {
     const auto& own = growth[c];
     auto& units = out.units[c];
-    U128 sum {};
+    units.resize(own.given.size(), 0);
+    below[c].resize(own.given.size(), 0);
+    const auto used = static_cast<std::uint64_t>(std::ranges::count_if(own.given, [](U128 x) { return x > U128 {}; }));
+    if (used == 0) continue;
+    const auto raise = divmod_wide(nearly, used).first;
+    U128 share {}, raised {};
     Amount whole = 0;
-    for (const auto& given : own.given) {
-      units.push_back(std::min(whole_of(add(given, nearly)), ask_of(c) - whole));
-      whole += units.back();
-      sum = add(sum, given);
-      const auto kept = wide(wide_units(units.back()));
+    for (std::size_t k = 0; k < units.size(); ++k) {
+      const auto given = own.given[k];
+      if (!(given > U128 {})) continue;
+      share = add(share, given);
+      raised = add(raised, add(given, raise));
+      units[k] = whole_of(add(given, raise));
+      whole += units[k];
+      const auto kept = shl(wide_units(units[k]), shift);
       auto rest = given > kept ? sub(given, kept) : U128 {};
-      below[c].push_back(static_cast<std::int64_t>(div_u128(add(times(rest, kUnit), shr(unit, 1)), unit)));
-      const auto k = units.size() - 1;
+      below[c][k] = static_cast<std::int64_t>(shr(add(rest, shr(nearly, 1)), shift - 12).lo);
       for (auto it = own.past.rbegin(); it != own.past.rend() && rest > U128 {}; ++it) {
         for (const auto& b : it->second->branches) {
           if (b.option != k) continue;
-          const auto grown = grown_by(claims[c], it->first, *it->second);
-          const auto back = grown < rest ? grown : rest;
-          rest = sub(rest, back);
-          for (const auto& u : b.uses) room[u.resource] = add(room[u.resource], divmod_wide(times(back, u.part), b.part).first);
+          const auto back = times(b.part, it->first) > rest ? div_u128(rest, b.part) : it->first;
+          for (const auto& u : b.uses) room[u.resource] = add(room[u.resource], times(u.part, back));
+          rest = back < it->first ? U128 {} : sub(rest, times(b.part, back));
         }
       }
     }
-    if (own.past.empty()) continue;
-    const auto due = to_the_end[c] != 0 ? ask_of(c) : std::min(whole_of(add(sum, nearly)), ask_of(c));
+    const auto due = to_the_end[c] != 0 ? ask_of(c) : whole_of(raised);
     if (whole < due) (to_the_end[c] != 0 ? complete : others).push_back({whole, c, due});
-    const auto limit = std::min(whole_of(add(sum, sub(unit, nearly))) + lost_to_levels(c), ask_of(c));
-    if (due < limit) begun.push_back({due, c, limit});
+    if (due < ask_of(c) && share > add(shl(wide_units(due), shift), nearly)) begun.push_back({due, c, due + 1});
   }
 
   const auto has_unit = [&](std::size_t r) { return !(add(room[r], nearly) < unit); };
@@ -443,9 +446,8 @@ RoomShares share_room(const Graph& g, std::span<const TunnelPair> pairs, std::sp
     fans[fan[p]].first(pairs[p], usable, [&](EdgeId e) { path.push_back(at(e)); });
     return path;
   };
-  const auto take = [&](const Path& path, Amount units) {
-    const auto used = wide(wide_units(units));
-    for (auto r : path) room[r] = room[r] < used ? U128 {} : sub(room[r], used);
+  const auto take = [&](const Path& path) {
+    for (auto r : path) room[r] = room[r] < unit ? U128 {} : sub(room[r], unit);
     ++version;
   };
   // Among the pairs that `may` allows, the one where the claim is furthest below its share.
@@ -502,7 +504,7 @@ RoomShares share_room(const Graph& g, std::span<const TunnelPair> pairs, std::sp
         std::vector<std::pair<std::size_t, U128>> before;
         for (const auto* p2 : {&std::as_const(path), &std::as_const(other.path)}) for (auto r : *p2) before.emplace_back(r, room[r]);
         for (auto r : other.path) room[r] = add(room[r], unit);
-        take(path, 1);
+        take(path);
         if (const auto to = with_room(other.claim)) {
           for (auto r : other.path) std::erase(crossing[r], m);
           --out.units[other.claim][other.option];
@@ -511,7 +513,7 @@ RoomShares share_room(const Graph& g, std::span<const TunnelPair> pairs, std::sp
           other.path = path_to(other.claim, *to, edge_has_unit);
           ++out.units[other.claim][*to];
           below[other.claim][*to] -= kUnit;
-          take(other.path, 1);
+          take(other.path);
           enter(m);
           return std::pair {k, path};
         }
@@ -528,20 +530,17 @@ RoomShares share_room(const Graph& g, std::span<const TunnelPair> pairs, std::sp
       auto turn = turns.top();
       turns.pop();
       const auto c = turn.claim;
-      auto taken = is_due ? Amount {1} : std::min(turn.limit - turn.units, (ask_of(c) >> 44) + 1);
       std::optional<std::size_t> to;
       if (is_due) to = with_room(c);
       else {
-        const auto over = lost_to_levels(c) * kUnit;
-        const auto options = cheapest(claims[c], [&](std::size_t k) { return below[c][k] >= -over && has_unit(E + claims[c].pairs[k]); }, look);
+        const auto options = cheapest(claims[c], [&](std::size_t k) { return below[c][k] >= 0 && has_unit(E + claims[c].pairs[k]); }, look);
         to = furthest_below(c, [&](std::size_t k) { return std::ranges::find(options, k) != options.end(); });
         if (!to) continue;
       }
       Path path;
       if (to) {
         path = path_to(c, *to, edge_has_unit);
-        for (auto r : path) taken = std::min(taken, whole_of(add(room[r], nearly)));
-        take(path, taken);
+        take(path);
       } else if (auto made = make_room(c)) {
         to = made->first;
         path = std::move(made->second);
@@ -549,13 +548,13 @@ RoomShares share_room(const Graph& g, std::span<const TunnelPair> pairs, std::sp
         // Only parts of units are left. The claim keeps its share, and a tunnel may be planned smaller.
         to = furthest_below(c, [](std::size_t) { return true; });
       }
-      out.units[c][*to] += taken;
-      below[c][*to] -= taken * kUnit;
+      ++out.units[c][*to];
+      below[c][*to] -= kUnit;
       if (is_due && !path.empty() && claims[c].pairs.size() > 1) {
         movable.push_back({c, *to, std::move(path)});
         enter(movable.size() - 1);
       }
-      if ((turn.units += taken) < turn.limit) turns.push(turn);
+      if (++turn.units < turn.limit) turns.push(turn);
     }
   };
   hand_out(std::move(complete), true);

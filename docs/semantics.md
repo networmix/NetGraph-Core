@@ -2311,8 +2311,9 @@ design, and every claim that can use several sets.
    of one unit as in [`place_priority`](#placing-one-controlled-priority). First every claim gets the
    whole part of its share in all sets together, and then, if a path has room, the unit that it had
    begun. A unit goes to the set where the claim is furthest below its share. A claim that gets all it
-   asks for prefers the sets that it reached last. If the unit of another claim is in the way, it can
-   move to a set where that claim is below its share too.
+   asks for prefers the sets that it reached last. If no set that still owes the claim a unit has a path
+   with room for a whole one, one unit of another claim is moved to a set where that claim is below its
+   share too. Chains of such moves are not tried.
 
 The tunnels are then laid for the shares by the rules above. With `up_to`, the counts are found for the
 same shares. A tunnel of a reduced share that gets no whole unit stays down.
@@ -2320,8 +2321,11 @@ same shares. A tunnel of a reduced share that gets no whole unit stays down.
 Node IDs and ranks can move at most one unit of a claim's share in all, and at most one in each set.
 The layout depends on them more: tunnels are whole, and if two of them fit on a link one at a time, the
 first in turn gets it. With few tunnels this can move much more than one unit. More tunnels make the
-parts smaller. If only parts of units are left on the paths, a claim still keeps its share, and a tunnel
-is planned smaller or stays down. A smaller unit makes this effect smaller.
+parts smaller. If no such move helps, a claim still keeps its share, and a tunnel is planned smaller or
+stays down. A smaller unit makes this effect smaller.
+
+Shares are exact to one unit for demands of up to 10^12 units. The share of a larger demand can be too
+small by about one unit for each 10^12 that it asks. Node IDs and ranks move one unit there too.
 
 The controller does not look ahead. Let P go to T1 at low cost or to T2 at high cost and Q only to T1,
 with 10 units each and links of 10. P and Q share the cheap link, and the shares are 10 and 5. If P
