@@ -3148,7 +3148,7 @@ TEST(ContractExamples, STALE_cycle_round_limit) {
   const auto r = stale_list(in);
   EXPECT_EQ(r.error, kRoundLimit);
 #if NETGRAPH_CORE_PRIVATE_HOOKS
-  EXPECT_EQ(r.rounds, 256);
+  EXPECT_LT(r.rounds, 64);
 #endif
 }
 TEST(ContractExamples, STALE_black_hole_in_cycle) {
@@ -3158,7 +3158,7 @@ TEST(ContractExamples, STALE_black_hole_in_cycle) {
   EXPECT_EQ(r.status, (Texts {"BLACKHOLED", "UP", "UP", "BLACKHOLED"}));
   EXPECT_EQ(r.error, kRoundLimit);
 #if NETGRAPH_CORE_PRIVATE_HOOKS
-  EXPECT_EQ(r.rounds, 256);
+  EXPECT_LT(r.rounds, 64);
 #endif
 }
 TEST(ContractExamples, LIST_black_hole_in_cycle) {
@@ -3167,7 +3167,7 @@ TEST(ContractExamples, LIST_black_hole_in_cycle) {
   for (std::size_t i = 0; i < kCycleBlackTunnels.size(); ++i) actions.push_back({kCycleBlackTunnels[i].first, kCycleBlackTunnels[i].second, offers[i], {2, 6, 17}});
   EXPECT_EQ(error_of([&] { (void)action_list(kCycleBlackEdges, actions, BatchMode::Simultaneous); }), kRoundLimit);
 #if NETGRAPH_CORE_PRIVATE_HOOKS
-  EXPECT_EQ(detail::thread_lossy_counters().rounds, 256);
+  EXPECT_LT(detail::thread_lossy_counters().rounds, 64);
 #endif
 }
 TEST(ContractExamples, LIST_black_hole_own) {

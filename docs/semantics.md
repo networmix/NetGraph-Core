@@ -1928,9 +1928,9 @@ carried. The calculation ends when a round repeats the one before it. Here that 
 
 Round 3 repeats round 1, so the rounds alternate between two states, and the call raises
 `ForwardingConvergenceError` with `reason == "period-2"`. Its `edges` lists the edges of the
-cycle. A `reason` of `"round-limit"` means the rounds reached their limit of 64 per edge in the
-cycle. The error means that the
-iteration found no answer, not that none exists.
+cycle. A `reason` of `"round-limit"` means that the rounds repeat a longer series of states, or that
+they reached their limit of 64 per edge in the cycle. The error means that the iteration found no
+answer, not that none exists.
 
 An answer inside a cycle is the state that these rounds reach from nothing carried, and another
 steady state can exist. Links share by whole units, so the order of the tunnels or claims decides ties,

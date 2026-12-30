@@ -1117,8 +1117,8 @@ TEST(ApplyActions, PooledCycleKeepsSourceState) {
 // Dark arrivals add no barrier: the round-limit example's graph plus 16 -> 6, its three demands
 // (heads 12, 13, 14, offers 13, 11, 10; black holes {5}, used by head 12 only) and a fourth demand D
 // from 16 to 1 (offer 1) whose black holes {16, 11} drop its offer on its first link. The cyclic group
-// keeps its four physical links (0, 2, 7, 11): the round-limit error after 256 rounds, nothing
-// published (a dark copy of D's link 11 as a fifth barrier would allow 320).
+// keeps its four physical links (0, 2, 7, 11), without a dark copy of D's link 11 as a fifth. Its
+// states repeat: the round-limit error, nothing published.
 TEST(ApplyActions, DarkArrivalsAddNoBarrier) {
   World w(shared(make_graph(17, {{0, 1, 12, 1},    {1, 6, 1000, 1},  {2, 3, 9, 1},     {3, 0, 1000, 1},  {3, 10, 1000, 1},
                                  {4, 5, 7, 1},     {5, 6, 1000, 1},  {6, 7, 13, 1},    {7, 2, 1000, 1},  {7, 10, 1000, 1},
@@ -1136,7 +1136,8 @@ TEST(ApplyActions, DarkArrivalsAddNoBarrier) {
   const Actions three {Replace {a, 13}, Replace {b, 11}, Replace {c, 10}};
   EXPECT_EQ(refused(w, three, SIMULTANEOUS), kRoundLimit);
 #if NETGRAPH_CORE_PRIVATE_HOOKS
-  EXPECT_EQ(detail::thread_lossy_counters().rounds, 256);
+  EXPECT_EQ(detail::thread_lossy_counters().barriers.size(), 4u);
+  EXPECT_LT(detail::thread_lossy_counters().rounds, 64);
 #endif
   auto& d = w.pin(tunnel(*w.g, 16, 1, ids({16, 7, 9, 11, 12, 2, 3, 0})), LOSSY, no_edges(*w.g, ids({16, 11})));
   Actions four = three;
@@ -1144,7 +1145,8 @@ TEST(ApplyActions, DarkArrivalsAddNoBarrier) {
   EXPECT_EQ(refused(w, four, SIMULTANEOUS), kRoundLimit);
 #if NETGRAPH_CORE_PRIVATE_HOOKS
   EXPECT_EQ(detail::thread_lossy_counters().groups, 1);
-  EXPECT_EQ(detail::thread_lossy_counters().rounds, 256);
+  EXPECT_EQ(detail::thread_lossy_counters().barriers.size(), 4u);
+  EXPECT_LT(detail::thread_lossy_counters().rounds, 64);
 #endif
   // D alone: its offer dies on its first link.
   const auto r = run(w, {Replace {d, 1}}, SIMULTANEOUS);
@@ -1152,8 +1154,8 @@ TEST(ApplyActions, DarkArrivalsAddNoBarrier) {
   EXPECT_EQ(r[0].by_tunnel[0].status, TunnelStatus::Blackholed);
   // A dark arrival on a link that otherwise fits: E from 16 over a wide feeder to node 7, black-holed
   // on the cycle's connector 7 -> 2 (1000 units, row 8), offers 1000. The connector carries only head
-  // 12's arrivals (at most 13): it stays no barrier, and the group fails after 256 rounds (counting
-  // E's 1000 in its no-drop load would make it a fifth barrier: 320).
+  // 12's arrivals (at most 13): it stays no barrier (counting E's 1000 in its no-drop load would make
+  // it a fifth one).
   World w2(shared(make_graph(17, {{0, 1, 12, 1},    {1, 6, 1000, 1},  {2, 3, 9, 1},     {3, 0, 1000, 1},  {3, 10, 1000, 1},
                                   {4, 5, 7, 1},     {5, 6, 1000, 1},  {6, 7, 13, 1},    {7, 2, 1000, 1},  {7, 10, 1000, 1},
                                   {8, 9, 1, 1},     {10, 11, 10, 1},  {11, 2, 1000, 1}, {12, 4, 1000, 1}, {13, 6, 1000, 1},
@@ -1170,7 +1172,8 @@ TEST(ApplyActions, DarkArrivalsAddNoBarrier) {
   auto& e2 = w2.pin(tunnel(*w2.g, 16, 2, ids2({16, 8})), LOSSY, no_edges(*w2.g, ids2({8})));
   EXPECT_EQ(refused(w2, {Replace {a2, 13}, Replace {b2, 11}, Replace {c2, 10}, Replace {e2, 1000}}, SIMULTANEOUS), kRoundLimit);
 #if NETGRAPH_CORE_PRIVATE_HOOKS
-  EXPECT_EQ(detail::thread_lossy_counters().rounds, 256);
+  EXPECT_EQ(detail::thread_lossy_counters().barriers.size(), 4u);
+  EXPECT_LT(detail::thread_lossy_counters().rounds, 64);
 #endif
 }
 

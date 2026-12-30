@@ -1048,7 +1048,8 @@ TEST(ProgramCycles, PeriodTwo) {
   EXPECT_EQ(error_of([&] { (void)p->evaluate(3); }), kPeriodTwo);
 }
 
-// Three barriers that never settle: the round limit 64 * 3.
+// Three barriers that never settle. Their states repeat, which is known long before the round limit
+// of 64 * 3.
 TEST(ProgramCycles, RoundLimit) {
   const auto lim = graph(8, {{0, 1, 1, 1}, {1, 4, 1000, 1}, {2, 3, 2, 1}, {3, 0, 1000, 1}, {3, 7, 1000, 1},
                              {4, 5, 1, 1}, {5, 2, 1000, 1}, {5, 7, 1000, 1}, {6, 0, 1000, 1}, {6, 2, 1000, 1}});
@@ -1057,7 +1058,7 @@ TEST(ProgramCycles, RoundLimit) {
   EXPECT_EQ(error_of([&] { (void)p->replace(3); }), kRoundLimit);
   EXPECT_THROW((void)p->replace(3), ForwardingConvergenceError);
 #if NETGRAPH_CORE_PRIVATE_HOOKS
-  EXPECT_EQ(detail::thread_lossy_counters().rounds, 192);
+  EXPECT_LT(detail::thread_lossy_counters().rounds, 32);
 #endif
 }
 
@@ -1077,8 +1078,8 @@ TEST(ProgramCycles, SubdivisionInvariant) {
 // ends at the destination; one Pinned LOSSY program of four tunnels, weights 13, 11, 10, 5, and
 // replace(39) (the heads' amounts 13, 11, 10, 5), black holes on rows 2, 6 and 17. Tunnels 0 and 3
 // reach a black hole (BLACKHOLED); their arrivals there are dropped without a barrier, so the cyclic
-// group keeps its four physical barriers: the round-limit error after 64 * 4 = 256 rounds.
-// Counting a black hole as a fifth barrier would allow 320 rounds. Without the
+// group keeps its four physical barriers, and a black hole is no fifth one. Its states repeat: the
+// round-limit error. Without the
 // black holes the same call settles. LOSSLESS keeps its bound: a black-holed link serves 0, so the bound is
 // 0 (tunnel 0, on a black hole, takes the first unit).
 TEST(ProgramCycles, BlackHolesAddNoBarrier) {
@@ -1106,7 +1107,8 @@ TEST(ProgramCycles, BlackHolesAddNoBarrier) {
   EXPECT_EQ(error_of([&] { (void)stale->replace(39); }), kRoundLimit);
 #if NETGRAPH_CORE_PRIVATE_HOOKS
   EXPECT_EQ(detail::thread_lossy_counters().groups, 1);
-  EXPECT_EQ(detail::thread_lossy_counters().rounds, 256);
+  EXPECT_EQ(detail::thread_lossy_counters().barriers.size(), 4u);
+  EXPECT_LT(detail::thread_lossy_counters().rounds, 64);
 #endif
   expect_same(ledger_state(*stale.ledger), ledger, "the round-limit error");
   EXPECT_EQ(stale->program(), nullptr);

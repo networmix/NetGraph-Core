@@ -31,7 +31,8 @@
   group of b barriers is iterated from zero carried: one round replays the group's private
   forwarding from the previous carried state x, then computes every new carry with the loss rule
   into a separate state; equal states solve it, a state equal to the one two rounds before raises
-  the period-two error, and 64 b rounds without either raise the round-limit error. Once every
+  the period-two error. A round depends on the state before it alone, so a state equal to any
+  earlier one, or 64 b rounds, raise the round-limit error. Once every
   group is solved, a call that iterated checks the whole result independently (every router's
   split, every link's rule and capacity, every continuation, the conservation of every entry)
   before anything is returned.
@@ -49,6 +50,7 @@
 #include "netgraph/core/forwarding_replay.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <limits>
 #include <map>
 #include <numeric>
@@ -1927,6 +1929,7 @@ void LossyForwardingEvaluator::iterate(std::int32_t scc) {
   std::vector<Amount> x(occs.size(), 0);
   std::vector<Amount> next(occs.size(), 0);
   std::vector<Amount> before(occs.size(), 0);  // x(r - 2)
+  std::vector<Amount> kept(occs.size(), 0);    // the state of the last round that is a power of two
   const auto limit = static_cast<std::int64_t>(64) * static_cast<std::int64_t>(barriers.size());
   auto replay = [&]() {
     restore();
@@ -1959,6 +1962,9 @@ void LossyForwardingEvaluator::iterate(std::int32_t scc) {
       break;
     }
     if (round >= 2 && next == before) refuse(ForwardingConvergenceReason::PeriodTwo);
+    // A state comes back: the rounds repeat what they did since and never settle (Brent's method).
+    if (next == kept) break;
+    if (std::has_single_bit(static_cast<std::uint64_t>(round))) kept = next;
     before.swap(x);
     x.swap(next);
   }

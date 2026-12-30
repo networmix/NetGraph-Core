@@ -2343,7 +2343,8 @@ class ForwardingConvergenceError(RuntimeError):
     """
     Lossy forwarding found no steady state, because edges that drop traffic depend on each other
     in a cycle. edges lists the EdgeIds of that cycle, ascending. Nothing was published.
-    reason is 'period-2' for an alternating cycle or 'round-limit' when the budget ran out.
+    reason is 'period-2' for an alternating cycle. Otherwise it is 'round-limit': the rounds repeat
+    a longer series of states or ran out.
     """
 
     edges: tuple[int, ...]

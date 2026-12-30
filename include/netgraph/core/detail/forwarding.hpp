@@ -23,8 +23,8 @@
    over its entries'. First compute the loads U0 (no link shared, each demand's traffic stopped
    at its own black holes). Links with U0 <= V pass traffic through. Evaluate the other
    links (barriers) and the split routes' routers once each in dependency order; barriers that wait
-   on each other in a cycle are iterated from zero (serial normalization first, then rounds, 64 b
-   rounds for b barriers, the period-two and round-limit errors, the independent check of the whole
+   on each other in a cycle are iterated from zero (serial normalization first, then rounds, at most
+   64 b for b barriers and only until a state repeats, the period-two and round-limit errors, the independent check of the whole
    result before anything is returned). What reaches a black hole of its own demand is dropped there
    and makes no barrier (b counts physical links); an occurrence that carries 0 in U0's forward (a
    share of 0, a member whose whole-unit share is 0, traffic behind its own black hole) is dead and

@@ -164,7 +164,8 @@ void register_flow_policy(py::module_& m) {
   convergence.attr("__doc__") =
       "Lossy forwarding found no steady state, because edges that drop traffic depend on each other\n"
       "in a cycle. edges lists the EdgeIds of that cycle, ascending. Nothing was published.\n"
-      "reason is 'period-2' for an alternating cycle or 'round-limit' when the budget ran out.";
+      "reason is 'period-2' for an alternating cycle. Otherwise it is 'round-limit': the rounds repeat\n"
+      "a longer series of states or ran out.";
   py::dict convergence_fields;
   convergence_fields["edges"] = "tuple[int, ...]";
   convergence_fields["reason"] =

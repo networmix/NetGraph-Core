@@ -524,7 +524,8 @@ TEST(JointForwarding, TunnelDemandsMatchTheReference) {
 
 // The cycle rule's errors across demands, against the reference: D-C2 on the two-barrier cycle
 // (A: X then Y, offer 1; B: Y then X, offer 2; V = 1, 2): period two at round 3; three barriers
-// that never settle (two demands of 1 and 2): the round limit after 64 * 3 rounds. Nothing returns.
+// that never settle (two demands of 1 and 2): the reference runs to the limit of 64 * 3 rounds, and the
+// library stops when a state repeats. Nothing returns.
 TEST(JointForwarding, CycleErrorsMatchTheReference) {
   // CYC: e0 0->1 (X), e1 1->2, e2 1->5, e3 2->3 (Y), e4 3->0, e5 3->5, e6 4->0, e7 4->2.
   const auto cyc = shared(make_graph(6, {{0, 1, 1, 1}, {1, 2, 1000, 1}, {1, 5, 1000, 1}, {2, 3, 2, 1}, {3, 0, 1000, 1},
@@ -553,7 +554,7 @@ TEST(JointForwarding, CycleErrorsMatchTheReference) {
   const auto lb = build(*lim, {{{6}, {1}, {{0, p0, 1}}, {}}, {{6}, {2}, {{0, p1, 1}}, {}}}, 7);
   EXPECT_EQ(error_of([&] { (void)joint(*lim, lb, {{1}, {2}}); }), kRoundLimit);
 #if NETGRAPH_CORE_PRIVATE_HOOKS
-  EXPECT_EQ(detail::thread_lossy_counters().rounds, 192);
+  EXPECT_LT(detail::thread_lossy_counters().rounds, 32);
 #endif
 }
 
