@@ -2597,9 +2597,13 @@ tunnels must all start on these edges.
 ### A batch of placements
 
 Use `place_cases(graph, priorities, cases, *, order, loads=None, paths=False, costs=False, workers=1)` for the
-same traffic under many failures. Give priorities from highest to lowest and keep the sum of all
-offers below `2^62`. A scope groups demands for totals and loads. Its index must be between zero
-and the total number of demand rows minus one. For a single group, use scope 0 throughout.
+same traffic under many failures. Each case gives the same readings as a separate placement.
+The batch determines how Core stores the columns, which loads it retains and which case supplies
+the edge drops in `drops`.
+
+Give priorities from highest to lowest and keep the sum of all offers below `2^62`. A scope
+groups demands for totals and loads. Its index must be between zero and the total number of
+demand rows minus one. For a single group, use scope 0 throughout.
 
 Pass a worker count from 1 to `2^31 - 1`. For controlled TE, Core uses at most eight workers and
 reduces concurrency when the estimated flow state for the largest priority would
