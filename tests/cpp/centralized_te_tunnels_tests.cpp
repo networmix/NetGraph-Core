@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <memory>
+#include <numeric>
 #include <optional>
 #include <random>
 #include <string>
@@ -1152,6 +1153,162 @@ TEST(T2Property, AgainstTheReference) {
   }
   EXPECT_GT(short_plans, 100);
   EXPECT_GT(together, 100);
+}
+
+// ---------------------------------------------------------------- whole units of shares, without a reference
+
+struct Room {
+  int nodes {0};
+  std::vector<InEdge> rows {};
+  std::vector<std::pair<NodeId, NodeId>> pairs {};  // one tunnel each
+  std::vector<std::pair<Amount, std::vector<std::size_t>>> claims {};
+};
+std::vector<Amounts> whole_shares(const Room& in, int count = 1) {
+  const Graph g = make_graph(in.nodes, in.rows);
+  std::vector<detail::TunnelPair> pairs;
+  for (const auto& [head, tail] : in.pairs) pairs.push_back({head, std::span(&tail, 1), nullptr, nullptr, TunnelCount {count}});
+  std::vector<detail::RoomClaim> claims;
+  for (const auto& [ask, options] : in.claims) claims.push_back({detail::wide_units(ask), options});
+  return detail::share_room(g, pairs, g.edge_capacity_units(), claims).units;
+}
+Amount sum_of(const Amounts& row) { return std::accumulate(row.begin(), row.end(), Amount {0}); }
+
+// One claim on n equal tails, also where a third is no whole number: all of it, and one unit between
+// any two tails at most.
+TEST(WholeShares, EqualTailsDifferByOneUnitAtMost) {
+  for (Amount ask : {Amount {5}, Amount {1'000'000'007}, Amount {10'000'000'000}, Amount {1'000'000'000'000}, Amount {1} << 55}) {
+    for (int n : {2, 3, 7, 10, 23}) {
+      for (bool tight : {false, true}) {
+        SCOPED_TRACE(testing::Message() << ask << " over " << n << (tight ? ", tight" : ""));
+        Room in {n + 1, {}, {}, {{ask, {}}}};
+        for (int t = 1; t <= n; ++t) {
+          in.rows.push_back({0, t, tight && n < 23 ? (ask + n - 1) / n : ask, 1});
+          in.pairs.emplace_back(0, t);
+          in.claims[0].second.push_back(static_cast<std::size_t>(n - t));
+        }
+        const auto row = whole_shares(in)[0];
+        EXPECT_EQ(sum_of(row), ask);
+        const auto [low, high] = std::ranges::minmax(row);
+        EXPECT_LE(high - low, 1);
+      }
+    }
+  }
+}
+
+// Five units over three tails with two links of one unit each: parts of 5/3, and no tail takes the
+// rest alone. The same if one tail has room for more.
+TEST(WholeShares, NoTailTakesTheWholeRest) {
+  for (Amount first : {1, 5}) {
+    const Room in {4, {{0, 1, first, 1}, {0, 1, first, 1}, {0, 2, 1, 1}, {0, 2, 1, 1}, {0, 3, 1, 1}, {0, 3, 1, 1}},
+                   {{0, 1}, {0, 2}, {0, 3}}, {{5, {0, 1, 2}}}};
+    auto row = whole_shares(in, 2)[0];
+    std::ranges::sort(row);
+    EXPECT_EQ(row, (Amounts {1, 2, 2})) << first;
+  }
+}
+
+// Two claims of 2^61 on one pair with paths of 2^59 and 3 * 2^58. The level counts 2^13 units of a
+// claim there, and nothing of the room is lost to it.
+TEST(WholeShares, HugeClaimsUseTheWholeRoom) {
+  const Room in {2, {{0, 1, Amount {1} << 59, 1}, {0, 1, Amount {3} << 58, 2}}, {{0, 1}}, {{Amount {1} << 61, {0}}, {Amount {1} << 61, {0}}}};
+  const auto units = whole_shares(in, 8);
+  EXPECT_EQ(sum_of(units[0]) + sum_of(units[1]), Amount {5} << 58);
+}
+
+// Claims of one unit choose between tails of group A and B, eight times. P asks for group A and Q for
+// group B, and both have 4 in exact shares. The names of the nodes decide which tail a claim takes, and
+// they may not take the share of P or Q.
+TEST(WholeShares, OtherTiesDoNotTakeAShare) {
+  for (int order : {0, 1, 2}) {
+    constexpr int n = 8;
+    Room in {4 * n + 1, {}, {}, {}};
+    const auto tail = [&](int group, int i) {
+      const bool first = order == 0 ? group == 0 : order == 1 ? group == 1 : (group == 0) == (i < n / 2);
+      return static_cast<NodeId>(1 + (first ? i : n + i));
+    };
+    std::vector<std::size_t> groups[2];
+    for (int i = 0; i < n; ++i) {
+      const NodeId u = 1 + 2 * n + i, x = 1 + 3 * n + i;
+      in.rows.push_back({x, u, 1, 1});
+      in.rows.push_back({0, u, 2, 1});
+      std::vector<std::size_t> own;
+      for (int side : {0, 1}) {
+        const int group = tail(0, i) < tail(1, i) ? side : 1 - side;
+        in.rows.push_back({u, tail(group, i), 1, 1});
+        own.push_back(in.pairs.size());
+        in.pairs.emplace_back(x, tail(group, i));
+        groups[group].push_back(in.pairs.size());
+        in.pairs.emplace_back(0, tail(group, i));
+      }
+      in.claims.push_back({10, own});
+    }
+    for (const auto& group : groups) in.claims.push_back({n / 2 + 1, group});
+    const auto units = whole_shares(in);
+    for (int i = 0; i < n; ++i) EXPECT_EQ(sum_of(units[static_cast<std::size_t>(i)]), 1) << order;
+    EXPECT_EQ(sum_of(units[n]), n / 2) << order;
+    EXPECT_EQ(sum_of(units[n + 1]), n / 2) << order;
+  }
+}
+
+// Random networks: no claim gets more than it asks, and new names for nodes, pairs and claims move at
+// most one unit of a claim in all and one at each of its pairs.
+TEST(WholeShares, NamesMoveOneUnitAtMost) {
+  std::mt19937 rng(20261230);
+  const auto below = [&](int n) { return static_cast<int>(rng() % static_cast<unsigned>(n)); };
+  int moved = 0;
+  for (int trial = 0; trial < 3000; ++trial) {
+    SCOPED_TRACE(trial);
+    const int n = 4 + below(5);
+    Room in {n, {}, {}, {}};
+    for (int v = 1; v < n; ++v) in.rows.push_back({below(v), v, 1 + below(18), 1 + below(2)});
+    for (int x = 2 + below(9); x > 0; --x) {
+      const int a = below(n), b = below(n);
+      if (a < b) in.rows.push_back({a, b, 1 + below(18), 1 + below(2)});
+    }
+    for (int v = 1; v < n; ++v) in.pairs.emplace_back(0, v);
+    for (int c = 1 + below(6); c > 0; --c) {
+      std::vector<std::size_t> options(in.pairs.size());
+      std::iota(options.begin(), options.end(), 0);
+      std::ranges::shuffle(options, rng);
+      options.resize(1 + static_cast<std::size_t>(below(static_cast<int>(options.size()))));
+      in.claims.push_back({1 + below(24), options});
+    }
+    std::vector<NodeId> name(static_cast<std::size_t>(n));
+    std::iota(name.begin(), name.end(), 0);
+    std::ranges::shuffle(name, rng);
+    std::vector<std::size_t> pair_at(in.pairs.size()), claim_at(in.claims.size());
+    std::iota(pair_at.begin(), pair_at.end(), 0);
+    std::ranges::shuffle(pair_at, rng);
+    std::iota(claim_at.begin(), claim_at.end(), 0);
+    std::ranges::shuffle(claim_at, rng);
+    Room other {n, in.rows, in.pairs, in.claims};
+    std::ranges::shuffle(other.rows, rng);
+    for (auto& row : other.rows) {
+      row.u = name[static_cast<std::size_t>(row.u)];
+      row.v = name[static_cast<std::size_t>(row.v)];
+    }
+    for (std::size_t p = 0; p < in.pairs.size(); ++p) {
+      other.pairs[pair_at[p]] = {name[static_cast<std::size_t>(in.pairs[p].first)], name[static_cast<std::size_t>(in.pairs[p].second)]};
+    }
+    for (std::size_t c = 0; c < in.claims.size(); ++c) {
+      auto& to = other.claims[claim_at[c]];
+      to = in.claims[c];
+      for (auto& p : to.second) p = pair_at[p];
+      std::ranges::reverse(to.second);
+    }
+    const int count = 1 << below(4);
+    const auto a = whole_shares(in, count), b = whole_shares(other, count);
+    for (std::size_t c = 0; c < a.size(); ++c) {
+      const auto& back = b[claim_at[c]];
+      EXPECT_LE(sum_of(a[c]), in.claims[c].first);
+      EXPECT_LE(std::abs(sum_of(a[c]) - sum_of(back)), 1);
+      for (std::size_t k = 0; k < a[c].size(); ++k) {
+        EXPECT_LE(std::abs(a[c][k] - back[a[c].size() - 1 - k]), 1);
+        moved += a[c][k] != back[a[c].size() - 1 - k];
+      }
+    }
+  }
+  EXPECT_GT(moved, 100);
 }
 
 } // namespace

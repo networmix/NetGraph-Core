@@ -2294,25 +2294,34 @@ excluded, both tunnels use the first. The third link is never used, although it 
 capacity.
 
 <a id="sharing-the-room"></a>
-**Sharing the room.** The tunnels are first laid for all that is asked. If everything fits, this is
-the result. Otherwise the order of the turns would decide who gets the room, so the controller shares
-it before it lays any tunnel. All demands of the priority take part: every head of a set with its
+**Sharing the room.** If no claim can use several sets, the tunnels are first laid for all that is
+asked. If everything fits, this is the result. Otherwise the order of the turns would decide who gets
+the room, so the controller shares it before it lays any tunnel. If a claim can use several sets, the
+room is always shared first. All demands of the priority take part: every head of a set with its
 design, and every claim that can use several sets.
 
 1. All of them grow at the same time, each in proportion to what it asks, on the cheapest path that is
-   still open. Paths of equal cost, and sets of a claim that are equally cheap, get equal parts.
+   still open. If several sets of a claim are equally cheap, by marked edges and then by cost, they get
+   equal parts. Inside a set, the paths with the fewest marked edges, then the least cost, then the
+   fewest edges are used, and every node on them divides equally among its next edges.
 2. A link that is full closes for all. Those that used it go on over their next cheapest path.
 3. A demand ends when it has all that it asks for or no path is left. A head gets no more in a set than
    its N tunnels could carry over its widest path.
-4. The shares are rounded down to whole units. The units left over go out in turns of one unit as in
-   [`place_priority`](#placing-one-controlled-priority), at most one for each share.
+4. The share of a claim in each set is rounded down to whole units. The units left over go out in turns
+   of one unit as in [`place_priority`](#placing-one-controlled-priority). First every claim gets the
+   whole part of its share in all sets together, and then, if a path has room, the unit that it had
+   begun. A unit goes to the set where the claim is furthest below its share. A claim that gets all it
+   asks for prefers the sets that it reached last. If the unit of another claim is in the way, it can
+   move to a set where that claim is below its share too.
 
 The tunnels are then laid for the shares by the rules above. With `up_to`, the counts are found for the
 same shares. A tunnel of a reduced share that gets no whole unit stays down.
 
-The shares do not depend on node IDs or ranks, except for the last unit of a share. The layout still
-does: tunnels are whole, and if two of them fit on a link one at a time, the first in turn gets it.
-With few tunnels this can move much more than one unit. More tunnels make the parts smaller.
+Node IDs and ranks can move at most one unit of a claim's share in all, and at most one in each set.
+The layout depends on them more: tunnels are whole, and if two of them fit on a link one at a time, the
+first in turn gets it. With few tunnels this can move much more than one unit. More tunnels make the
+parts smaller. If only parts of units are left on the paths, a claim still keeps its share, and a tunnel
+is planned smaller or stays down. A smaller unit makes this effect smaller.
 
 The controller does not look ahead. Let P go to T1 at low cost or to T2 at high cost and Q only to T1,
 with 10 units each and links of 10. P and Q share the cheap link, and the shares are 10 and 5. If P
@@ -2489,7 +2498,9 @@ of one priority without claims. `designs` has an entry for every set. The result
 `sets` to the `program` and `plan` of the set, and has the remaining `plannable`. `choices` holds demands
 that can use several sets, as pairs of an offer and the ranks. `divisions` of the result says for each
 of them what its head sends over each set. These numbers add up to the whole offer: what has no room is
-divided equally among the sets that can be reached, and links lose it.
+divided in proportion to the whole units of the shares, and links can lose it. For example, over links
+of 2 and 6 an offer of 16 is divided into 4 and 12. A claim without any whole unit is divided equally
+among the sets that had room, or among all if none had.
 
 The units that a source sends into a set are numbered from zero, claim after claim in rank order, and
 unit `x` takes the usable tunnel at position `x mod n` of the `n` that the source has, in the order of

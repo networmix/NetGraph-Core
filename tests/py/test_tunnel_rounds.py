@@ -240,6 +240,19 @@ def test_equal_tails_share_a_branch_equally():
         assert alone.divisions == ((6, 4),)
 
 
+@pytest.mark.parametrize("offer", [5, 10**10, 10**12, 2**59 + 1])
+@pytest.mark.parametrize("ranks", [[0, 1, 2], [2, 1, 0]])
+def test_the_parts_of_an_offer_add_up(offer, ranks):
+    """A third is no whole number. Equal tails differ by one unit at most, and nothing is added."""
+    g, edges = graph(4, [(0, tail, offer, 1) for tail in (1, 2, 3)])
+    pairs = [Pair(0, tail, 0, 1) for tail in (1, 2, 3)]
+    placed, alone = choose(g, edges, pairs, [0, 0, 0], [(offer, ranks)])
+    (row,) = alone.divisions
+    assert sum(row) == offer
+    assert max(row) - min(row) <= 1
+    assert placed.rows[3].admitted == offer
+
+
 def test_a_marked_tail_gets_nothing_while_others_have_room():
     """Without a share, the tunnel to the drained tail stays up."""
     g, edges = graph(3, [(0, 1, 5, 1), (0, 2, 5, 1)])

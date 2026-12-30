@@ -192,11 +192,11 @@ def share_room(edges, free, pairs, claims):
         widest = max((min(free[e] for e in p) for p in paths[i]), default=0)
         room["pair", i] = Fraction(widest * pair.count)
 
-    def ways(claim, need, only=None):
+    def ways(claim, need, may=lambda k: True):
         """The least paths by option, and only those of the least cost."""
         found = {}
         for k, i in enumerate(claims[claim][1]):
-            if only not in (None, k):
+            if not may(k):
                 continue
             fits = [
                 p
@@ -264,11 +264,70 @@ def share_room(edges, free, pairs, claims):
                     rest -= back
                     for r, used in uses.items():
                         room[r] += back * used / part
-    # Those with their whole ask complete it first, at the pairs of their last way.
-    for turns in ([c for c in live], [c for c in range(len(claims)) if c not in live]):
-        while turns := [
-            c for c in turns if sum(units[c].values()) < ceil(sum(given[c].values()))
-        ]:
+    # Every claim gets the whole part of its share, and then the unit that it had begun. A unit
+    # goes to the pair where the claim is furthest below its share.
+    moved = {}  # units of claims that can choose: (claim, pair) and path
+
+    def below(c, k):
+        return given[c][k] - units[c][k]
+
+    def put(c, k, path):
+        units[c][k] += 1
+        for r in path:
+            room[r] -= 1
+        if len(units[c]) > 1:
+            moved[object()] = (c, k, path)
+
+    def least(c, k, usable):
+        i = claims[c][1][k]
+        fits = [p for p in paths[i] if all(map(usable, (("pair", i), *p)))]
+        best = min(fits, key=lambda p: (price(edges, pairs[i], p), p), default=None)
+        return best and (("pair", i), *best)
+
+    def whole(r):
+        return room[r] >= 1
+
+    def with_room(c):
+        """The pair and path of the next unit."""
+        found = {k: least(c, k, whole) for k in units[c] if below(c, k) > 0}
+        last = live.get(c, ())  # others need the pairs that were full earlier
+        k = max(
+            (k for k in found if found[k]),
+            key=lambda k: (k in last, below(c, k)),
+            default=None,
+        )
+        return None if k is None else (k, found[k])
+
+    def make_room(c):
+        """Move one unit that is in the way to a pair where its claim is below its share too."""
+        crossed = {r for _, _, path in moved.values() for r in path}
+        for k in units[c]:
+            path = below(c, k) > 0 and least(c, k, lambda r: whole(r) or r in crossed)
+            if not path:
+                continue
+            full = {r for r in path if not whole(r)}
+            for key, (other, option, old) in list(moved.items()):
+                if other == c or not full or not full <= set(old):
+                    continue
+                for r in old:
+                    room[r] += 1
+                for r in path:
+                    room[r] -= 1
+                to = with_room(other)
+                for r in path:
+                    room[r] += 1
+                if to:
+                    del moved[key]
+                    units[other][option] -= 1
+                    put(other, *to)
+                    return k, path
+                for r in old:
+                    room[r] -= 1
+        return None
+
+    def in_turn(limits):
+        """Turns of one unit, smallest (2 * units + 1) / (2 * ask) first."""
+        while turns := [c for c in limits if sum(units[c].values()) < limits[c]]:
             c = min(
                 turns,
                 key=lambda c: (
@@ -276,21 +335,24 @@ def share_room(edges, free, pairs, claims):
                     c,
                 ),
             )
-            best = {}
-            if c in live:
-                for k in live[c]:
-                    fits = ways(c, 1, only=k)
-                    best.update(fits)
-            best = best or ways(c, 1)
-            if not best:
-                if c in live:
-                    units[c][min(live[c])] += claims[c][0] - sum(units[c].values())
-                turns.remove(c)
-                continue
-            k = min(best, key=lambda k: (units[c][k], k))
-            for r in (("pair", claims[c][1][k]), *min(best[k])):
-                room[r] -= 1
-            units[c][k] += 1
+            yield c
+
+    ends = [floor(sum(shares.values())) for shares in given]
+    for some in (live, [c for c in range(len(claims)) if c not in live]):
+        for c in in_turn({c: ends[c] for c in some}):
+            to = with_room(c) or make_room(c)
+            if to:
+                put(c, *to)
+            else:  # Only parts of units are left. A tunnel may be planned smaller.
+                units[c][max(units[c], key=lambda k: below(c, k))] += 1
+    limits = {c: ceil(sum(shares.values())) for c, shares in enumerate(given)}
+    for c in in_turn(limits):
+        best = ways(c, 1, lambda k, c=c: below(c, k) >= 0)
+        if not best:
+            del limits[c]
+            continue
+        k = max(best, key=lambda k: below(c, k))
+        put(c, k, (("pair", claims[c][1][k]), *min(best[k])))
     return [list(shares.values()) for shares in units]
 
 

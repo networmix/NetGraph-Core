@@ -669,6 +669,7 @@ std::vector<Amount> divide_offer(Amount offer, std::span<const Amount> shares, s
   }
   detail::highest_averages(missing, weights, rest);
   for (std::size_t k = 0; k < out.size(); ++k) out[k] += rest[k];
+  if (std::accumulate(out.begin(), out.end(), Amount {0}) != offer) throw std::logic_error("the parts of an offer do not add up to it");
   return out;
 }
 

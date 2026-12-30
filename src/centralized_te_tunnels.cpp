@@ -553,6 +553,7 @@ T2Layout t2_layout(const Graph& g, std::span<const TunnelPair> pairs, std::span<
       design = add(design, wide_units(shares.units[c][k]));
       sum = add(sum, wide_units(shares.units[c][k]));
     }
+    if (sum > claims[c].ask) throw std::logic_error("shares of the room exceed what a claim asks");
     if (sum < claims[c].ask) for (auto i : claims[c].pairs) less[i] = 1;
   }
   for (std::size_t i = 0; i < pairs.size(); ++i) {
