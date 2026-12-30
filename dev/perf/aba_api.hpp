@@ -1188,13 +1188,14 @@ inline nc::FlowPolicyConfig t2_config(int count, bool up_to, bool headroom) {
   return {std::move(t2)};
 }
 
-// The digest of a T2 call: its delivery, the chosen count, U, u, F, the route cost and the
-// tunnels.
+// The digest of a T2 call: its delivery, each head's count and planned bandwidth, the lossless
+// offer, the route cost and the tunnels.
 inline void add_t2(Digest& d, const nc::PlacementResult& r) {
   d.add_i(r.call_delivered);
-  d.add_i(r.plan->tunnels_per_head);
-  d.add_i(*r.plan->max_bandwidth_per_tunnel);
-  d.add_i(*r.plan->planned_bandwidth_per_tunnel);
+  for (const auto& head : r.plan->by_head) {
+    d.add_i(head.tunnel_count);
+    d.add_i(head.bandwidth);
+  }
   d.add_i(*r.plan->max_lossless_offer);
   d.add(r.plan->total_tunnel_cost->lo);
   d.add_i(static_cast<std::int64_t>(r.program->tunnels().size()));
