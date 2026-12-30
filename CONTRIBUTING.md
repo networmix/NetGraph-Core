@@ -5,14 +5,14 @@ change, and how releases are made.
 
 ## Development setup
 
-NetGraph-Core is a C++ library with Python bindings, so you need tools for both languages:
+NetGraph-Core is a C++ library with CPython bindings, so you need tools for both languages.
 
 - Python 3.11 or newer
 - a C++20 compiler and standard library that support ranges and `std::span`
 - Bash and Make for the commands on this page
 
 CMake 3.23 or newer and Ninja are needed as well. `make dev` installs both into the virtual
-environment.
+environment. Pip can install a prebuilt wheel without a C++ toolchain.
 
 ```bash
 git clone https://github.com/networmix/NetGraph-Core.git
@@ -82,7 +82,10 @@ print with the text.
 
 ## Releases
 
-GitHub Actions builds and publishes a release when a version tag is pushed.
+Pushing a `vX.Y.Z` tag starts the [release workflow](.github/workflows/release.yml).
+The workflow builds and tests the source distribution and wheels, then publishes them to PyPI.
+NetGraph declares a compatible Core version range, so release Core before a NetGraph release
+that requires it.
 
 1. Move the pending notes in `CHANGELOG.md` into a new section `## [X.Y.Z] - YYYY-MM-DD` with the date
    of the tag. Mark every change that breaks callers as **BREAKING**.
@@ -96,6 +99,5 @@ GitHub Actions builds and publishes a release when a version tag is pushed.
    git push origin vX.Y.Z
    ```
 
-The workflow builds the wheels and the source archive, tests them and publishes them to PyPI.
 `make publish-test` and `make publish` upload the contents of your local `dist/` to Test PyPI and PyPI.
 Use `make publish` only in an emergency, because it bypasses the tests of the release workflow.

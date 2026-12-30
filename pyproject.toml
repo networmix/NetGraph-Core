@@ -8,7 +8,7 @@ build-backend = "scikit_build_core.build"
 [project]
 name = "netgraph-core"
 version = "0.16.0"
-description = "C++ implementation of graph algorithms for network flow analysis and traffic engineering with Python bindings"
+description = "Network flow and traffic engineering algorithms in C++ with Python bindings."
 readme = "README.md"
 requires-python = ">=3.11"
 license = "MIT"
@@ -29,7 +29,10 @@ classifiers = [
     "Programming Language :: Python :: 3 :: Only",
     "Programming Language :: C++",
     "Programming Language :: Python :: Implementation :: CPython",
-    "Operating System :: OS Independent",
+    "Operating System :: MacOS",
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: POSIX :: Linux",
+    "Typing :: Typed",
 ]
 dependencies = ["numpy>=1.23.2"]
 
@@ -49,7 +52,10 @@ dev = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/networmix/NetGraph-Core"
+Repository = "https://github.com/networmix/NetGraph-Core"
+Documentation = "https://github.com/networmix/NetGraph-Core/blob/main/docs/semantics.md"
+Changelog = "https://github.com/networmix/NetGraph-Core/blob/main/CHANGELOG.md"
+Issues = "https://github.com/networmix/NetGraph-Core/issues"
 
 [tool.scikit-build]
 wheel.expand-macos-universal-tags = true
