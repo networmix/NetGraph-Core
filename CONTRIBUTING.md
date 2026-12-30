@@ -12,7 +12,7 @@ NetGraph-Core is a C++ library with CPython bindings, so you need tools for both
 - Bash and Make for the commands on this page
 
 CMake 3.23 or newer and Ninja are needed as well. `make dev` installs both into the virtual
-environment. Pip can install a prebuilt wheel without a C++ toolchain.
+environment.
 
 ```bash
 git clone https://github.com/networmix/NetGraph-Core.git
