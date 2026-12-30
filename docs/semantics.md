@@ -2562,6 +2562,10 @@ other equal maxima. Without admission, `drops` lists the first case's edge drops
 as triples of row, edge and units. If forwarding fails to converge,
 `failures` maps the case to priority index, message, edges and reason.
 
+Any other error raised while a case is solved ends the call, and its message names the case, as
+for invalid input: `case 1: invalid failed node`. If several cases share the failed work, it names
+the first of them. A lack of memory raises `MemoryError` without a case.
+
 Pass `loads=(required, groups, candidates)` with three integers per case in separate
 sequences. Required and candidate flags are booleans or integers 0 and 1. Group numbers are nonnegative integers.
 All required successful cases and all candidates tied at their group's largest positive loss

@@ -148,13 +148,6 @@ Not scheduled. One entry per item: what it is, and why it is not scheduled or wh
   failure separately. Before covering another form, measure the whole command, including mask
   conversion, demands and results. Of what remains, only the part spent outside the solver can
   be saved without changing the solver.
-- **Failure case in internal errors of a batch** — `place_cases` names the case if its input is
-  invalid (`case 1: invalid failed node`) and lists cases whose losses do not settle in
-  `failures`. An internal error, such as `ECMP forwarding exceeds remaining service`, or a lack
-  of memory that stops a task reaches the caller without the case, because `run_tasks` rethrows
-  the exception of the failed task with the lowest index as it is. No input is known that
-  raises such an internal error. If one appears in a report, add the case index to the text for
-  `std::logic_error` and keep the exception types.
 - **Reuse controlled TE results across identical network planes** — If a network consists of
   separate parts, `place_cases` can solve each part once per distinct failure. It does so for two
   or more cases and two or more parts with traffic, if the batch has no ECMP, no last-resort

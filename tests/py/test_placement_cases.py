@@ -4,7 +4,7 @@ import random
 
 import numpy as np
 import pytest
-from private_hooks import HOOKS
+from private_hooks import HOOKS, needs_hooks
 
 import netgraph_core as ngc
 
@@ -700,3 +700,41 @@ def test_controlled_component_reuse_and_refusals():
         ngc.place_cases(g, priorities, ([0], [], [], [0, 1], [], []), order=[0, 1, 2])
     with pytest.raises(ValueError, match="no LSP sets"):
         ngc.place_cases(g, priorities, args, order=[0, 1, 2], paths=True)
+
+
+@needs_hooks
+@pytest.mark.parametrize(
+    "form, case, entries",
+    [
+        ("ecmp", 0, 4),
+        ("lsp", 0, 2),
+        ("lsp", 2, 2),
+        ("parts", 0, 2),
+        ("parts", 2, 2),
+    ],
+)
+def test_an_error_inside_a_batch_names_its_case(form, case, entries):
+    """The forwarding size limit is lowered, so the replay fails. The replay of LSPs starts only
+    on a full link, and links are full only in the named case and in the last one."""
+    import _netgraph_core as ext
+
+    g = ngc.Graph(4, [0, 2], [1, 3], [8, 8], [1, 1], 1.0)
+    if form == "ecmp":
+        priority = (None, [0, 1, 0, 4, 0, 1, 0, 2, 2, 3, 0, 4, 2, 3, 0, 3])
+    else:
+        ends = sets(g, [(0, 1), (2, 3)])
+        priority = (ends, [0, 0, 4, 0, 0, 2, 1, 0, 4, 1, 0, 3])
+
+    def call():
+        return ngc.place_cases(
+            g,
+            [priority],
+            ([0] * 4, (), (), (), (), [case, 0, 2, 3, 0, 2]),
+            order=[0, 1],
+            paths=form == "lsp",
+        )
+
+    _, error, _ = ext._with_forwarding_limits(call, (), [1, 0, 0, 0, 0])
+    assert type(error) is ValueError
+    assert str(error) == f"case {case}: forwarding entry limit exceeded: {entries} > 1"
+    assert ext._with_forwarding_limits(call, (), [0] * 5)[1] is None

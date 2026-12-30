@@ -523,6 +523,21 @@ void controlled_case(const Graph& g, const CasePriority& p, const Eligibility& d
   }
 }
 
+// Rethrow the current exception with the case in its message, as validate names it for invalid
+// input. The class stays. Lack of memory concerns the whole batch and passes unchanged.
+[[noreturn]] void rethrow_in_case(std::size_t i) {
+  const auto named = [i](const std::exception& e) { return "case " + std::to_string(i) + ": " + e.what(); };
+  try {
+    throw;
+  } catch (const std::invalid_argument& e) {
+    throw std::invalid_argument(named(e));
+  } catch (const std::logic_error& e) {
+    throw std::logic_error(named(e));
+  } catch (const std::runtime_error& e) {
+    throw std::runtime_error(named(e));
+  }
+}
+
 Solution solve(const Graph& g, const std::vector<CasePriority>& priorities, Shape shape, const PlacementCase& c,
                std::span<const Amount> order, bool paths, bool first_case, const Plans& healthy,
                Plans* capture = nullptr, const std::vector<EdgeId>* component = nullptr) {
@@ -942,11 +957,20 @@ void run_parts(const Graph& g, std::vector<Part>& parts, Shape shape, const std:
       job.costs = local->costs;
       const bool capture = begin == 0 && key->nodes.empty() && key->edges.empty() && key->capacities.empty();
       const Shape local_shape{part->rows.size(), part->scopes.size(), false, shape.distances, shape.controlled, shape.arcs};
-      local->solved = solve(g, part->priorities, local_shape, job, order, false, begin == 0,
-                            begin == 0 ? empty : part->healthy, capture ? &part->healthy : nullptr, &part->edges);
+      try {
+        local->solved = solve(g, part->priorities, local_shape, job, order, false, begin == 0,
+                              begin == 0 ? empty : part->healthy, capture ? &part->healthy : nullptr, &part->edges);
+      } catch (...) {
+        rethrow_in_case(local->first);  // several cases can share this failure of the part
+      }
     });
     for (auto i = begin; i < end; ++i) {
-      auto solved = combine(parts, i, shape, order, cases[i].keep || cases[i].candidate, cases[i].costs);
+      Solution solved;
+      try {
+        solved = combine(parts, i, shape, order, cases[i].keep || cases[i].candidate, cases[i].costs);
+      } catch (...) {
+        rethrow_in_case(i);
+      }
       publish(i, solved);
     }
     if (checkpoint) checkpoint();
@@ -1082,7 +1106,12 @@ CaseBatch place_cases(const Graph& g, const std::vector<CasePriority>& prioritie
   if (!cases.empty()) {
     const auto& base = cases.front();
     if (base.nodes.empty() && base.edges.empty() && base.capacities.empty() && base.marked.empty()) {
-      auto control = solve(g, priorities, shape, base, order, paths, true, {}, cases.size() > 1 ? &healthy : nullptr);
+      Solution control;
+      try {
+        control = solve(g, priorities, shape, base, order, paths, true, {}, cases.size() > 1 ? &healthy : nullptr);
+      } catch (...) {
+        rethrow_in_case(0);
+      }
       publish(0, control);
       if (checkpoint) checkpoint();
       first = 1;
@@ -1093,7 +1122,11 @@ CaseBatch place_cases(const Graph& g, const std::vector<CasePriority>& prioritie
     std::vector<Solution> pending(std::min(window, cases.size() - begin));
     detail::run_tasks(pending.size(), workers, [&](std::size_t k, std::size_t) {
       const auto i = begin + k;
-      pending[k] = solve(g, priorities, shape, cases[i], order, paths, i == 0, healthy);
+      try {
+        pending[k] = solve(g, priorities, shape, cases[i], order, paths, i == 0, healthy);
+      } catch (...) {
+        rethrow_in_case(i);
+      }
     });
     for (std::size_t k = 0; k < pending.size(); ++k) publish(begin + k, pending[k]);
     if (checkpoint) checkpoint();
