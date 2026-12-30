@@ -2550,7 +2550,7 @@ def test_mapping():
 # ---------------------------------------------------------------- Pinned records and admission
 
 
-def test_pinned_facts_of_the_retired_reference_fixtures():
+def test_facts_of_pinned_records():
     # pinned_bundle_rules: a split route's record reports its cheapest walk as min_route_cost: the
     # DAG {0 -> 1 (cost 1), 1 -> 2 (cost 2), 0 -> 2 (cost 4)} has walks of cost 3 and 4.
     g = graph(3, [(0, 1, 5, 1), (0, 2, 5, 4), (1, 2, 5, 2)])

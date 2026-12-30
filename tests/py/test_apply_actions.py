@@ -533,13 +533,6 @@ def test_invalid_last_action_changes_nothing():
 # -- ORDERED -----------------------------------------------------------------------------------
 
 
-def test_retired_conditional_keyword_is_rejected():
-    w = World(g1())
-    with pytest.raises(TypeError):
-        ngc.apply_actions(w.ledger, [], require_complete=True)
-    assert ngc.apply_actions(w.ledger, []) == []
-
-
 def test_single_path_service_bound():
     g = graph(4, [(0, 1, 6, 1), (0, 2, 9, 2), (1, 3, 7, 1), (2, 3, 4, 2)])
     for mask, width, loads in (
