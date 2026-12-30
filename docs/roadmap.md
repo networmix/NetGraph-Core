@@ -93,20 +93,22 @@ Not scheduled. One entry per item: what it is, and why it is not scheduled or wh
   same for the other systems.
 - **Coverage on demand** — `.github/workflows/tests.yml` runs `make cov` for every pull request.
   Schedule it or run it on demand if it delays CI and coverage drops do not need to block merges.
-- **Ordered publication reuses its totals** — An ordered `apply_actions` list keeps running totals
-  of carried and reserved units, and publication then adds up the same changes again. Passing the
-  final totals on would save two passes. Each policy occurs at most once, so the totals already
-  include each replacement exactly once. Preserve first-touch error order, check feasibility and
-  swap only after the last operation that can fail. NetGraph 0.30 does not call `apply_actions`,
-  so this waits for an application that places long lists with it. Require a gain for its whole
-  command at one worker and no slowdown at eight or in single calls, which share the publication
-  code. Include one-owner lists, failures, retries and T1 holds.
+- **Ordered publication reuses its totals** — An ordered `apply_actions` list keeps running
+  totals of carried and reserved units, and publication then adds up the same changes again.
+  Passing the final totals on would save two passes. Each policy occurs at most once, so the
+  totals already include each replacement exactly once. Preserve first-touch error order, check
+  feasibility and swap only after the last operation that can fail. NetGraph 0.30 does not call
+  `apply_actions`, so this waits for an application that places long lists with it. Require a
+  gain for its whole command on a data-centre fabric with a backbone at one worker, and no
+  slowdown at eight or in single calls, which share the publication code. Include one-owner
+  lists, failures, retries and T1 holds.
 - **Baseline route-program reuse (opt-in)** — [Capture a baseline and prune its routes](design/routing-performance/baseline-reuse.md)
-  when failures leave surviving source distances unchanged. `place_cases` already keeps the routes
-  of its first case for ECMP demands whose routes a failure does not touch, but only without
-  admission and within one call. The proposal covers lossless placement and also routes that lose
-  some of their branches. Decide who owns the capture, how long it lives and how NetGraph
-  schedules the baseline before adopting the API.
+  when failures leave surviving source distances unchanged. Within one call and without
+  admission, `place_cases` already reuses the ECMP routes of its first case for demands whose
+  routes a failure does not touch, if that case has no failures, reduced capacities or marks.
+  The proposal covers lossless placement and also routes that lose some of their branches.
+  Decide who owns the capture, how long it lives and how NetGraph schedules the baseline before
+  adopting the API.
 - **Pop-order sentence in `search.hpp`** — If a faster queue changes the order among
   equally distant nodes, update the guarantee in `include/netgraph/core/search.hpp`.
   State that order among equal distances is unspecified. Keep every tied route and
@@ -130,41 +132,49 @@ Not scheduled. One entry per item: what it is, and why it is not scheduled or wh
   skip the update or raise unreached vertices' potentials by the largest reached distance.
   Updating only reached vertices can leave negative reduced costs on arcs entering them.
 - **A\* spur searches for `ksp`** — When a workload makes repeated `ksp` calls, reuse one
-  reverse search per call as a potential. NetGraph 0.30 makes none, so no such workload is known
-  yet. Use strict cost bounds to preserve ties. Restrict the canonical suffix shortcut to
-  `FEWER_HOPS` and check the whole suffix against the spur's exclusions.
+  reverse search per call as a potential. NetGraph 0.30 does not call `ksp`. Use strict cost
+  bounds to preserve ties. Restrict the canonical suffix shortcut to `FEWER_HOPS` and check the
+  whole suffix against the spur's exclusions.
 - **Static potential for tunnel setup** — When T1 setup dominates a workload, reuse a
   reverse-distance potential across its attempts. Track unreachable nodes separately
   per request width. Exhaust the search before reporting insufficient bandwidth so a
   route above the cost ceiling keeps its distinct status.
-- **One native call per failure batch** — [`place_cases`](semantics.md#a-batch-of-placements) covers
-  flows with one source and one destination: over the LSPs of a controller or over ECMP, both
-  without admission, and controlled TE without a tunnel count. All other placements need separate
-  calls of `place_priority` or `FlowPolicy` for each failure. These are demands with several
-  sources or destinations, `DistributedTE`, `Pinned` routing, weighted splits, LSPs or shortest
-  paths with admission, LSP sets with their own `last_resort` mask, and controlled flows beside
-  flows of another kind or with last-resort edges. A case can take capacity away but not add any
-  or change costs. The call places the offers once and has no search for the largest scale. NetGraph's
-  `max_scale` uses it for single trials with ECMP, but with controlled admission it still places
-  each trial and each failure separately. Before covering another form, measure the whole
-  command, including mask conversion, demands and results. Of what remains, only the part spent
-  outside the solver can be saved without changing the solver.
+- **One native call per failure batch** — [`place_cases`](semantics.md#a-batch-of-placements) takes
+  flows with one source and one destination in three forms:
+  - LSPs of a controller (`CentralizedTE` with a tunnel count) without admission, without
+    `support`, source weights or a `last_resort` mask of their own;
+  - ECMP over all shortest paths, without admission;
+  - controlled TE: `CentralizedTE` with optimized sources and admission, without a tunnel count
+    or restrictions on its routes. Then every priority of the batch must have this form, and no
+    case may mark last-resort edges.
+
+  One priority cannot mix LSPs and ECMP. All other placements need separate calls of
+  `place_priority` or `FlowPolicy` for each failure, for example demands with several sources or
+  destinations, `DistributedTE`, `Pinned` routing, weighted splits, and LSPs or shortest paths
+  with admission. A case can take capacity away but not add any or change costs. The call places
+  the offers once and has no search for the largest scale. NetGraph's `max_scale` uses it for
+  single trials with ECMP, but with controlled admission it still places each trial and each
+  failure separately. Before covering another form, measure the whole command, including mask
+  conversion, demands and results. Of what remains, only the part spent outside the solver can
+  be saved without changing the solver.
 - **Failure case in internal errors of a batch** — `place_cases` names the case if its input is
   invalid (`case 1: invalid failed node`) and lists cases whose losses do not settle in
-  `failures`. An internal error, such as `ECMP forwarding exceeds remaining service`, or a lack of
-  memory reaches the caller without the case, because `run_tasks` rethrows the exception of the
-  first failing task as it is. No input is known that raises such an internal error. If one
-  appears in a report, add the case index to the text for `std::logic_error` and keep the
-  exception types.
+  `failures`. An internal error, such as `ECMP forwarding exceeds remaining service`, or a lack
+  of memory that stops a task reaches the caller without the case, because `run_tasks` rethrows
+  the exception of the failed task with the lowest index as it is. No input is known that
+  raises such an internal error. If one appears in a report, add the case index to the text for
+  `std::logic_error` and keep the exception types.
 - **Reuse controlled TE results across identical network planes** — If a network consists of
-  separate parts, `place_cases` solves LSPs and controlled TE in each part once per distinct
-  failure. Identical parts share results for LSPs, but not for controlled TE. In a trial with
-  sharing enabled there too, 109 of 364 random batches took about 10,000 case results from an
-  identical part, and every answer equalled that of separate placements. The links and flows of identical parts had the same order. Before
-  enabling this, prove that matching parts with the same failures and remaining capacities keep
-  every priority turn and tie break, including those decided by input position. Then compare
-  complete results, including loads, loss causes and path costs, also with reordered links or
-  flows. It is worth doing for studies of networks with several equal planes.
+  separate parts, `place_cases` can solve each part once per distinct failure. It does so for two
+  or more cases and two or more parts with traffic, if the batch has no ECMP, no last-resort
+  marks and no request for paths, and its LSPs have fixed tunnel counts. Identical parts then
+  share results for LSPs, but not for controlled TE. In a trial build with sharing enabled there
+  too, 109 of 364 random batches used it, and every answer equalled that of separate placements.
+  The links and flows of identical parts had the same order. The trial did not measure how much
+  work this saves. Before enabling it, prove that matching parts with the same failures and
+  remaining capacities keep every priority turn and tie break, including those decided by input
+  position. Then compare complete results, including loads, loss causes and path costs, also with
+  reordered links or flows. It is worth doing for studies of networks with several equal planes.
 - **Other unknown performance leads** — Use [workload measurements](design/routing-performance/measuring.md)
   to decide whether to reduce support construction or admission sweeps, return fewer
   failure fields, reuse workers, offer columnar results outside `place_cases`, specialize search
