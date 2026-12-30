@@ -1858,8 +1858,8 @@ class PlacementResult:
     @property
     def call_source_drops(self) -> int:
         """
-        the units that this call lost at a source without a usable route; losses at a router further
-        along the route whose next hops all have weight 0 appear only in source_drops
+        the units that this call lost outside edges: at a source without a usable route, or at a
+        router further along the route whose next hops all have weight 0
         """
 
     @property

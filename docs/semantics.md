@@ -1100,15 +1100,14 @@ tunnels instead of one, because that puts 4 planned units on the marked link ins
 `PlacementResult`. `evaluate_pairs` and [`apply_actions`](#several-demands-at-once) return a list of
 them, and [`place_priority`](#placing-one-controlled-priority) returns one per claim. Some fields
 describe the call itself, and others the state of the demand after it, summed over the current
-[epoch](#epochs). An evaluation starts a new epoch, so there the two agree, except for the losses
-that `call_source_drops` leaves out.
+[epoch](#epochs). An evaluation starts a new epoch, so there the two agree.
 
 | Field | Meaning |
 | --- | --- |
 | `call_delivered` | units delivered by this call |
 | `call_undelivered` | the offer minus `call_delivered`, or infinity for an infinite offer |
 | `call_edge_drops` | units that this call lost on edges, as `[(EdgeId, units)]` |
-| `call_source_drops` | units that this call lost at a source without a usable route; losses at a router further along the route whose next hops all have weight 0 appear only in `source_drops` |
+| `call_source_drops` | units that this call lost outside edges: at a source without a usable route, or at a router further along the route whose next hops all have weight 0 |
 | `delivery_delta` | the change in the demand's delivery, negative if it went down |
 | `termination` | [how the call ended](#termination) |
 | `routes_changed`, `weights_changed`, `reservations_changed` | [what changed in the installed program](#flags) |

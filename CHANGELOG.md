@@ -49,6 +49,7 @@ release.
 - **Tunnels in priority placement**: `evaluate_demand` and `place_priority` could form different tunnels for the same flow and therefore deliver different amounts after the same failure. Both now use the same rule.
 - **`synthetic_ingress` of a pinned claim**: A wrong edge was accepted unless you requested the program, and a repeated edge was always accepted. Both are now refused.
 - **Large shared tunnel plans**: `place_priority` with `OutputOptions(program=True)` raised `OverflowError` if the claims of one LSP set asked for more than 2^63 - 1 units together. The plan now holds the exact amounts.
+- **Losses of one call**: `PlacementResult.call_source_drops` now also counts the units that a call loses at a router further along the route whose next hops all have weight 0. Before, only `source_drops` counted them, so the losses of a call did not add up to `call_undelivered`.
 
 ## [0.15.0] - 2026-12-23
 

@@ -877,6 +877,13 @@ std::vector<TunnelFlow> optimized_flow_tunnel_rows(const ForwardingProgram& prog
 
 // ---------------------------------------------------------------- ShortestPaths Equal and Weighted
 
+// What a Lossy call sent and neither delivered nor dropped on an edge, as in source_drops.
+Amount lost_outside_edges(Amount sent, const PlacementResult& r) noexcept {
+  Amount lost = sent - r.call_delivered;
+  for (const auto& [e, units] : r.call_edge_drops) lost -= units;
+  return lost;
+}
+
 PendingPolicyUpdate place_pooled(const PolicyEngine& pe, const PolicyEpoch& cur, ServiceCapacityWorkspace& W, const PolicyCall& rq,
                     const ForwardingProgram* before_program) {
   const bool lossy = pe.config.admission == Admission::Lossy;
@@ -909,7 +916,6 @@ PendingPolicyUpdate place_pooled(const PolicyEngine& pe, const PolicyEpoch& cur,
     fw = forward(plan, Injection {inject, !v.has_value()}, capacity, view.num_sources() > 1 ? &attr : nullptr);
     flow.offered = fw.offered;
     flow.delivered = fw.delivered;
-    flow.source_drops = fw.source_drops;
     flow.carried = fw.edge_flows;
     flow.drops = fw.edge_drops;
     flow.entries.resize(view.num_sources());
@@ -931,8 +937,10 @@ PendingPolicyUpdate place_pooled(const PolicyEngine& pe, const PolicyEpoch& cur,
   out.call_delivered = lossy ? flow.delivered : flow.delivered - before;
   out.call_undelivered = v ? std::optional(*v - out.call_delivered) : std::nullopt;
   out.delivery_delta = out.call_delivered;
-  if (lossy) out.call_edge_drops = nonzero_pairs(plan.forwarding_edges, fw.edge_drops);
-  out.call_source_drops = flow.source_drops;
+  if (lossy) {
+    out.call_edge_drops = nonzero_pairs(plan.forwarding_edges, fw.edge_drops);
+    out.call_source_drops = lost_outside_edges(fw.offered, out);
+  }
   out.termination = plan.forwarding_edges.empty() ? Termination::NoActiveWeight :
       lossy ? (v ? Termination::Complete : Termination::Exhausted) :
       (v && out.call_delivered == *v ? Termination::Complete : Termination::Exhausted);
@@ -1289,7 +1297,6 @@ PendingPolicyUpdate forward_entries(const PolicyEngine& pe, const PolicyEpoch& c
   } else if (given != nullptr) {
     flow = std::move(*given);
     call_delivered = flow.delivered;
-    flow.source_drops += *v - flow.offered;
     accumulate_counter(offered, counter_of(*v), "offered");
   } else {
     std::vector<Amount> inject(k, 0);
@@ -1302,7 +1309,6 @@ PendingPolicyUpdate forward_entries(const PolicyEngine& pe, const PolicyEpoch& c
     call_delivered = flow.delivered;
     // The whole offer is sent: what no head receives (every remaining captured weight 0) is lost at
     // the sources, outside every row.
-    flow.source_drops += *v - flow.offered;
     accumulate_counter(offered, counter_of(*v), "offered");
   }
   PendingPolicyUpdate s;
@@ -1376,8 +1382,10 @@ PendingPolicyUpdate forward_entries(const PolicyEngine& pe, const PolicyEpoch& c
   out.call_delivered = call_delivered;
   if (v.has_value()) out.call_undelivered = *v - call_delivered;
   out.delivery_delta = call_delivered;
-  if (lossy) out.call_edge_drops = merged(std::move(call_edge_drops));
-  out.call_source_drops = flow.source_drops;
+  if (lossy) {
+    out.call_edge_drops = merged(std::move(call_edge_drops));
+    out.call_source_drops = lost_outside_edges(*v, out);
+  }
   // No head reaches a destination (every entry failed): NO_ROUTE, the records kept per entry.
   out.termination = k == 0 ? Termination::NoRoute : forwarding_termination(active, p.has_path(), lossy, v, call_delivered);
   set_flags(out, before_program, view.program.get(), is<DistributedTE>(pe));
@@ -1573,7 +1581,7 @@ PendingPolicyUpdate finish_by_source(const PolicyEngine& pe, const PolicyCall& r
   out.call_delivered = lossy ? flow.delivered : flow.admitted;
   if (v.has_value()) out.call_undelivered = *v - out.call_delivered;
   out.call_edge_drops = merged(std::move(call_edge_drops));
-  out.call_source_drops = flow.source_drops;
+  if (lossy) out.call_source_drops = lost_outside_edges(*v, out);
   bool active = false;
   for (std::size_t h = 0; h < view.num_sources() && !active; ++h) {
     for (const std::int32_t e : view.entries_for_source(h)) active = active || p.entries[static_cast<std::size_t>(e)].weight > 0;

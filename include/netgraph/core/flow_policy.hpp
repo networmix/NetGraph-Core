@@ -263,8 +263,9 @@ struct PlacementResult {
   // The change in the delivery of the demand, which can be negative except for place.
   Amount delivery_delta {0};
   std::vector<std::pair<EdgeId, Amount>> call_edge_drops {};
-  // The units lost at a source without a usable route. Losses at a router further along the route
-  // whose next hops all have weight 0 appear only in source_drops.
+  // The units that this call lost outside edges: at a source without a usable route, or at a
+  // router further along whose next hops all have weight 0. Under Lossy, the units sent are
+  // call_delivered + call_source_drops + the sum of call_edge_drops.
   Amount call_source_drops {0};
   // In a priority placement, the units that Explicit weights of 0 would refuse even with unlimited
   // capacity.

@@ -74,8 +74,8 @@ def test_downstream_zero_weight_keeps_the_upstream_split(kind, admission):
         }
     )
     assert result.delivered == (4 if lossy else 1)
-    assert result.call_source_drops == 0
     assert result.source_drops == (4 if lossy else 0)
+    assert result.call_source_drops == result.source_drops
     (source,) = result.by_source
     assert (source.source_drops, source.total_edge_drops) == (result.source_drops, 0)
     assert dense(ids, result.edge_flows) == expected
@@ -87,6 +87,58 @@ def test_downstream_zero_weight_keeps_the_upstream_split(kind, admission):
     assert replay.delivered == 4 and replay.source_drops == 4
     assert replay.edge_drops == ()
     assert sparse(ids, replay.edge_flows) == {"sa": 4, "sb": 4, "at": 4, "bt": 0}
+
+
+@pytest.mark.parametrize("sources", [[0], [0, 1]])
+def test_the_losses_of_every_call_add_up_to_what_it_sent(sources):
+    """Router 3 has only a next hop of weight 0, and the edge behind router 4 is narrow, so a
+    call loses units outside edges further along the route and on an edge."""
+    links = {
+        "s0x": (0, 2, 20, 1),
+        "s1x": (1, 2, 20, 1),
+        "xa": (2, 3, 20, 1),
+        "xb": (2, 4, 20, 1),
+        "at": (3, 5, 20, 1),
+        "bt": (4, 5, 3, 1),
+    }
+    g, ids = graph(6, links, list(links))
+    weights = [1] * len(links)
+    weights[ids["at"]] = 0
+    lossy = ngc.Admission.LOSSY
+    shortest = ngc.ShortestPaths(
+        allocation=ngc.RouteAllocation.WEIGHTED,
+        weight_basis=ngc.WeightBasis.EXPLICIT,
+        edge_weights=weights,
+    )
+
+    def policy(routing, ledger=None):
+        cfg = ngc.FlowPolicyConfig(routing=routing, admission=lossy)
+        return ngc.FlowPolicy(ledger or ngc.FlowLedger(g), sources, 5, cfg)
+
+    def losses(r):
+        return (
+            r.call_delivered,
+            r.call_source_drops,
+            sum(n for _, n in r.call_edge_drops),
+        )
+
+    own = policy(shortest)
+    first = own.place(10, outputs=OUTPUTS)
+    pinned = policy(ngc.Pinned(first.program))
+    # The second call reports only its own losses: the narrow edge is full by then.
+    for r, again in (
+        (first, own.place(6)),
+        (pinned.place(10), pinned.place(6)),
+    ):
+        assert losses(r) == (3, 5, 2)
+        assert losses(again) == (0, 3, 3)
+        assert (again.source_drops, again.offered) == (8, 16)
+    full = [own.evaluate(10), own.replace(10), own.forward(10), pinned.replace(10)]
+    for mode in ngc.BatchMode.ORDERED, ngc.BatchMode.SIMULTANEOUS:
+        ledger = ngc.FlowLedger(g)
+        one = ngc.Replace(policy(shortest, ledger), 10)
+        full += ngc.apply_actions(ledger, [one], mode=mode)
+    assert [losses(r) for r in full] == [(3, 5, 2)] * len(full)
 
 
 def test_pooled_source_rows_sum_epoch_losses_of_both_kinds():
@@ -181,7 +233,7 @@ def test_lossy_first_hop_experiment_includes_branch_with_downstream_zero_weight(
     policy = ngc.FlowPolicy(ngc.FlowLedger(g), 0, 3, cfg)
     result = policy.place(float("inf"), outputs=OUTPUTS)
     assert (result.offered, result.delivered, result.source_drops) == (20, 10, 10)
-    assert result.call_source_drops == 0
+    assert result.call_source_drops == 10
     assert dense(ids, result.edge_flows) == {"sa": 10, "sb": 10, "at": 10, "bt": 0}
 
 
