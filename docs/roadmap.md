@@ -70,14 +70,6 @@ Not scheduled. One entry per item: what it is, and why it is not scheduled or wh
   `tests/py/test_native_allocation.py` to catch a leak threshold relaxed from zero to one.
 - **Small native fixed costs** — Profile short searches with and without residuals, path
   resolution and capacity-weighted placement when application profiles show their overhead matters.
-- **Free-threaded allocation fault flake** — On Linux with free-threaded Python 3.14,
-  `test_native_allocation_failure_raises_and_changes_nothing[spf.full]` was seen to report ten
-  live allocations after a failed call, where it expects none. The cause is unknown. The hook in
-  `bindings/python/hooks.cpp` counts only the calling thread, so allocations of other threads do
-  not explain it. The test already accepts that a call can need one allocation more or less when
-  pybind11 grows its instance registry, but that does not explain ten live ones. If it happens
-  again, keep the JSON rows of the child process and find what stayed allocated before
-  attributing the result to Core.
 - **C++ tests once per system** — `make check-ci` builds and runs the C++ suite with hooks on and
   off in every Python job on Linux and macOS, although only the Python suite depends on the
   interpreter. Windows has one separate C++ job. When runner queues delay development, do the
