@@ -46,19 +46,19 @@ Not scheduled. One entry per item: what it is, and why it is not scheduled or wh
 
 - **Per-call losses at a router without a weight** — `PlacementResult.call_source_drops`
   counts only units lost at a source. If the next hops of a router further along all have an
-  `EXPLICIT` weight of 0, the units lost there appear in `source_drops` but in no `call_` loss
-  field, so `call_delivered`, `call_edge_drops` and `call_source_drops` do not add up to the
-  offer. For example, node 0 has edges to nodes 1 and 2, both lead to node 3, every capacity
-  is 10, and the weights are 1 except for 0 on the edge 1 -> 3. A `LOSSY` `place(8)` from 0 to
-  3 reports `call_delivered` 4, `call_source_drops` 0 and no `call_edge_drops`, while
-  `source_drops` is 4. Counting these units in `call_source_drops` would change what the field
-  means, and a new field would extend the result, so either belongs in a release that may
-  change the API.
-- **Batch allocation across LSP exits** — `place_priority` can choose between two LSP exits
-  one traffic unit at a time. In a four-node example with a million units per exit, placement
-  took about 2 seconds alone and 4 seconds alongside a shortest-path claim. Time grew linearly
-  with the offer, making offers of 2⁵⁸ units impractical. Before batching turns, establish when
-  the exit choice can be predicted without changing grant order, tie breaks or replay.
+  `EXPLICIT` weight of 0, the units lost there appear in `source_drops` and in the total
+  `call_undelivered`, but no `call_` field gives them a cause. For example, node 0 has edges to
+  nodes 1 and 2, both lead to node 3, every capacity is 10, and the weights are 1 except for 0
+  on the edge 1 -> 3. A `LOSSY` `place(8)` from 0 to 3 reports `call_delivered` 4,
+  `call_undelivered` 4, `call_source_drops` 0 and no `call_edge_drops`, while `source_drops`
+  is 4. Counting these units in `call_source_drops` would change what the field means, and a
+  new field would extend the result, so either belongs in a release that may change the API.
+- **Batch allocation across LSP exits** — If a claim may use LSP sets to different destinations,
+  `place_priority` chooses between these exits one traffic unit at a time. In a four-node example
+  with a million units per exit, version 0.16.0 took about 0.6 seconds for the claim alone and
+  2.5 seconds beside a claim over shortest paths. Time grew linearly with the offer, making
+  offers of 2⁵⁸ units impractical. Before batching turns, establish when the exit choice can be
+  predicted without changing grant order, tie breaks or replay.
 - **Unexplained macOS CI cancellation** — If unit or ThreadSanitizer jobs stop without useful
   logs, retain runner diagnostics to distinguish cancellation from test failure.
 - **Daemon finalization crash** — A product fix needs a reproducible shutdown failure.
@@ -66,32 +66,47 @@ Not scheduled. One entry per item: what it is, and why it is not scheduled or wh
   retain the native thread stack and interpreter crash report.
 - **libc++ hot-loop growth** — Profile per-element vector growth under different stack
   layouts. Change a hot loop only if page aliasing causes a measurable stall.
-- **Offline Core setup** — Let `.superset/workspace.sh setup` cache the wheels pinned by CI
-  and the pybind11 and googletest inputs needed to run native checks offline.
-- **GIL-build skip-guard control** — When updating `dev/test_pytest_guard.py`, check that
-  a GIL-enabled build rejects a `GIL-proof-only` skip and a free-threaded build accepts it.
+- **Offline Core setup** — `.superset/workspace.sh setup` downloads the Python tools, and a build
+  that does not find pybind11 or googletest downloads their source. To set up a worktree and run
+  the native checks offline, cache wheels of the versions in `.github/ci-constraints.txt` and
+  both sources, and install from this cache.
+- **GIL-build skip-guard control** — On a build with the GIL, `dev/pytest_guard.py on` must
+  reject every skip, including one with the reason `GIL-proof-only`. No case in
+  `dev/test_pytest_guard.py` covers this: its tests still pass if the guard allows the tests of
+  `GIL_PROOF_SKIPS` to skip on every build. Add the case when the file next changes. The
+  free-threaded build is covered.
 - **One-allocation leak control** — Add a case with one tracked allocation left live to
   `tests/py/test_native_allocation.py` to catch a leak threshold relaxed from zero to one.
 - **Small native fixed costs** — Profile short searches with and without residuals, path
   resolution and capacity-weighted placement when application profiles show their overhead matters.
 - **Free-threaded allocation fault flake** — On Linux with free-threaded Python 3.14,
-  `test_native_allocation_failure_raises_and_changes_nothing[spf.full]` can intermittently
-  report ten live allocations. Check for concurrent allocations during fault tracking and
-  make the test deterministic before attributing the result to Core.
-- **C++ tests once per system** — When runner queues delay development, run the C++ suite
-  with hooks on and off once per system. Only the Python suite needs the interpreter matrix.
-- **Coverage on demand** — Schedule `make cov` or run it on demand if it delays CI and
-  coverage drops do not need to block merges.
-- **Ordered publication reuses its totals** — Pass the final carried and reserved totals
-  from an ordered `apply_actions` list to publication to save two passes. Each policy occurs
-  at most once, so the totals already include each replacement exactly once. Preserve
-  first-touch error order, check feasibility and swap only after the last operation that
-  can fail. Require a whole-command gain on a data-centre fabric with a backbone
-  at one worker and no slowdown at eight or on shared publication paths. Include
-  one-owner lists, failures, retries and T1 holds.
+  `test_native_allocation_failure_raises_and_changes_nothing[spf.full]` was seen to report ten
+  live allocations after a failed call, where it expects none. The cause is unknown. The hook in
+  `bindings/python/hooks.cpp` counts only the calling thread, so allocations of other threads do
+  not explain it. The test already accepts that a call can need one allocation more or less when
+  pybind11 grows its instance registry, but that does not explain ten live ones. If it happens
+  again, keep the JSON rows of the child process and find what stayed allocated before
+  attributing the result to Core.
+- **C++ tests once per system** — `make check-ci` builds and runs the C++ suite with hooks on and
+  off in every Python job on Linux and macOS, although only the Python suite depends on the
+  interpreter. Windows has one separate C++ job. When runner queues delay development, do the
+  same for the other systems.
+- **Coverage on demand** — `.github/workflows/tests.yml` runs `make cov` for every pull request.
+  Schedule it or run it on demand if it delays CI and coverage drops do not need to block merges.
+- **Ordered publication reuses its totals** — An ordered `apply_actions` list keeps running totals
+  of carried and reserved units, and publication then adds up the same changes again. Passing the
+  final totals on would save two passes. Each policy occurs at most once, so the totals already
+  include each replacement exactly once. Preserve first-touch error order, check feasibility and
+  swap only after the last operation that can fail. NetGraph 0.30 does not call `apply_actions`,
+  so this waits for an application that places long lists with it. Require a gain for its whole
+  command at one worker and no slowdown at eight or in single calls, which share the publication
+  code. Include one-owner lists, failures, retries and T1 holds.
 - **Baseline route-program reuse (opt-in)** — [Capture a baseline and prune its routes](design/routing-performance/baseline-reuse.md)
-  when failures leave surviving source distances unchanged. Decide who owns the capture,
-  how long it lives and how NetGraph schedules the baseline before adopting the API.
+  when failures leave surviving source distances unchanged. `place_cases` already keeps the routes
+  of its first case for ECMP demands whose routes a failure does not touch, but only without
+  admission and within one call. The proposal covers lossless placement and also routes that lose
+  some of their branches. Decide who owns the capture, how long it lives and how NetGraph
+  schedules the baseline before adopting the API.
 - **Pop-order sentence in `search.hpp`** — If a faster queue changes the order among
   equally distant nodes, update the guarantee in `include/netgraph/core/search.hpp`.
   State that order among equal distances is unspecified. Keep every tied route and
@@ -115,30 +130,46 @@ Not scheduled. One entry per item: what it is, and why it is not scheduled or wh
   skip the update or raise unreached vertices' potentials by the largest reached distance.
   Updating only reached vertices can leave negative reduced costs on arcs entering them.
 - **A\* spur searches for `ksp`** — When a workload makes repeated `ksp` calls, reuse one
-  reverse search per call as a potential. Use strict cost bounds to preserve ties.
-  Restrict the canonical suffix shortcut to `FEWER_HOPS` and check the whole suffix
-  against the spur's exclusions.
+  reverse search per call as a potential. NetGraph 0.30 makes none, so no such workload is known
+  yet. Use strict cost bounds to preserve ties. Restrict the canonical suffix shortcut to
+  `FEWER_HOPS` and check the whole suffix against the spur's exclusions.
 - **Static potential for tunnel setup** — When T1 setup dominates a workload, reuse a
   reverse-distance potential across its attempts. Track unreachable nodes separately
   per request width. Exhaust the search before reporting insufficient bandwidth so a
   route above the cost ceiling keeps its distinct status.
-- **One native call per failure batch** — `place_cases` covers single-ended controller
-  LSPs and plain ECMP without admission, and single-pair TE with controlled admission.
-  Batches of T2 tunnels can share a bounded table of distances for directed searches and
-  strict cost bounds. Measure other policies with mask conversion, demands and results
-  included before moving more of NetGraph's case loop into Core.
-- **Reuse controlled TE results across identical network planes** — With link and flow
-  order preserved, enabling reuse produced no differences across 400 questions. The
-  number of results actually reused was not measured. Before enabling reuse in
-  `place_cases`, prove that matching planes with the same failures and remaining
-  capacities preserves every priority turn and tie break, including those decided by
-  input position. Count reuse and compare complete results, including loads, loss
-  causes and path costs. Include cases with reordered links or flows.
+- **One native call per failure batch** — [`place_cases`](semantics.md#a-batch-of-placements) covers
+  flows with one source and one destination: over the LSPs of a controller or over ECMP, both
+  without admission, and controlled TE without a tunnel count. All other placements need separate
+  calls of `place_priority` or `FlowPolicy` for each failure. These are demands with several
+  sources or destinations, `DistributedTE`, `Pinned` routing, weighted splits, LSPs or shortest
+  paths with admission, LSP sets with their own `last_resort` mask, and controlled flows beside
+  flows of another kind or with last-resort edges. A case can take capacity away but not add any
+  or change costs. The call places the offers once and has no search for the largest scale. NetGraph's
+  `max_scale` uses it for single trials with ECMP, but with controlled admission it still places
+  each trial and each failure separately. Before covering another form, measure the whole
+  command, including mask conversion, demands and results. Of what remains, only the part spent
+  outside the solver can be saved without changing the solver.
+- **Failure case in internal errors of a batch** — `place_cases` names the case if its input is
+  invalid (`case 1: invalid failed node`) and lists cases whose losses do not settle in
+  `failures`. An internal error, such as `ECMP forwarding exceeds remaining service`, or a lack of
+  memory reaches the caller without the case, because `run_tasks` rethrows the exception of the
+  first failing task as it is. No input is known that raises such an internal error. If one
+  appears in a report, add the case index to the text for `std::logic_error` and keep the
+  exception types.
+- **Reuse controlled TE results across identical network planes** — If a network consists of
+  separate parts, `place_cases` solves LSPs and controlled TE in each part once per distinct
+  failure. Identical parts share results for LSPs, but not for controlled TE. In a trial with
+  sharing enabled there too, 109 of 364 random batches took about 10,000 case results from an
+  identical part, and every answer equalled that of separate placements. The links and flows of identical parts had the same order. Before
+  enabling this, prove that matching parts with the same failures and remaining capacities keep
+  every priority turn and tie break, including those decided by input position. Then compare
+  complete results, including loads, loss causes and path costs, also with reordered links or
+  flows. It is worth doing for studies of networks with several equal planes.
 - **Other unknown performance leads** — Use [workload measurements](design/routing-performance/measuring.md)
   to decide whether to reduce support construction or admission sweeps, return fewer
-  failure fields, reuse workers, offer columnar results, specialize search queues,
-  size tunnels by cut steps or speed up exact weighted splits. Preserve integer ties
-  and account for setup, output and retained memory.
+  failure fields, reuse workers, offer columnar results outside `place_cases`, specialize search
+  queues or speed up exact weighted splits. Preserve integer ties and account for setup,
+  output and retained memory.
 - **Exact proportional shares inside loss cycles** — `LOSSY` forwarding divides whole units. If
   edges that drop traffic depend on each other in a cycle, there can be several steady states or
   none. The rounds then pick one by their procedure, or raise `ForwardingConvergenceError`. With
