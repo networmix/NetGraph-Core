@@ -55,8 +55,9 @@ the application chooses it automatically.
    if the times of one build form separate clusters. Repeat a small effect with a build of the
    same source in a different link order, because the placement of the code alone can cause it.
 3. With a tolerance of 3%, an interval entirely below 0.97 shows a gain and one entirely above
-   1.03 a slowdown. An upper bound of at most 1.03 is enough to rule out a slowdown, while an
-   interval that contains 1.03 decides nothing.
+   1.03 shows a slowdown beyond tolerance. With reference drift at or below 3%, the tool passes
+   the time check if the upper bound is at most 1.03. An interval that extends above 1.03 but
+   starts at or below it fails that check without establishing a slowdown beyond tolerance.
 4. Compare peak resident memory against `max(1.10 × reference, reference + 8 MiB)`.
    If objects outlive a call or a model, measure the memory they retain separately. The
    [protocol of the A/B/A tool](https://github.com/networmix/NetGraph-Core/blob/main/dev/perf/README.md#protocol)

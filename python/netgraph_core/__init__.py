@@ -5,8 +5,8 @@ Import everything from this package. Its main parts are:
 - ``Graph`` holds the directed links with their capacities and costs. ``to_units`` and
   ``as_float`` convert between physical amounts and the graph's units, and an ``Eligibility`` made
   by ``Graph.eligibility`` excludes nodes and links, for example to model a failure.
-- ``spf`` and ``ksp`` search for shortest paths. They return a ``PredecessorDAG`` or ``Path``
-  values, and ``resolve_to_paths`` lists the paths of a DAG.
+- ``spf`` returns an ``SpfResult`` with distances and a ``PredecessorDAG``. Use ``resolve_to_paths``
+  to list its paths, or ``ksp`` to find the k shortest simple paths as (cost, ``Path``) pairs.
 - ``evaluate_demand``, ``evaluate_pairs`` and ``evaluate_edge_failures`` answer independent
   questions on an empty network: one demand, many pairs, or the effect of losing each link.
 - ``FlowPolicy`` places one demand on a ``FlowLedger``, which keeps the traffic and reservations
@@ -17,9 +17,13 @@ Import everything from this package. Its main parts are:
   ``Pinned``, which forwards over a given ``ForwardingProgram``. It also selects the
   ``Admission``: send only what arrives without loss, or send everything and report the losses.
 - ``place_priority`` shares capacity among ``Claim`` values of one priority, which can use common
-  tunnels through an ``LspSet``.
-- ``replay_forwarding`` sends fixed amounts of traffic over installed programs after a failure,
-  without computing new routes.
+  tunnels through an ``LspSet``. ``place_lsp_sets`` plans the tunnels separately from admission,
+  and ``lay_lsp_parts`` plans them for several independent controllers.
+- ``place_cases`` places the same priorities under many failures and returns the results in
+  ``CaseColumns``.
+- ``replay_forwarding`` sends fixed amounts over installed programs after a failure without
+  computing new routes. ``replay_installed`` takes your own forwarding tables, which can include
+  branches that end in a drop.
 - ``ShortestPathCache`` keeps shortest-path results for reuse between calls on one graph.
 
 A call that raises an exception leaves graphs, ledgers and policies as they were. A

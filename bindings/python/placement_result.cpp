@@ -145,9 +145,9 @@ void register_placement_result(py::module_& m) {
           [](const TunnelPlan& p) -> py::object {
             return p.headroom_penalty.has_value() ? counter_int(*p.headroom_penalty) : py::none();
           },
-          "T2 with prefer_headroom: the sum over all tunnels and links of the used fraction of the link\n"
-          "after adding the tunnel, scaled by 2^32 and rounded down for each tunnel, without the\n"
-          "headroom-exempt links; otherwise None")
+          "For T2 with prefer_headroom, sum the fraction of capacity in use on each link after each\n"
+          "tunnel is added to it. Scale each term by 2^32 and round it down before summing. Exempt\n"
+          "links contribute zero. Without this option the result is None.")
       .def_property_readonly("max_lossless_offer", optional_int_reader(&TunnelPlan::max_lossless_offer),
                     "T2: the largest offer that the tunnels carry without loss; a head without tunnels limits it,\n"
                     "because it cannot carry its share")

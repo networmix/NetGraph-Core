@@ -16,6 +16,7 @@ matter only when a call is refused.
 | Which routes can traffic take? | [Search](#search), [routing policies](#routing-policies) |
 | How is traffic split, admitted or lost? | [Splitting and admission](#splitting-and-admission), [the result](#the-result) |
 | What happens after a failure, before and after routing converges? | [Failure studies](#failure-studies) |
+| How do I place the same demands under many failures? | [A batch of placements](#a-batch-of-placements) |
 | How do demands share links? | [Shared capacity](#shared-capacity), [several demands at once](#several-demands-at-once), [priorities](#placing-one-controlled-priority) |
 | How do I plan tunnels? | [T1](#t1-tunnels-set-up-by-their-heads), [T2](#t2-tunnels-of-a-controller), [shared LSP sets](#shared-lsp-sets) |
 | Why was my call refused? | [Exceptions](#exception-classes), [validation order and error texts](#validation-order-and-error-texts) |
@@ -234,8 +235,8 @@ self-loops are allowed. A bidirectional link is two edges.
 
 The graph sorts its edges by source, cost, destination and input position, and the rank of an edge
 in that order is its **EdgeId**. Everything that names an edge or lists values per edge uses
-EdgeIds: masks, paths, flows, drops and cuts. An input position is also a valid EdgeId, so using one
-in place of the other selects a different link without an error. `input_positions()[e]` gives the
+EdgeIds: masks, paths, flows, drops and cuts. An input position is also a valid EdgeId, so confusing
+the two can silently select a different link. `input_positions()[e]` gives the
 input position of edge `e`. Index an input-ordered NumPy array by `input_positions()` to put it into
 EdgeId order, and invert that map to find the EdgeId of an input edge.
 
@@ -464,7 +465,7 @@ delivers 10. Deleting that link leaves delivery at 10, and deleting the other on
 ### Worker counts
 
 `evaluate_pairs` and `evaluate_edge_failures` can use several threads. An explicit `workers` is a
-positive integer, and at most one worker per task is started. With `workers=None` the default is 1
+positive integer up to `2^31 - 1`, and at most one worker per task is started. With `workers=None` the default is 1
 if you supply a cache. Otherwise it is read from an environment variable, an integer from 1 to 4096,
 or 1 if the variable is unset.
 
@@ -857,10 +858,11 @@ With `EQUAL` splitting the link receives the whole offer, so `LOSSLESS` admits n
 drops everything on it. With `WEIGHTED` splitting the source has no next hop of positive weight. The
 call ends `NO_ACTIVE_WEIGHT`, and a `LOSSY` offer is lost at the source.
 
-**The first-hop experiment.** `ShortestPaths` with `LOSSY` admission accepts an infinite offer,
-which asks what happens when every source fills its first links. Each source puts on each of its
-first edges exactly the free capacity of that edge, and forwarding continues as usual from the next
-node. No other `LOSSY` model accepts an infinite offer.
+**The first-hop experiment.** With `ShortestPaths` and `LOSSY` admission, `place(float("inf"))`
+or an evaluation without an offer fills the first links of each source. Each source injects the
+free capacity of every first edge in its forwarding split. A next hop with weight 0 gets nothing.
+Forwarding continues as usual from the next node. The policy calls `evaluate`, `replace` and
+`forward` require finite offers under `LOSSY`, as do all other routing models.
 
 ```python
 # Two parallel links of 4 and 10. The experiment puts 4 on one and 10 on the other; an ECMP
@@ -1118,7 +1120,7 @@ describe the call itself, and others the state of the demand after it, summed ov
 | `source_drops`, `edge_drops` | units lost outside edges, and per edge |
 | `by_tunnel` | one `TunnelFlow` per tunnel of the program |
 | `call_path_refused` | in a [priority](#placing-one-controlled-priority), the units that explicit weights refuse even with unlimited capacity |
-| `plan` | the `TunnelPlan` of [T1](#t1-tunnels-set-up-by-their-heads) or [T2](#t2-tunnels-of-a-controller), otherwise `None` |
+| `plan` | the `TunnelPlan` of [T1](#t1-tunnels-set-up-by-their-heads) or [T2](#t2-tunnels-of-a-controller), including a single [shared set](#shared-lsp-sets) when captured, otherwise `None` |
 | `total_cost` | for controllers without tunnels, the sum of cost times flow over the edges, otherwise `None` |
 | `marginal_cost_curve` | for an unrestricted optimizing controller, [the cost of each further unit](#cost-curve-and-minimum-cut) |
 
@@ -1133,9 +1135,10 @@ the route whose next hops all have weight 0.
 call can be `COMPLETE` with some of its traffic undelivered.
 
 A `TunnelFlow` has the tunnel's `entry_id`, `head` and `status`, the share of the traffic `assigned`
-to it, what it `delivered` and its `total_edge_drops`. The status is `UP`, the setup failure of a T1
-tunnel (`INSUFFICIENT_BANDWIDTH` or `COST_CEILING_EXCEEDED`), or `FAILED` or `BLACKHOLED` in a
-[failure study](#failure-studies).
+to it, what it `delivered` and its `total_edge_drops`. A tunnel with a path is `UP`. Both T1 and T2
+report `INSUFFICIENT_BANDWIDTH` when they cannot set up a tunnel for lack of bandwidth. T1 can
+also report `COST_CEILING_EXCEEDED`. In a [failure study](#failure-studies), a withdrawn tunnel
+is `FAILED` and one still sending into a failure is `BLACKHOLED`.
 
 ### Optional outputs
 
@@ -1313,6 +1316,7 @@ routes on the failed network or replay a program that was computed before the fa
 | --- | --- |
 | What is lost before any router reacts? | `Pinned(program, black_holes=down)`, or `forward(offer, black_holes=down)` on a policy: [stale forwarding](#stale-forwarding-black-holes) |
 | What if only some devices react, while every source keeps sending the same amount? | [`replay_forwarding`](#per-device-reaction-with-fixed-injection) with `local_repair` and `switchover` |
+| What if my forwarding tables include branches that end in a drop? | [`replay_installed`](#installed-forwarding-replay) with the branch and drop columns of each table |
 | What if every failed route is withdrawn, but no new one is computed? | `Pinned(program)` with the failure as the policy's `eligibility`: [replay](#replay-under-a-failure) |
 | What if routing has converged? | evaluate the demand with the failure as `eligibility`, or use [`evaluate_edge_failures`](#interpreting-edge-failures) for each edge in turn |
 
@@ -1395,7 +1399,7 @@ one of them fits.
 When a `Pinned` policy has an `eligibility`, everything the program loses is withdrawn, and nothing
 new is computed:
 
-- A tunnel that touches an excluded node or edge is `FAILED` and gets no traffic. A T1 tunnel that
+- A tunnel that touches an excluded node or edge is `FAILED` and gets no traffic. A tunnel that
   was never set up stays down.
 - A split route loses its excluded edges and the branches that no longer lead to a destination.
 - A head that can no longer reach a destination leaves the roster, and with equal sources the others
@@ -1551,7 +1555,9 @@ those branches. Traffic uses capacity on every edge it traverses before a local 
 
 Each table has five signed 32-bit integer columns `(nodes, offsets, edges, successors, reasons)`.
 `nodes` gives the caller's nonnegative node identifier at each vertex, in topological order.
-`offsets` starts with zero and gives the branch ranges as `offsets[v]:offsets[v + 1]`.
+`offsets` has one more entry than `nodes`, starts with zero and never decreases. It ends at
+the common length of `edges`, `successors` and `reasons`. The branches of vertex `v` occupy
+`offsets[v]:offsets[v + 1]` in those three columns. Each nonnegative edge indexes `capacities`.
 A vertex without branches delivers. At other vertices, whole units are divided equally among
 the branches, with the first branches taking the remainder.
 
@@ -1574,6 +1580,22 @@ The result is `(remaining, deliveries)`. For each demand, in input order,
 `(branch_index, edge, node, reason, offered, carried)`, in table order. The difference
 between offered and carried is lost at that branch. Reason 0 attributes this difference to
 capacity. The caller interprets every positive reason and node identifier.
+
+Here node 0 has two branches. The first goes to node 1 over edge 0, which can carry two units.
+The second drops traffic at node 0 with reason 1.
+
+```python
+table = ([0, 1], [0, 2, 2], [0, -1], [1, -1], [0, 1])
+remaining, deliveries = ngc.replay_installed([2], [table], [(0, 0, 0, 7)])
+print(remaining, deliveries)
+```
+
+```text
+(0,) ((2, ((0, 0, 0, 0, 4, 2), (1, -1, 0, 1, 3, 0))),)
+```
+
+Of the four units offered to edge 0, two arrive and two are lost to capacity. The other three
+units are dropped locally.
 
 ## Shared capacity
 
@@ -1949,7 +1971,7 @@ who places the tunnels and whether bandwidth is held:
 | | T1: `DistributedTE` | T2: `CentralizedTE` with `tunnel_count` |
 | --- | --- | --- |
 | Placement | each head finds paths for its own tunnels, one at a time | one controller finds the paths, one tunnel at a time, for all heads and all LSP sets of a priority |
-| Bandwidth of a tunnel | the head's design share divided by its tunnel count | the same |
+| Target bandwidth of a tunnel | the head's design share divided by its tunnel count | the head's share of [available bandwidth](#sharing-the-room) divided by its tunnel count |
 | What the network does with it | holds it on every link of the path | nothing: it is only planned |
 | If it fits on no path | the tunnel stays down | the tunnel is planned with the largest bandwidth that fits |
 | Tunnel count | given | given, or chosen for each head up to a limit |
@@ -2054,8 +2076,8 @@ Some details of setup matter in special cases:
 - If all tunnels are up, the design demand itself is forwarded without loss, provided that no link
   has less residual capacity than unreserved bandwidth.
 - With last-resort edges, each attempt prefers the path with the fewest marked edges within the cost
-  ceiling, then the lowest cost. For this comparison all parallel edges are considered, even with
-  `parallel_edges=False`.
+  ceiling, then the lowest cost. Even with `parallel_edges=False`, marked and unmarked edges
+  between the same two nodes remain separate choices.
 
 Tunnels are numbered in the order of setup, so tunnel `j` of the head at position `i` among `H`
 heads has `entry_id` `j * H + i`. The plan contains `design_demand`, `total_reserved_bandwidth`,
@@ -2135,9 +2157,10 @@ as for T1. In the second, head 0 has a link of 1 for 16 tunnels. The first tunne
 the others are down, so the head sends its 100 units over one tunnel and 1 arrives. Head 1 is not
 affected.
 
-**A demand of zero.** A tunnel whose share is 0 is laid on the cheapest path, whatever is left
-there, and takes nothing from the links. Thus a design of 0, or a design of 3 for 4 tunnels, still
-has all its tunnels.
+**Zero bandwidth.** When the whole design fits, a tunnel assigned zero units still gets a path
+and uses no planning capacity. For example, with room for 3 units and 4 tunnels, the controller
+plans 1, 1, 1 and 0, all `UP`. If the head's share is reduced to 1 unit, only the first tunnel
+comes up. The other three have status `INSUFFICIENT_BANDWIDTH` and no path.
 
 **Up to L tunnels.** With `TunnelCount(L, up_to=True)` the controller chooses the count of every head
 by itself:
@@ -2178,11 +2201,10 @@ tunnels therefore take the most, and later ones can stay down. This answers what
 plan. It is not the largest equal division, so for the traffic that N equal tunnels can carry, give
 the design that they should be laid for.
 
-**Headroom.** Among paths of equal cost, the smallest numbers decide. With `prefer_headroom=True`,
-the use of the links decides first: each link of a path counts with the fraction of its capacity that
-is in use after the tunnel is added, and the path with the smallest sum is taken. The sum over all
-tunnels, scaled by `2^32` and rounded down for each tunnel and link, is the `headroom_penalty` of the
-plan.
+**Headroom.** With `prefer_headroom=True`, the controller breaks ties between paths of equal
+cost by how heavily their links would be used after adding the tunnel. It multiplies each
+link's used fraction by `2^32`, rounds down and chooses the path with the smallest sum. The
+`headroom_penalty` of the plan adds these sums over the tunnels.
 
 ```python
 par = graph(2, [(0, 1, 10, 1), (0, 1, 10, 1)])
@@ -2294,11 +2316,10 @@ excluded, both tunnels use the first. The third link is never used, although it 
 capacity.
 
 <a id="sharing-the-room"></a>
-**Sharing the room.** If no claim can use several sets, the tunnels are first laid for all that is
-asked. If everything fits, this is the result. Otherwise the order of the turns would decide who gets
-the room, so the controller shares it before it lays any tunnel. If a claim can use several sets, the
-room is always shared first. All demands of the priority take part: every head of a set with its
-design, and every claim that can use several sets.
+**Sharing the room.** When every claim uses a single set and the full designs fit, the controller
+keeps that layout. Otherwise it divides the available capacity before laying out the tunnels.
+Each head of a T2 set participates with its design demand. A demand that can use several T2 sets
+participates once, with its offer.
 
 1. All of them grow at the same time, each in proportion to what it asks, on the cheapest path that is
    still open. If several sets of a claim are equally cheap, by marked edges and then by cost, they get
@@ -2307,8 +2328,10 @@ design, and every claim that can use several sets.
 2. A link that is full closes for all. Those that used it go on over their next cheapest path.
 3. A demand ends when it has all that it asks for or no path is left. A head gets no more in a set than
    its N tunnels could carry over its widest path.
-4. The share of a claim in each set is rounded down to whole units. The units left over go out in turns
-   of one unit as in [`place_priority`](#placing-one-controlled-priority). First every claim gets the
+4. To account for rounding during growth, the controller adds `2^-12` of a unit to a claim's total
+   share, spread equally across the sets it used. It rounds down in each set and in total.
+   It distributes the remaining units in [priority turns](#placing-one-controlled-priority),
+   starting with claims whose full offer fit. First every claim gets the
    whole part of its share in all sets together, and then, if a path has room, the unit that it had
    begun. A unit goes to the set where the claim is furthest below its share. A claim that gets all it
    asks for prefers the sets that it reached last. If no set that still owes the claim a unit has a path
@@ -2318,14 +2341,17 @@ design, and every claim that can use several sets.
 The tunnels are then laid for the shares by the rules above. With `up_to`, the counts are found for the
 same shares. A tunnel of a reduced share that gets no whole unit stays down.
 
-Node IDs and ranks can move at most one unit of a claim's share in all, and at most one in each set.
-The layout depends on them more: tunnels are whole, and if two of them fit on a link one at a time, the
-first in turn gets it. With few tunnels this can move much more than one unit. More tunnels make the
-parts smaller. If no such move helps, a claim still keeps its share, and a tunnel is planned smaller or
-stays down. A smaller unit makes this effect smaller.
+If a move cannot free a whole path, the claim keeps its share and a tunnel may be smaller or
+stay down. Node IDs and ranks can decide one unit of a claim's share in total and one in each
+set. They also decide the order in which whole tunnels take capacity. If two tunnels can each
+fit on a link but cannot fit together, the first can take much more than one extra unit.
 
-Shares are exact to one unit for demands of up to 10^12 units. The share of a larger demand can be too
-small by about one unit for each 10^12 that it asks. Node IDs and ranks move one unit there too.
+The precision of the calculation depends on the total demand. For a positive total with `T`
+binary digits the controller uses `L = min(60, 105 - T)` bits for the fraction of the requests
+filled. Between successive changes of path, rounding that fraction costs a claim less than
+`offer / 2^L` units. Dividing its growth among equally cheap sets rounds down by less than
+`2^-22` units per set. For example, with offers up to `10^12` units and a total up to `2^50`,
+both errors per step are below `2^-12` of a unit.
 
 The controller does not look ahead. Let P go to T1 at low cost or to T2 at high cost and Q only to T1,
 with 10 units each and links of 10. P and Q share the cheap link, and the shares are 10 and 5. If P
@@ -2372,7 +2398,7 @@ a link of capacity 0 counts `2^32`, and one marked as [headroom-exempt](#the-gra
 ### Placing one controlled priority
 
 `place_priority` places several demands of the same priority fairly, unit by unit. It works on a
-graph and two capacity budgets and does not use a ledger.
+graph with separate budgets for traffic, reservations and tunnel planning. It needs no ledger.
 
     Claim(sources, destinations, offer, routing, *, eligibility=None, lsp_sets=None,
           synthetic_ingress=())
@@ -2395,7 +2421,8 @@ priority = ngc.place_priority(g, claims)
 print([(rank, row.admitted) for rank, row in priority.rows.items()])
 print(priority.service.tolist(), priority.reservable.tolist())
 lower = ngc.place_priority(g, {0: ngc.Claim(0, 1, 2, ngc.ShortestPaths())},
-                           service=priority.service, reservable=priority.reservable)
+                           service=priority.service, reservable=priority.reservable,
+                           plannable=priority.plannable)
 print(lower.rows[0].admitted)
 ```
 
@@ -2408,10 +2435,11 @@ print(lower.rows[0].admitted)
 Two claims of 10 compete for a link of 9 and alternate until the claim of lower rank gets the ninth
 unit.
 
-`PriorityPlacement.rows` maps each rank to a `PlacementResult`. `service` and `reservable` are the
-capacity and the reservable bandwidth that remain. Pass both to the call for the next priority; if
-you omit them, a call starts from the capacities of the graph. In the example no service is left, so
-the claim of the lower priority gets nothing.
+`PriorityPlacement.rows` maps each rank to a `PlacementResult`. Pass all three remaining budgets
+to the next priority. Traffic uses `service`, T1 reservations use `reservable`, and the controller
+plans tunnels on `plannable`. The first two default independently to the graph's capacities and
+`plannable` defaults to `service`. In the example the first priority used all the service, so the
+lower priority gets nothing.
 
 If a claim cannot use its turn, it stops for the current round while the others continue. At the end
 of a round, all unfinished claims try again, and the call ends when every claim is satisfied or a
@@ -2431,16 +2459,17 @@ due to capacity or competition.
 ### Shared LSP sets
 
 A label-switched path (LSP) is a tunnel. `LspSet(sources, destinations, routing, *,
-eligibility=None)` describes a set of T1 or T2 tunnels to one destination that several claims share.
+eligibility=None)` describes tunnels to one destination that several claims share. A set can
+use T1, T2 or a previously laid program with `Pinned` routing.
 `place_priority` takes the sets by rank in `lsp_sets`, and each claim's own `lsp_sets` maps a source
 to the ranks of the sets it uses. The destination of a set must be a destination of all its member
 claims. A set avoids everything that it or any of its members excludes, so use separate sets for
 claims with incompatible restrictions.
 
-The sets are planned in rank order. The design demand of a T1 set is the sum of the offers that may use
-it. A T2 set is planned for the offers of the claims that can use only this set from a source, and for
-its part of the offers that have a choice. A T1 set without demand gets no tunnels, and the tunnels of a
-T2 set are then laid with nothing.
+Core plans T1 sets in rank order, then lays out the T2 sets together. The design demand of
+a T1 set is the sum of the offers that may use it. A T2 set gets the full offer from a source
+that can use only that set and a share of each offer that can use several sets. With zero
+design demand, a T1 set has no tunnels. A T2 set can still have tunnels planned for zero units.
 
 - **T1 sets** hold only the traffic that their tunnels actually carry. The planned width only
   selects the paths. If the requested width does not fit beside the other sets, a set can plan the
@@ -2457,9 +2486,8 @@ T2 set are then laid with nothing.
   their tunnels is taken from `plannable` before the T2 sets are laid. A head must give its tunnels
   equal weights, and none may use an edge that the set or its claims exclude.
 
-T2 sets are laid on `plannable`, which is `service` unless you pass it. The result returns what is
-left of it for the next priority: less the plans of the T2 and Pinned sets, whatever they carry, and
-less the traffic of claims that use no such set. A lower priority thus does not plan on bandwidth
+The controller deducts the plans of T2 and Pinned sets from `plannable`, whatever they carry.
+For other claims it deducts the traffic they carry. A lower priority thus does not plan on bandwidth
 that a higher one was planned with but does not use at the moment.
 
 ```python
@@ -2497,14 +2525,20 @@ print([row.edge_flows.tolist() for row in p.rows.values()])
 
 Both take 6 units of the first link. Then it is full, and the first claim goes on over the second.
 
-`place_lsp_sets(graph, lsp_sets, designs, *, service=None, plannable=None, choices=())` lays the T2 sets
-of one priority without claims. `designs` has an entry for every set. The result maps each rank in
-`sets` to the `program` and `plan` of the set, and has the remaining `plannable`. `choices` holds demands
-that can use several sets, as pairs of an offer and the ranks. `divisions` of the result says for each
-of them what its head sends over each set. These numbers add up to the whole offer: what has no room is
-divided in proportion to the whole units of the shares, and links can lose it. For example, over links
-of 2 and 6 an offer of 16 is divided into 4 and 12. A claim without any whole unit is divided equally
-among the sets that had room, or among all if none had.
+`place_lsp_sets(graph, lsp_sets, designs, *, service=None, plannable=None, choices=())` lays T2 sets
+without admitting traffic. Give one design per set rank, in units or `float("inf")`. The result's
+`sets` maps each rank to a `PlacedLspSet` with a `program` and a `plan`. The result also reports the
+remaining `plannable`. The layouts use this budget and the plans report `max_lossless_offer`
+against `service`.
+
+Each additional demand in `choices` is a pair `(offer, ranks)`. Give at least one set rank,
+without repeats, and one head per named set. All designs must then be finite.
+Each row of `divisions` splits a whole offer in the order of its ranks. The sets keep their
+whole-unit shares and divide any excess by highest averages using those shares as weights.
+For example, over links of 2 and 6 an offer of 16 splits into 4 and 12. If no share reaches one
+unit, the offer splits equally among the reachable sets that still have room, or among all
+reachable sets if none has room. If no set is reachable, it splits equally among all the named
+sets and the whole offer is lost.
 
 The units that a source sends into a set are numbered from zero, claim after claim in rank order, and
 unit `x` takes the usable tunnel at position `x mod n` of the `n` that the source has, in the order of
@@ -2545,9 +2579,9 @@ tunnels, and both units arrive: unit 0 of claim 3 now takes the first of them an
 
 `OutputOptions(program=True)` captures the forwarding of the priority. `lsp_programs` then maps each
 set to its tunnels, which you can pin in a set of another call to send other offers over them.
-`lsp_plans` maps each set to its plan, and a claim that uses a single set also has that plan in its
-row. The hold shown for a shared T1 tunnel is the whole hold, even for a claim that uses only part
-of it.
+`lsp_plans` maps each T1 or T2 set to its plan, and a claim that uses a single such set also
+has that plan in its row. Without capture, both mappings are empty. The hold shown for a shared
+T1 tunnel is the whole hold, even for a claim that uses only part of it.
 
 Pass the captured result to [`replay_forwarding`](#per-device-reaction-with-fixed-injection) on the
 same graph to study a failure; its results then follow the claims in rank order. The replay
@@ -2563,11 +2597,11 @@ tunnels must all start on these edges.
 ### A batch of placements
 
 Use `place_cases(graph, priorities, cases, *, order, loads=None, paths=False, costs=False, workers=1)` for the
-same traffic under many failures. Give priorities from highest to lowest, number scopes
-from zero and keep the sum of all offers below 2^62. Each case gives the same answer
-as a separate placement. Controls, ties and errors follow input order.
+same traffic under many failures. Give priorities from highest to lowest and keep the sum of all
+offers below `2^62`. A scope groups demands for totals and loads. Its index must be between zero
+and the total number of demand rows minus one. For a single group, use scope 0 throughout.
 
-Pass a positive worker count. For controlled TE, Core uses at most eight workers and
+Pass a worker count from 1 to `2^31 - 1`. For controlled TE, Core uses at most eight workers and
 reduces concurrency when the estimated flow state for the largest priority would
 exceed 256 MiB across workers. It always allows one worker, even for a larger priority.
 Core processes cases in windows of up to four times the worker count. The estimate
@@ -2578,7 +2612,7 @@ Without admission, each priority can use controller LSPs or plain ECMP. For LSPs
 `(sets, rows)`. List the sets in planning order. In `rows`, give a flat sequence of
 triples (set index within this priority, scope index, offered units) in sharing order.
 Each set has one physical head and one distinct tail, a T2 controller without support
-or weights, and optionally an eligibility mask.
+or source weights, and optionally an eligibility mask. Give last-resort marks per case only.
 Rows sharing a set take consecutive turns over its working tunnels. All offers are sent
 without admission. Older plans reduce planning capacity and actual flows reduce service
 capacity.
@@ -2593,20 +2627,23 @@ once, with earlier rows winning ties. For example, on a single edge 0 → 1 of
 capacity 5, `[(None, [0, 1, 1, 4, 0, 1, 0, 4])]` delivers 3 and 2, in that order.
 
 For controlled centralized TE pass `("controlled", rows)` at **every** priority.
-Give a flat sequence of groups of four integers (source, distinct destination,
+Give a nonempty flat sequence of groups of four integers (source, distinct destination,
 scope index, offered units) in sharing order. Each flow uses optimized source
 allocation with no tunnel count or route restrictions. Offers compete by the same
 whole-unit turns as in `place_priority`. Only actual loads reduce service for later
 priorities. This form rejects last-resort marks and `paths=True`. With `costs=True`,
 Core decomposes the final flows after all rerouting within each priority.
 
-The six integer sequences in `cases` give one control index per case and five flat lists
-of changes. Give pairs (case, node) for failed nodes, then pairs (case, edge) for failed
-edges, then for last-resort edges, then pairs (case, node) for failed ends whose offers
-are excused. Finally give triples (case, edge, remaining capacity), at most one per edge
-in each case. Zero cuts an edge. Use a separate graph for a partial reduction with
-headroom pricing. Give one tie rank per edge in `order`. Smaller ranks win, then the
-lower edge index.
+Pass `cases` as a tuple of six integer sequences. The first gives a control index per case.
+The next four are flat lists of pairs. Give (case, node) for failed nodes, (case, edge) for
+failed edges, (case, edge) for last-resort marks and (case, node) for failed endpoints whose
+offers are excused. Every excused node must also appear among that case's failed nodes.
+The final sequence contains flat triples (case, edge, remaining capacity), at most one per
+edge in each case. The capacity must be between zero and the graph's capacity. Zero cuts the
+edge. With `prefer_headroom`, a partial reduction requires a separate graph.
+
+Give one rank per EdgeId in `order`. These ranks break ties for the highest utilization in
+`fullest`. The lower rank wins, then the lower EdgeId. Ranks have no effect on routing.
 
 The returned `CaseColumns` has named, read-only int64 matrices. Each case has
 four entries in `answer.index`. A nonnegative entry selects a row of `values`,
@@ -2618,18 +2655,36 @@ with one amount per demand in concatenated priority and sharing order.
 | Controlled | Delivered | Refused, no route | Refused, insufficient capacity | Excused |
 
 For controlled TE, delivered units equal admitted units. Refused units never enter
-the network, so `drops` is empty. For example, an offer of 7 on a single live edge
-of capacity 5 gives 5 delivered and 2 refused for capacity. Cutting the edge gives
-7 refused for lack of a route.
+the network, so `drops` is empty. Here three cases offer 7 units on a link of capacity 5.
+Case 0 is the control. Case 1 cuts the link and case 2 reduces its capacity to 4.
 
-A control refers to itself in the input and has its own full columns. A later
-case may refer to a column of that control with -2. An unavailable reading is -1.
+```python
+g = graph(2, [(0, 1, 5, 1)])
+cases = ([0, 0, 0], [], [1, 0], [], [], [2, 0, 4])
+batch = ngc.place_cases(g, [("controlled", [0, 1, 0, 7])], cases, order=[0])
+print(batch.index.tolist())
+print([row.tolist() for row in batch.totals if row[1] == -1])
+```
+
+```text
+[[0, 1, 2, 3], [4, 5, 6, -2], [7, -2, 8, -2]]
+[[0, -1, 7, 5, 0, 2, 0], [1, -1, 7, 0, 7, 0, 0], [2, -1, 7, 4, 0, 3, 0]]
+```
+
+The control delivers 5 units and refuses 2 for lack of capacity. The cut leaves all 7
+without a route. With reduced capacity, 4 arrive and 3 are refused for lack of capacity.
+
+A control refers to itself in the input. A successful control has its own full columns.
+A later case with the same reading uses `-2` for that column. For example, no case above
+excuses any traffic, so the last column in both later cases refers back to the control.
+An unavailable reading is `-1`.
 Per-demand readings include excused offers. Each row of `totals` gives case,
 scope (-1 for all), offered, delivered, the two causes in the same order as
 above, and excused units. The first four amounts exclude excused offers.
-Each row of `fullest` gives the edge (-1 if none), load, capacity and number of
-other equal maxima. Without admission, `drops` lists the first case's edge drops
-as triples of row, edge and units. If forwarding fails to converge,
+Each row of `fullest` gives the edge with the highest load divided by capacity, its
+load, capacity and the number of other edges tied with it. Only edges with positive
+capacity qualify. If none qualify the edge is `-1`. Without admission, `drops` lists the
+first case's edge drops as triples of row, edge and units. If forwarding fails to converge,
 `failures` maps the case to priority index, message, edges and reason.
 
 Any other error raised while a case is solved ends the call, and its message names the case, as
@@ -2637,10 +2692,11 @@ for invalid input: `case 1: invalid failed node`. If several cases share the fai
 the first of them. A lack of memory raises `MemoryError` without a case.
 
 Pass `loads=(required, groups, candidates)` with three integers per case in separate
-sequences. Required and candidate flags are booleans or integers 0 and 1. Group numbers are nonnegative integers.
-All required successful cases and all candidates tied at their group's largest positive loss
-are marked in `kept`. Their nonzero `loads` list case, scope, edge and units. With
-`paths=True`, `tunnels` lists case, priority, set, planned units, offset into the edge
+sequences. Required and candidate flags are booleans or integers 0 and 1. Group numbers
+are nonnegative integers. The `kept` column marks all required successful cases and all
+successful candidates tied at their group's largest positive loss. Loss here is offered
+minus delivered across all scopes, excluding excused offers. For each nonzero load in a
+kept case, `loads` lists case, scope, edge and units. With `paths=True`, `tunnels` lists case, priority, set, planned units, offset into the edge
 column `paths` and length (-1 for a down tunnel).
 With `costs=True`, sum `costs` by case, row and path cost to obtain delivered units
 per cost. The four columns are case, row, path cost and delivered units.
@@ -2655,8 +2711,29 @@ once and include only positive units from strictly older priorities. Give their
 cumulative measured amount at each priority. The controller also subtracts the
 tunnels it has planned at older priorities. The result gives the paths of working
 tunnels as edge IDs, by part, set in concatenated priority order and tunnel number.
-Use the same single-ended sets as in `place_cases`. Each part chooses its own
-counts for `up_to`.
+Use the same single-ended sets as in `place_cases` and keep the total of the offers in each
+part below `2^62`. Each part chooses its own counts for `up_to`.
+
+For example, one controller has two sets on separate links. Each set has one tunnel. The
+first priority has no earlier traffic, so its list of outside loads is empty.
+
+```python
+g = graph(3, [(0, 1, 2, 1), (0, 2, 6, 1)])
+sets = {0: ngc.LspSet(0, 1, one), 1: ngc.LspSet(0, 2, one)}
+layout = ngc.place_lsp_sets(g, sets, {0: 0, 1: 0}, choices=[(16, [0, 1])])
+print(layout.divisions)
+priority = ([sets[0], sets[1]], [2, 6], [])
+print(ngc.lay_lsp_parts([(g, [priority])]))
+```
+
+```text
+((4, 12),)
+[[[[0]], [[1]]]]
+```
+
+The first call divides an offer of 16 between the sets in proportion to the 2 and 6 units
+that fit. The second uses those two measured loads and returns one path per set, over edge 0
+and edge 1 respectively.
 
 ## The shortest-path cache
 
@@ -2755,8 +2832,9 @@ ValueError; unchanged: 5 [3, 2, 3, 2]
 
 - Calls on one ledger and its policies, including reads, take effect one at a time. Different
   ledgers can be used in parallel.
-- Graphs, masks, routes, programs, configurations and results are immutable and can be shared
-  freely.
+- Graphs, masks, routes, programs and configurations are immutable. Threads can also read
+  results concurrently. Keep returned containers such as the `CaseColumns.failures` dictionary
+  unchanged while other threads read them.
 - Searches, policy calls, evaluators and array conversions release the global interpreter lock while
   they compute or wait for a ledger or cache. The free-threaded build of Python 3.14 follows the
   same rules.
@@ -2963,10 +3041,10 @@ namespace `netgraph::core`.
 | `forwarding_program.hpp` | `ForwardingProgram`, `Tunnel`, `TunnelStatus`, `RouteDefinition`, `RouteOptions` (the options of `from_routes` and `from_dag`) |
 | `flow_record.hpp` | `FlowId`, `Counter128`, `FlowRecord` |
 | `flow_ledger.hpp` | `FlowLedger` |
-| `flow_policy.hpp` | `FlowPolicy`, its configuration and result types, `Termination`, `ForwardingConvergenceError`; `apply_actions`, `BatchMode`, `Place`, `Replace`, `Forward`, `Action` |
+| `flow_policy.hpp` | `FlowPolicy`, its configuration and result types, `Termination`, `ForwardingConvergenceReason`, `ForwardingConvergenceError`, `apply_actions`, `BatchMode`, `Place`, `Replace`, `Forward`, `Action` |
 | `placement_cases.hpp` | `CaseOffer`, `CasePriority`, `PlacementCase`, `CaseResult`, `CaseBatch`, `place_cases`, `LspPart`, `LspPaths`, `lay_lsp_parts` |
-| `priority_placement.hpp` | `ClaimId`, `LspSetId`, `Claim`, `LspSet`, `PriorityPlacement`, `place_priority`, `PlacedLspSet`, `LspSetPlacement`, `place_lsp_sets` |
-| `forwarding_replay.hpp` | `ForwardingReplay`, `ForwardingDelivery`, `replay_forwarding`, `replay_installed`, `ContendedThroughTailError` |
+| `priority_placement.hpp` | `ClaimId`, `LspSetId`, `Claim`, `LspSet`, `PriorityPlacement`, `place_priority`, `PlacedLspSet`, `LspChoice`, `LspSetPlacement`, `place_lsp_sets` |
+| `forwarding_replay.hpp` | `ForwardingReplay`, `ForwardingDelivery`, `replay_forwarding`, `ContendedThroughTailError`, `InstalledForwarding`, `InstalledDemand`, `InstalledDelivery`, `InstalledReplay`, `replay_installed` |
 | `shortest_path_cache.hpp` | `ShortestPathCache`, `ShortestPathCacheMiss` |
 | `evaluators.hpp` | `evaluate_demand`, `evaluate_pairs`, `evaluate_edge_failures`, `EvaluationOptions`, `SensitivityEntry`, `SensitivityResult` |
 
@@ -2985,7 +3063,7 @@ points:
 | `CostStretch` | constructed from numerator and denominator |
 | Weight vectors | `std::shared_ptr<const std::vector<Amount>>` |
 | Replay capacities | `std::nullopt` for the capacities of the graph; a supplied span needs one entry per edge |
-| Worker count | an argument; the environment variables are read only by Python |
+| Worker count | an argument, with environment variables read only by Python |
 | Invalid input | `std::invalid_argument` |
 
 Python keeps every object alive that another one needs. In C++, a ledger shares ownership of its

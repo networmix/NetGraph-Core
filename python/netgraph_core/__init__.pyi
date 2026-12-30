@@ -6,8 +6,8 @@ Import everything from this package. Its main parts are:
 - ``Graph`` holds the directed links with their capacities and costs. ``to_units`` and
   ``as_float`` convert between physical amounts and the graph's units, and an ``Eligibility`` made
   by ``Graph.eligibility`` excludes nodes and links, for example to model a failure.
-- ``spf`` and ``ksp`` search for shortest paths. They return a ``PredecessorDAG`` or ``Path``
-  values, and ``resolve_to_paths`` lists the paths of a DAG.
+- ``spf`` returns an ``SpfResult`` with distances and a ``PredecessorDAG``. Use ``resolve_to_paths``
+  to list its paths, or ``ksp`` to find the k shortest simple paths as (cost, ``Path``) pairs.
 - ``evaluate_demand``, ``evaluate_pairs`` and ``evaluate_edge_failures`` answer independent
   questions on an empty network: one demand, many pairs, or the effect of losing each link.
 - ``FlowPolicy`` places one demand on a ``FlowLedger``, which keeps the traffic and reservations
@@ -18,9 +18,13 @@ Import everything from this package. Its main parts are:
   ``Pinned``, which forwards over a given ``ForwardingProgram``. It also selects the
   ``Admission``: send only what arrives without loss, or send everything and report the losses.
 - ``place_priority`` shares capacity among ``Claim`` values of one priority, which can use common
-  tunnels through an ``LspSet``.
-- ``replay_forwarding`` sends fixed amounts of traffic over installed programs after a failure,
-  without computing new routes.
+  tunnels through an ``LspSet``. ``place_lsp_sets`` plans the tunnels separately from admission,
+  and ``lay_lsp_parts`` plans them for several independent controllers.
+- ``place_cases`` places the same priorities under many failures and returns the results in
+  ``CaseColumns``.
+- ``replay_forwarding`` sends fixed amounts over installed programs after a failure without
+  computing new routes. ``replay_installed`` takes your own forwarding tables, which can include
+  branches that end in a drop.
 - ``ShortestPathCache`` keeps shortest-path results for reuse between calls on one graph.
 
 A call that raises an exception leaves graphs, ledgers and policies as they were. A
@@ -855,9 +859,10 @@ class TunnelStatus:
     """
     The state of a tunnel.
 
-    UP: it can carry traffic. INSUFFICIENT_BANDWIDTH and COST_CEILING_EXCEEDED: the setup of a
-    T1 tunnel found no path with enough unreserved bandwidth, or only paths above the cost
-    ceiling. The tunnel has no path and stays down wherever its program is used.
+    UP means the tunnel has a path. INSUFFICIENT_BANDWIDTH means T1 found no path with
+    enough unreserved bandwidth or T2 left the tunnel down for lack of planning capacity.
+    COST_CEILING_EXCEEDED means every path with enough bandwidth exceeded the T1 cost ceiling.
+    A tunnel that could not be set up has no path and stays down on replay.
 
     FAILED and BLACKHOLED appear only in the by_tunnel rows of a failure study. A FAILED tunnel
     crosses a failed node or edge and has been withdrawn, so it gets no traffic. A BLACKHOLED
@@ -913,7 +918,7 @@ class Tunnel:
     - entry_id identifies the tunnel in its program. The numbers can have gaps, so it is not an
       index into program.tunnels.
     - head is its source, and local_index its position among the entries of that source.
-    - destination, edges and path_cost describe its path. They are None for a T1 tunnel that
+    - destination, edges and path_cost describe the path. All three are None if the tunnel
       could not be set up.
     - status is UP, INSUFFICIENT_BANDWIDTH or COST_CEILING_EXCEEDED.
     - weight is its weight in the split of the head's traffic. For T1 and T2 it is 1, or 0 for a
@@ -1150,11 +1155,11 @@ class TunnelCount:
     The number of tunnels per head, from 1 to 10000.
 
     With up_to=True, which only CentralizedTE accepts, the controller chooses a count from 1 to
-    per_head for each head. All start with one tunnel. While a head has less planned than its
-    design demand, or plans on last-resort edges, it gets one more and all tunnels are laid
-    again. If no such head can get more, the heads in the way of the short ones do. The layout
-    with the most planned bandwidth is used, then the one with the least of it on last-resort
-    edges, then the one with the fewest tunnels. The whole design demand may still not fit.
+    per_head for each head. All start with one tunnel. A head gets another if its current
+    tunnels cannot fit its share of the available bandwidth or use last-resort edges. If no
+    such head can grow and a share still does not fit, heads blocking it can get more tunnels.
+    Each step lays all tunnels again. The controller prefers the layout with the most planned
+    bandwidth, then the least of it on last-resort edges, then the fewest tunnels.
     """
 
     def __eq__(self, arg0: typing.Any) -> bool: ...
@@ -1360,24 +1365,23 @@ class CentralizedTE:
     the amount already delivered plus the new offer. Its program contains one tunnel for each
     path of the solution.
 
-    With tunnel_count the model is called T2. The design demand is divided equally among the
-    heads and then among the tunnels of each head. The controller lays the tunnels in rounds, in
-    each one the next tunnel of every head in turn. A tunnel takes the cheapest path on which
-    all links have its share free. If no path has it, the tunnel is planned with the largest
-    bandwidth that one path still has, and it is down if there is none. With prefer_headroom,
-    the least used links decide among paths of equal cost. The planned bandwidth is never held.
+    With tunnel_count the model is called T2. Each head asks for an equal part of the design
+    demand. If the full design does not fit, the controller shares the available bandwidth
+    among the heads in proportion to what they ask for. Each head divides its share equally
+    among its tunnels. In each round every head lays one tunnel on the cheapest path that can
+    carry its part. If no such path exists, the tunnel takes as much as fits on one path.
+    With prefer_headroom, link use breaks ties between paths of equal cost.
 
-    Traffic is divided equally among the heads and among the tunnels of each head that are up,
-    whatever their planned bandwidth. A head without a tunnel loses its share. A design demand
-    far above the capacity can therefore leave heads without a tunnel. For example, 12 heads
-    with 16 tunnels each share a link of 2560 units. For a design demand of 256000, a tunnel is
-    laid for 1334 units. The first two heads get 1334 and 1226, and the others nothing. LOSSLESS
-    then admits 2 units, since the third one would go to a head without a tunnel. With
-    design_demand=2560 all tunnels are up and 2560 units are admitted.
+    For example, 12 heads with 16 tunnels each share a link of 2560 units. For a design of
+    256000 units the first four heads get 214 units each and the other eight get 213 each.
+    All 192 tunnels come up and LOSSLESS admits 2560 units.
 
-    last_resort marks edges to be used only when needed: the use of marked edges is minimized
-    before cost. If T2 plans less than the design demand, it also lays the tunnels without the
-    marks and uses them if they are planned with more in total.
+    Planned bandwidth is never reserved. Traffic splits equally among the heads and then
+    among the tunnels of each head that are up, regardless of planned bandwidth. Under LOSSY
+    a head with no working tunnel loses its share.
+
+    With last_resort, fewer marked edges take precedence over lower cost. If marks leave
+    a share short, T2 also tries a layout without marks and uses it if it plans more in total.
     """
 
     def __init__(
@@ -1415,7 +1419,7 @@ class CentralizedTE:
     @property
     def prefer_headroom(self) -> bool:
         """
-        whether T2 spreads its tunnels over links of equal cost
+        whether T2 prefers less heavily used paths among paths of equal cost
         """
 
     @property
@@ -1770,9 +1774,9 @@ class TunnelPlan:
     @property
     def headroom_penalty(self) -> int | None:
         """
-        T2 with prefer_headroom: the sum over all tunnels and links of the used fraction of the link
-        after adding the tunnel, scaled by 2^32 and rounded down for each tunnel, without the
-        headroom-exempt links; otherwise None
+        For T2 with prefer_headroom, sum the fraction of capacity in use on each link after each
+        tunnel is added to it. Scale each term by 2^32 and round it down before summing. Exempt
+        links contribute zero. Without this option the result is None.
         """
 
     @property
@@ -2044,12 +2048,11 @@ class LspSet:
     """
     Tunnels to one destination that several claims of a priority share.
 
-    routing is a DistributedTE or CentralizedTE model with a tunnel count. The tunnels avoid
-    everything that this set or a claim using it excludes. They are planned for the sum of the
-    offers that may use them. All the sets of a priority with a controller are laid together: in
-    each round, every head of every set lays one tunnel, in the order of the ranks. If not
-    everything fits, or a claim can use several of these sets, the room is first shared among
-    all claims in proportion to their offers, and the tunnels are laid for the shares.
+    The tunnels avoid everything this set or its claims exclude. DistributedTE plans for the
+    sum of the offers that can use the set. CentralizedTE with a tunnel count plans for each
+    offer just once, dividing it among the sets that can carry it. If a claim has a choice of
+    sets or the full designs do not fit, the controller shares capacity in proportion to the
+    requests before laying tunnels. Each round visits sets by rank and heads by node ID.
 
     With Pinned routing, the set has the tunnels of that program, which were laid before. Their
     planned bandwidth is taken from what the other sets are laid on. A head must give its tunnels
@@ -2163,7 +2166,9 @@ class LspSetPlacement:
 
 class CaseColumns:
     """
-    Read-only matrices and failed cases of a placement batch.
+    Results of place_cases. Each row of index locates the four readings of one case in values.
+    A value of -2 reuses the control's reading and -1 means unavailable. totals gives amounts
+    by scope and overall. failures records cases where forwarding did not converge.
     """
 
     def __init__(self, _no_public_constructor: typing.Never, /) -> None: ...
@@ -2220,9 +2225,9 @@ class ForwardingReplay:
 class ForwardingDelivery:
     """
     What replay_forwarding delivered and lost for one demand. edge_flows and edge_drops are
-    [(EdgeId, units)], ascending. source_drops counts all the losses outside edges, including
-    those at a router whose next hops all have weight 0. by_source and by_tunnel show the same
-    traffic per physical source and per tunnel.
+    tuples of (EdgeId, units) pairs in ascending EdgeId order. source_drops counts all losses
+    outside edges, including those at a router whose next hops all have weight 0. by_source
+    and by_tunnel show the traffic per physical source and per tunnel.
     """
 
     def __init__(self, _no_public_constructor: typing.Never, /) -> None: ...
@@ -2721,9 +2726,10 @@ class KspOptions:
     parallel_edges=True, paths over different parallel edges are different paths; with False,
     one edge per pair of nodes is used. tie_break orders paths of equal cost.
 
-    residual gives the free capacity per edge in EdgeId order, from 0 to the capacity. Edges
-    with 0 are left out, and the HIGHER_* rules use the values. Without it, no edge is left out
-    for its capacity, not even one of capacity 0. ksp checks the values.
+    residual gives the free capacity per EdgeId, from 0 to the capacity. A zero excludes the
+    edge. HIGHER_AVAILABLE_CAPACITY and HIGHER_HEADROOM use the free capacity to break ties.
+    HIGHER_CAPACITY uses the full capacity. Without residual, every edge is eligible regardless
+    of capacity, and its available capacity equals its capacity. ksp checks the values.
     """
 
     def __init__(
@@ -2791,9 +2797,10 @@ class SpfOptions:
     nodes is used. tie_break chooses among routes of equal cost, and a HIGHER_* rule needs
     multipath or parallel_edges to be False.
 
-    residual gives the free capacity per edge in EdgeId order, from 0 to the capacity. Edges
-    with 0 are left out, and the HIGHER_* rules use the values. Without it, no edge is left out
-    for its capacity, not even one of capacity 0. spf checks the values.
+    residual gives the free capacity per EdgeId, from 0 to the capacity. A zero excludes the
+    edge. HIGHER_AVAILABLE_CAPACITY and HIGHER_HEADROOM use the free capacity to break ties.
+    HIGHER_CAPACITY uses the full capacity. Without residual, every edge is eligible regardless
+    of capacity, and its available capacity equals its capacity. spf checks the values.
     """
 
     def __init__(
@@ -3067,9 +3074,10 @@ def lay_lsp_parts(
     ],
 ) -> list[list[list[list[int]]]]:
     """
-    Lay a round of independent controller parts. Each part supplies a graph and priorities.
-    Each priority gives sets, offers and flat (edge, older non-mesh load) pairs.
-    Returns live paths by part and set in concatenated priority order.
+    Plans tunnels for independent controllers. Each part supplies a graph and priorities.
+    Each priority gives sets, offers and flat (edge, units) pairs for the cumulative load
+    outside the meshes from higher priorities. Returns working paths by part and by set
+    in concatenated priority order.
     """
 
 def place_cases(
@@ -3112,12 +3120,15 @@ def place_cases(
     workers: typing.SupportsIndex = 1,
 ) -> CaseColumns:
     """
-    Place single-ended priorities under failures and share overloaded links.
-    Each priority is (sets, flat set/scope/units triples) for controller LSPs or
-    (None, flat source/destination/scope/units groups) for ECMP. Use 'controlled' instead
-    of None for an all-controlled centralized TE batch. Cases contain controls,
-    flat (case, index) pairs for nodes, edges, marks and excused nodes, then flat capacity
-    triples (case, edge, units). See docs/semantics.md for output columns and selection.
+    Places priorities under many failures. Each demand has one source and one destination.
+    Give (sets, flat set/scope/units triples) for controller LSPs or (None, flat groups of
+    source/destination/scope/units) for ECMP. Both send the full offers. For lossless
+    centralized TE, use 'controlled' in place of None at every priority.
+
+    cases holds controls, flat (case, index) pairs for failed nodes, failed edges, last-resort
+    edges and excused nodes, then flat (case, edge, remaining capacity) triples. order ranks
+    edges to break ties for the highest utilization. See docs/semantics.md for the CaseColumns
+    result and how to select loads, paths and costs.
     """
 
 def place_lsp_sets(
