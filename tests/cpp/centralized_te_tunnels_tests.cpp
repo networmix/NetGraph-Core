@@ -1271,6 +1271,27 @@ TEST(WholeShares, TwoPartsThatAreAlmostWhole) {
   }
 }
 
+// Six links of 2. A claim of t may use tail 0, or tails 4 and 5 at a higher cost, and others fill tails
+// 0 to 3 at once. Its part at tail 0 is t / (t + 1), a little under a whole unit. Whether tail 0 comes
+// first or last among its equals, it gets one unit for this part and no second one.
+TEST(WholeShares, APartJustUnderAUnitGetsOneUnit) {
+  for (Amount t = 6000; t <= 15'000; t += 2) {
+    std::vector<Amounts> seen;
+    for (const auto& order : {std::vector<std::size_t> {3, 4, 5, 6}, std::vector<std::size_t> {4, 5, 6, 3}}) {
+      Room in {7, {}, {{0, 1}, {0, 5}, {0, 6}, {0, 1}, {0, 2}, {0, 3}, {0, 4}, {0, 5}, {0, 6}}, {{t, {0, 1, 2}}}};
+      for (int tail = 0; tail < 6; ++tail) in.rows.push_back({0, tail + 1, 2, tail < 4 ? 1 : 2});
+      for (int i = 0; i < 4; ++i) in.claims.push_back({t + 2, order});
+      in.claims.push_back({3 * t, {4, 5, 6}});
+      in.claims.push_back({3 * t / 2, {7}});
+      in.claims.push_back({3 * t / 2, {8}});
+      seen.push_back(whole_shares(in)[0]);
+      EXPECT_LE(seen.back()[0], 1) << t;
+    }
+    EXPECT_LE(std::abs(sum_of(seen[0]) - sum_of(seen[1])), 1) << t;
+    for (std::size_t k = 0; k < 3; ++k) EXPECT_LE(std::abs(seen[0][k] - seen[1][k]), 1) << t;
+  }
+}
+
 // Two claims of 2^61 on one pair with paths of 2^59 and 3 * 2^58 use the whole room.
 TEST(WholeShares, HugeClaimsUseTheWholeRoom) {
   const Room in {2, {{0, 1, Amount {1} << 59, 1}, {0, 1, Amount {3} << 58, 2}}, {{0, 1}}, {{Amount {1} << 61, {0}}, {Amount {1} << 61, {0}}}};

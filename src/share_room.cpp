@@ -395,7 +395,9 @@ RoomShares share_room(const Graph& g, std::span<const TunnelPair> pairs, std::sp
   std::vector<Turn> complete, others, begun;
   std::vector<std::uint8_t> to_the_end(claims.size(), 0);
   for (std::size_t c : live) to_the_end[c] = 1;
-  // How far a claim is below its share at each pair, in 2^-12 of a unit.
+  // How far a claim is below its share at each pair, in 2^-12 of a unit. It starts from 0 to kUnit - 1,
+  // and a unit takes kUnit from it. So it is negative exactly while the pair has the one unit that it
+  // may get above its whole part, and a unit that moves away gives this right back.
   std::vector<std::vector<std::int64_t>> below(claims.size());
   constexpr std::int64_t kUnit = 1 << 12;
   out.units.resize(claims.size());
@@ -418,7 +420,7 @@ RoomShares share_room(const Graph& g, std::span<const TunnelPair> pairs, std::sp
       whole += units[k];
       const auto kept = shl(wide_units(units[k]), shift);
       auto rest = given > kept ? sub(given, kept) : U128 {};
-      below[c][k] = static_cast<std::int64_t>(shr(add(rest, shr(nearly, 1)), shift - 12).lo);
+      below[c][k] = std::min(static_cast<std::int64_t>(shr(add(rest, shr(nearly, 1)), shift - 12).lo), kUnit - 1);
       for (auto it = own.past.rbegin(); it != own.past.rend() && rest > U128 {}; ++it) {
         for (const auto& b : it->second->branches) {
           if (b.option != k) continue;
