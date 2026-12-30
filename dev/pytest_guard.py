@@ -312,6 +312,11 @@ EXPECTED_OFF_SKIPS = [
 EXPECTED_OFF_SKIPS += [
     "tests/py/test_concurrency.py::test_conversions_run_before_native_locks",
     "tests/py/test_concurrency.py::test_batch_first_pass_uses_one_detach_and_no_computation_event",
+    "tests/py/test_placement_cases.py::test_an_error_inside_a_batch_names_its_case[ecmp-0-4]",
+    "tests/py/test_placement_cases.py::test_an_error_inside_a_batch_names_its_case[lsp-0-2]",
+    "tests/py/test_placement_cases.py::test_an_error_inside_a_batch_names_its_case[lsp-2-2]",
+    "tests/py/test_placement_cases.py::test_an_error_inside_a_batch_names_its_case[parts-0-2]",
+    "tests/py/test_placement_cases.py::test_an_error_inside_a_batch_names_its_case[parts-2-2]",
     "tests/py/test_concurrency.py::test_inputs_are_copied_before_native_work",
     "tests/py/test_concurrency.py::test_options_snapshot_at_entry",
     "tests/py/test_concurrency.py::test_initializing_policy_is_not_exposed",
