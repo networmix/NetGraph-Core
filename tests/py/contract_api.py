@@ -46,7 +46,6 @@ CONTRACT_API = {
                 ("graph", "pos", None),
                 ("claims", "pos", None),
                 ("lsp_sets", "kw", "None"),
-                ("designs", "kw", "None"),
                 ("service", "kw", "None"),
                 ("reservable", "kw", "None"),
                 ("plannable", "kw", "None"),
@@ -61,6 +60,7 @@ CONTRACT_API = {
     },
     "LspSetPlacement": {
         "__init__": [[("_no_public_constructor", "pos", None)]],
+        "divisions": "attribute",
         "plannable": "attribute",
         "sets": "attribute",
     },
@@ -72,6 +72,7 @@ CONTRACT_API = {
                 ("designs", "pos", None),
                 ("service", "kw", "None"),
                 ("plannable", "kw", "None"),
+                ("choices", "kw", "()"),
             ]
         ],
     },

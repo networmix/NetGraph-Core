@@ -40,18 +40,18 @@ auto ranked(std::span<const std::pair<std::int64_t, T>> input, const char* messa
 
 // All resource loads of a common fixed assignment are nondecreasing. Locate
 // the first failing bucket and then actually take its turns in exact order.
-// The probe never mutates the installed amounts.
+// The probe never mutates the installed amounts. The grants go on from those given, up to `limits`.
 template <class Probe, class Choose>
-std::vector<Amount> fill_fixed(std::span<const Amount> offers, std::span<const std::uint8_t> choices,
-                               Probe&& probe, Choose&& choose) {
-  std::vector<Amount> grants(offers.size(), 0), trial(grants);
+std::vector<Amount> fill_fixed(std::span<const Amount> offers, std::span<const Amount> limits, std::vector<Amount> grants,
+                               std::span<const std::uint8_t> choices, Probe&& probe, Choose&& choose) {
+  std::vector<Amount> trial(grants);
   std::vector<std::size_t> active;
-  for (std::size_t i = 0; i < offers.size(); ++i) if (offers[i] != 0) active.push_back(i);
+  for (std::size_t i = 0; i < offers.size(); ++i) if (grants[i] != limits[i]) active.push_back(i);
   std::vector<std::size_t> turns;
   auto prefix = [&](std::uint64_t bucket) {
     trial = grants;
     for (auto i : active) {
-      if (choices[i] == 0) trial[i] = std::max(grants[i], detail::turns_before(bucket, offers[i]));
+      if (choices[i] == 0) trial[i] = std::max(grants[i], std::min(limits[i], detail::turns_before(bucket, offers[i])));
     }
   };
   while (!active.empty()) {
@@ -73,7 +73,7 @@ std::vector<Amount> fill_fixed(std::span<const Amount> offers, std::span<const s
     grants = trial;
     turns.clear();
     for (auto i : active) {
-      if (grants[i] != offers[i] && detail::turn_bucket(grants[i], offers[i]) == lo) turns.push_back(i);
+      if (grants[i] != limits[i] && detail::turn_bucket(grants[i], offers[i]) == lo) turns.push_back(i);
     }
     std::sort(turns.begin(), turns.end(), [&](std::size_t i, std::size_t j) {
       const int cmp = detail::compare_turns(grants[i], offers[i], grants[j], offers[j]);
@@ -90,7 +90,7 @@ std::vector<Amount> fill_fixed(std::span<const Amount> offers, std::span<const s
       }
     }
     if (!blocked && !prefix_fits) throw std::logic_error("priority placement: failing prefix contained no blocked turn");
-    std::erase_if(active, [&](std::size_t i) { return grants[i] == offers[i]; });
+    std::erase_if(active, [&](std::size_t i) { return grants[i] == limits[i]; });
   }
   return grants;
 }
@@ -123,6 +123,7 @@ struct PhysicalSet {
   std::vector<Amount> live {};
   std::vector<detail::T2Layout::Pair> heads {};  // T2: the tunnels of every reachable head
   std::vector<NodeId> roster {};  // the heads that can have tunnels, ascending
+  std::vector<detail::U128> chosen {};  // T2: by head, what the choices send beside the design; may be empty
 
   [[nodiscard]] const detail::PolicyEngine& engine() const noexcept { return detail::PolicyAccess::engine(*owner); }
   [[nodiscard]] const DistributedTE* strict() const noexcept { return std::get_if<DistributedTE>(&engine().config.routing); }
@@ -193,20 +194,6 @@ std::vector<PhysicalSet> physical_sets(FlowLedger& entry, std::span<const std::p
     if (program) placed.slots = laid_slots(placed);
   }
   return sets;
-}
-
-// Plan T2 sets for the given demands, nullopt for an unlimited one.
-void set_designs(std::span<PhysicalSet> sets, std::span<const std::pair<LspSetId, std::optional<Amount>>> designs) {
-  for (const auto* pair : ranked(designs, "design ranks must be distinct and nonnegative")) {
-    const auto& [id, design] = *pair;
-    const auto set = std::ranges::lower_bound(sets, id, {}, &PhysicalSet::id);
-    if (set == sets.end() || set->id != id) throw std::invalid_argument("a design must name an LSP set");
-    if (set->strict() != nullptr || set->laid()) throw std::invalid_argument("only a set of CentralizedTE takes a design");
-    if (design && (*design < 0 || *design >= kDomainLimit)) {
-      throw std::invalid_argument("a design must be an integer in [0, 2^62) or infinite");
-    }
-    set->design = design ? std::optional(detail::wide_units(*design)) : std::nullopt;
-  }
 }
 
 std::shared_ptr<const ForwardingProgram> set_program(const detail::PolicyEngine& pe,
@@ -288,10 +275,38 @@ bool has_choices(const Row& row) {
   return std::ranges::any_of(row.by_source, [](const auto& legs) { return legs.size() > 1; });
 }
 
-// Each claimant's eligible contribution counts once in each possible physical
+// One claim of a row on the room of the T2 sets: what a source, or the whole row under the
+// Optimized rule, can send over several legs.
+struct Choice {
+  std::size_t row;
+  std::size_t source;
+  Amount offer;
+  std::vector<std::size_t> legs;
+  std::vector<Amount> shares {};
+};
+
+bool laid_together(const Row& row, std::span<const PhysicalSet> sets) {
+  return !row.legs.empty() && std::ranges::all_of(row.legs, [&](const Row::Leg& leg) {
+    return !sets[leg.set].strict() && !sets[leg.set].laid();
+  });
+}
+
+// What a row asks of its sets. A choice among T2 sets is one claim on the room. For any other row,
+// each claimant's eligible contribution counts once in each possible physical
 // set's design. Actual traffic is assigned to only one leg.
-void offer_mesh(const Row& row, std::span<PhysicalSet> sets) {
+void offer_mesh(const Row& row, std::size_t index, std::span<PhysicalSet> sets, std::vector<Choice>& choices) {
   const auto supply = supplies(row, row.claim->offer);
+  if (has_choices(row) && laid_together(row, sets)) {
+    if (row.source_rule == SourceAllocation::Optimized) {
+      auto& all = choices.emplace_back(Choice {index, 0, row.claim->offer, {}});
+      for (std::size_t j = 0; j < row.legs.size(); ++j) all.legs.push_back(j);
+      return;
+    }
+    for (std::size_t s = 0; s < row.by_source.size(); ++s) {
+      if (!row.by_source[s].empty()) choices.push_back({index, s, supply[s], row.by_source[s]});
+    }
+    return;
+  }
   std::vector<std::size_t> seen;
   for (const auto& leg : row.legs) {
     if (row.source_rule == SourceAllocation::Optimized) {
@@ -581,9 +596,27 @@ void bind_mesh(const Graph& graph, Row& row, std::span<const PhysicalSet> sets) 
 }
 
 // T1 sets one after the other on the reservable bandwidth, then all T2 sets together on what plans
-// may take after those of the laid sets. Returns what is left of it.
-std::vector<Amount> lay_out_sets(const Graph& graph, std::span<PhysicalSet> sets, std::span<const Amount> service,
-                                 std::span<const Amount> reservable, std::span<const Amount> plannable) {
+// may take after those of the laid sets. `choices` names a T2 set and head by its place among all
+// of them, which `first_pair` gives by set.
+struct SetLayout {
+  std::vector<Amount> left {};
+  std::optional<detail::RoomShares> shares {};
+};
+
+std::vector<std::size_t> first_pairs(std::span<const PhysicalSet> sets) {
+  std::vector<std::size_t> first;
+  std::size_t next = 0;
+  for (const auto& set : sets) {
+    first.push_back(next);
+    if (!set.strict() && !set.laid()) next += set.roster.size();
+  }
+  first.push_back(next);
+  return first;
+}
+
+SetLayout lay_out_sets(const Graph& graph, std::span<PhysicalSet> sets, std::span<const Amount> service,
+                       std::span<const Amount> reservable, std::span<const Amount> plannable,
+                       std::span<const detail::RoomClaim> choices) {
   std::vector<Amount> shadow(reservable.begin(), reservable.end()), nominal_service;
   if (std::ranges::any_of(sets, [](const PhysicalSet& s) { return s.strict() && s.marks() && s.marks()->uid() != 0; })) {
     nominal_service.assign(service.begin(), service.end());
@@ -606,7 +639,7 @@ std::vector<Amount> lay_out_sets(const Graph& graph, std::span<PhysicalSet> sets
       set.slots = detail::plan_priority_t1(pe, *set.design, reservable, shadow, nominal_service);
     }
   }
-  auto layout = detail::t2_layout(graph, pairs, free);
+  auto layout = detail::t2_layout(graph, pairs, free, nullptr, {}, choices);
   auto next = layout.pairs.begin();
   for (auto& set : sets) {
     set.live.assign(set.roster.size(), 0);
@@ -620,7 +653,108 @@ std::vector<Amount> lay_out_sets(const Graph& graph, std::span<PhysicalSet> sets
       if (slot.status == TunnelStatus::Up) ++set.live[static_cast<std::size_t>(slot.roster_index)];
     }
   }
-  return std::move(layout.left);
+  return {std::move(layout.left), std::move(layout.shares)};
+}
+
+// Divide a whole offer over its sets: the shares, and the rest in proportion to them. Without any
+// share it goes equally to the sets that had room, or else to all.
+std::vector<Amount> divide_offer(Amount offer, std::span<const Amount> shares, std::span<const std::uint8_t> closed) {
+  std::vector<Amount> out(shares.begin(), shares.end()), rest(shares.size());
+  const auto missing = offer - std::accumulate(shares.begin(), shares.end(), Amount {0});
+  if (missing == 0) return out;
+  std::vector<Amount> weights(shares.begin(), shares.end());
+  if (missing == offer) {
+    const bool none = std::ranges::all_of(closed, [](auto c) { return c != 0; });
+    for (std::size_t k = 0; k < out.size(); ++k) weights[k] = none || closed[k] == 0 ? 1 : 0;
+  }
+  detail::highest_averages(missing, weights, rest);
+  for (std::size_t k = 0; k < out.size(); ++k) out[k] += rest[k];
+  return out;
+}
+
+// The plan of a T2 set for its design and for what the choices send beside it.
+TunnelPlan plan_of(const PhysicalSet& set, Amount lossless) {
+  auto plan = detail::t2_plan(set.engine(), set.design, set.heads, lossless);
+  const auto more = [](std::optional<Counter128>& to, detail::U128 units) {
+    const auto sum = detail::add({to->hi, to->lo}, units);
+    to = Counter128 {sum.hi, sum.lo};
+  };
+  for (std::size_t h = 0; h < set.chosen.size(); ++h) {
+    more(plan.design_demand, set.chosen[h]);
+    more(plan.by_head[h].design_demand, set.chosen[h]);
+  }
+  return plan;
+}
+
+// A choice is planned for its whole offer, however little of it fits.
+std::vector<Amount> plan_choice(Amount offer, const detail::RoomClaim& claim, std::span<const Amount> shares,
+                                const detail::RoomShares& room, std::span<PhysicalSet> sets, std::span<const std::size_t> first) {
+  std::vector<std::uint8_t> closed;
+  for (auto p : claim.pairs) closed.push_back(room.closed[p]);
+  auto out = divide_offer(offer, shares, closed);
+  for (std::size_t k = 0; k < out.size(); ++k) {
+    const auto set = static_cast<std::size_t>(std::ranges::upper_bound(first, claim.pairs[k]) - first.begin()) - 1;
+    auto& chosen = sets[set].chosen;
+    chosen.resize(sets[set].roster.size());
+    auto& head = chosen[claim.pairs[k] - first[set]];
+    head = detail::add(head, detail::wide_units(out[k]));
+  }
+  return out;
+}
+
+// How far every row may go before others get more than their share. A row without T2 sets has no
+// limit but its offer. `leg_limits` holds the shares of a row's legs if it can choose.
+void limit_to_shares(std::span<const Row> rows, std::span<const Amount> offers, std::span<const PhysicalSet> sets,
+                     std::span<const std::size_t> first, const detail::RoomShares& shares, std::span<const Choice> choices,
+                     std::vector<Amount>& limits, std::vector<std::vector<Amount>>& leg_limits) {
+  struct Member {
+    std::size_t row, source;
+    Amount ask;
+  };
+  std::vector<std::vector<Member>> members(first.back());
+  std::vector<std::vector<Amount>> own(rows.size());
+  for (std::size_t i = 0; i < rows.size(); ++i) {
+    const auto& row = rows[i];
+    if (!laid_together(row, sets)) continue;
+    own[i].assign(row.sources.size(), 0);
+    if (has_choices(row)) continue;
+    const auto supply = supplies(row, offers[i]);
+    for (const auto& leg : row.legs) {
+      const auto ask = row.source_rule == SourceAllocation::Optimized ? offers[i] : supply[leg.source];
+      members[first[leg.set] + leg.head].push_back({i, leg.source, ask});
+    }
+  }
+  for (std::size_t p = 0; p < members.size(); ++p) {
+    std::vector<Amount> asks, zero(members[p].size(), 0);
+    for (const auto& m : members[p]) asks.push_back(m.ask);
+    const std::vector<std::uint8_t> fixed(asks.size(), 0);
+    const auto fits = [&](std::span<const Amount> x) {
+      Amount left = shares.units[p].front();
+      return std::ranges::all_of(x, [&](Amount n) { return n <= left && ((left -= n), true); });
+    };
+    const auto split = fill_fixed(asks, asks, zero, fixed, fits, [](std::size_t, std::span<const Amount>) { return false; });
+    for (std::size_t j = 0; j < split.size(); ++j) own[members[p][j].row][members[p][j].source] += split[j];
+  }
+  for (const auto& choice : choices) {
+    auto& legs = leg_limits[choice.row];
+    legs.resize(rows[choice.row].legs.size(), 0);
+    for (std::size_t k = 0; k < choice.legs.size(); ++k) {
+      legs[choice.legs[k]] = choice.shares[k];
+      own[choice.row][choice.source] += choice.shares[k];
+    }
+  }
+  for (std::size_t i = 0; i < rows.size(); ++i) {
+    if (own[i].empty()) continue;
+    if (rows[i].source_rule == SourceAllocation::Optimized) {
+      limits[i] = std::accumulate(own[i].begin(), own[i].end(), Amount {0});
+      continue;
+    }
+    const auto within = [&](Amount x) {
+      const auto supply = supplies(rows[i], x);
+      return std::ranges::equal(supply, own[i], std::ranges::less_equal {});
+    };
+    limits[i] = within(offers[i]) ? offers[i] : detail::last_fitting(Amount {0}, offers[i], within);
+  }
 }
 
 // Read each row's tunnels in the same captured order as its by_tunnel counters.
@@ -937,10 +1071,10 @@ namespace {
 // constant. Index their pending uses by resource and find the first
 // overflowing bucket without playing the turns of that prefix.
 template <class Probe, class Choose>
-std::vector<Amount> fill_routed(std::span<const Row> rows, std::span<const Amount> offers,
-    std::span<const std::uint8_t> choices, std::span<const Amount> entry_service,
+std::vector<Amount> fill_routed(std::span<const Row> rows, std::span<const Amount> offers, std::span<const Amount> limits,
+    std::vector<Amount> grant, std::span<const std::uint8_t> choices, std::span<const Amount> entry_service,
     Probe&& probe, Choose&& choose, const Scratch& scratch) {
-  std::vector<Amount> grant(rows.size(), 0), target(grant), spare(entry_service.begin(), entry_service.end());
+  std::vector<Amount> target(grant), spare(entry_service.begin(), entry_service.end());
   std::vector<Amount> fixed(rows.size(), 0);
   std::vector<std::size_t> active, turns;
   std::vector<std::vector<std::size_t>> members(spare.size());
@@ -949,7 +1083,7 @@ std::vector<Amount> fill_routed(std::span<const Row> rows, std::span<const Amoun
   auto make_prefix = [&](std::uint64_t before) {
     target = grant;
     for (auto i : active) {
-      if (run[i] != 0) target[i] = std::max(grant[i], detail::turns_before(before, offers[i]));
+      if (run[i] != 0) target[i] = std::max(grant[i], std::min(limits[i], detail::turns_before(before, offers[i])));
     }
   };
   auto current_spare = [&] {
@@ -959,9 +1093,10 @@ std::vector<Amount> fill_routed(std::span<const Row> rows, std::span<const Amoun
     spare = scratch.service;
   };
   current_spare();
+  for (const auto& row : rows) if (row.controller && row.controller->amount() != 0) row.controller->release(spare);
   for (;;) {
     active.clear();
-    for (std::size_t i = 0; i < rows.size(); ++i) if (grant[i] != offers[i]) active.push_back(i);
+    for (std::size_t i = 0; i < rows.size(); ++i) if (grant[i] != limits[i]) active.push_back(i);
     if (active.empty()) return grant;
     bool gained = false;
     while (!active.empty()) {
@@ -995,7 +1130,7 @@ std::vector<Amount> fill_routed(std::span<const Row> rows, std::span<const Amoun
         auto fits = [&](std::uint64_t before) {
           Amount left = spare[edge];
           for (auto i : members[edge]) {
-            const auto extra = std::max(Amount {0}, detail::turns_before(before, offers[i]) - grant[i]);
+            const auto extra = std::max(Amount {0}, std::min(limits[i], detail::turns_before(before, offers[i])) - grant[i]);
             if (extra > left) return false;
             left -= extra;
           }
@@ -1036,7 +1171,7 @@ std::vector<Amount> fill_routed(std::span<const Row> rows, std::span<const Amoun
       if (boundary == detail::kAfterAllTurns) break;
       turns.clear();
       for (auto i : active) {
-        if (grant[i] < offers[i] && detail::turn_bucket(grant[i], offers[i]) == boundary) turns.push_back(i);
+        if (grant[i] < limits[i] && detail::turn_bucket(grant[i], offers[i]) == boundary) turns.push_back(i);
       }
       if (turns.empty()) throw std::logic_error("priority placement: event without a turn");
       std::sort(turns.begin(), turns.end(), [&](std::size_t a, std::size_t b) {
@@ -1065,7 +1200,7 @@ std::vector<Amount> fill_routed(std::span<const Row> rows, std::span<const Amoun
         if (success) gained = true;
         else active.erase(std::find(active.begin(), active.end(), i));
       }
-      std::erase_if(active, [&](std::size_t i) { return grant[i] == offers[i]; });
+      std::erase_if(active, [&](std::size_t i) { return grant[i] == limits[i]; });
     }
     if (!gained) return grant;
     for (const auto& row : rows) if (row.controller) row.controller->release(spare);
@@ -1088,7 +1223,6 @@ std::vector<std::pair<LspSetId, std::shared_ptr<const ForwardingProgram>>> Prior
 PriorityPlacement place_priority(std::shared_ptr<const Graph> graph,
     std::span<const std::pair<ClaimId, Claim>> claims,
     std::span<const std::pair<LspSetId, LspSet>> lsp_sets,
-    std::span<const std::pair<LspSetId, std::optional<Amount>>> designs,
     std::optional<std::span<const Amount>> service, std::optional<std::span<const Amount>> reservable,
     std::optional<std::span<const Amount>> plannable, const OutputOptions& outputs) {
   if (!graph) throw std::invalid_argument("priority placement: graph is null");
@@ -1105,6 +1239,7 @@ PriorityPlacement place_priority(std::shared_ptr<const Graph> graph,
     return common_set_mask(*graph, id, set, claim_order);
   });
   std::vector<Row> rows;
+  std::vector<Choice> choices;
   std::vector<Amount> offers;
   rows.reserve(claim_order.size());
   offers.reserve(claim_order.size());
@@ -1121,7 +1256,7 @@ PriorityPlacement place_priority(std::shared_ptr<const Graph> graph,
     rows.push_back({id, nullptr, Termination::Exhausted, &claim});
     if (!claim.lsp_sets.empty()) {
       bind_mesh(*graph, rows.back(), sets);
-      offer_mesh(rows.back(), sets);
+      offer_mesh(rows.back(), rows.size() - 1, sets, choices);
       owners.push_back(nullptr);
       continue;
     }
@@ -1155,8 +1290,22 @@ PriorityPlacement place_priority(std::shared_ptr<const Graph> graph,
     rows[i].fixed = std::make_unique<FlowPolicy>(entry, claim.sources, claim.destinations, std::move(cfg), claim.eligibility.get());
     rows[i].empty_outcome = engine.reachable_sources.empty() ? Termination::NoRoute : prepared.termination;
   }
-  set_designs(sets, designs);
-  auto left = lay_out_sets(*graph, sets, C, R, P);
+  const auto first = first_pairs(sets);
+  std::vector<detail::RoomClaim> asked;
+  for (const auto& choice : choices) {
+    auto& claim = asked.emplace_back(detail::RoomClaim {detail::wide_units(choice.offer), {}});
+    for (auto j : choice.legs) claim.pairs.push_back(first[rows[choice.row].legs[j].set] + rows[choice.row].legs[j].head);
+  }
+  auto [left, shares] = lay_out_sets(*graph, sets, C, R, P, asked);
+  auto limits = offers;
+  std::vector<std::vector<Amount>> leg_limits(rows.size());
+  if (shares) {
+    for (std::size_t c = 0; c < choices.size(); ++c) {
+      choices[c].shares = shares->units[first.back() + c];
+      (void)plan_choice(choices[c].offer, asked[c], choices[c].shares, *shares, sets, first);
+    }
+    limit_to_shares(rows, offers, sets, first, *shares, choices, limits, leg_limits);
+  }
 
   Scratch scratch;
   scratch.group_probes = can_group(rows, sets);
@@ -1197,8 +1346,8 @@ PriorityPlacement place_priority(std::shared_ptr<const Graph> graph,
     (fits ? accepted : refused).assign(grant.begin(), grant.end());
     return fits;
   };
-  std::vector<std::uint8_t> choices;
-  for (const auto& row : rows) choices.push_back(has_choices(row));
+  std::vector<std::uint8_t> chooses;
+  for (const auto& row : rows) chooses.push_back(has_choices(row));
   auto choose = [&](std::size_t i, std::span<const Amount> grants) {
     auto& row = rows[i];
     std::size_t source = row.sources.size();
@@ -1214,6 +1363,7 @@ PriorityPlacement place_priority(std::shared_ptr<const Graph> graph,
     Score score;
     for (std::size_t j = 0; j < row.legs.size(); ++j) {
       if (source != row.sources.size() && row.legs[j].source != source) continue;
+      if (!leg_limits[i].empty() && row.assigned[j] >= leg_limits[i][j]) continue;
       ++row.assigned[j];
       if (probe(grants) && (!best || scratch.score.before(score))) {
         best = j;
@@ -1232,8 +1382,26 @@ PriorityPlacement place_priority(std::shared_ptr<const Graph> graph,
     controllers.reserve(rows.size());
     for (const auto& row : rows) controllers.push_back(row.controller.get());
   }
-  const auto grants = all_routed ? detail::fill_free(controllers, offers, C) :
-      routed ? fill_routed(rows, offers, choices, C, probe, choose, scratch) : fill_fixed(offers, choices, probe, choose);
+  const auto fill = [&](std::span<const Amount> up_to, std::vector<Amount> from) {
+    return routed ? fill_routed(rows, offers, up_to, std::move(from), chooses, C, probe, choose, scratch) :
+        fill_fixed(offers, up_to, std::move(from), chooses, probe, choose);
+  };
+  std::vector<Amount> grants(rows.size(), 0);
+  if (shares) {
+    // Usually all shares fit, and then their turns need not be played.
+    const auto whole = [&] {
+      if (routed) return false;
+      for (std::size_t i = 0; i < rows.size(); ++i) if (!leg_limits[i].empty()) rows[i].assigned = leg_limits[i];
+      return probe(limits);
+    };
+    if (whole()) grants = limits;
+    else {
+      for (std::size_t i = 0; i < rows.size(); ++i) if (!leg_limits[i].empty()) std::ranges::fill(rows[i].assigned, 0);
+      grants = fill(limits, std::move(grants));
+    }
+    for (auto& legs : leg_limits) legs.clear();
+  }
+  grants = all_routed ? detail::fill_free(controllers, offers, C) : fill(offers, std::move(grants));
   std::vector<PlacementResult> projections(rows.size());
   for (std::size_t i = 0; i < rows.size(); ++i) {
     if (rows[i].fixed || rows[i].controller) continue;
@@ -1259,9 +1427,8 @@ PriorityPlacement place_priority(std::shared_ptr<const Graph> graph,
       const auto& set = sets[i];
       if (set.laid()) continue;
       const auto& program = capture->sets[i].program;
-      const auto design = set.design;
-      auto plan = set.strict() ? detail::distributed_te_plan(set.engine(), *design, program.get()) :
-          detail::t2_plan(set.engine(), design, set.heads, set_lossless_offer(set.engine(), program, C));
+      auto plan = set.strict() ? detail::distributed_te_plan(set.engine(), *set.design, program.get()) :
+          plan_of(set, set_lossless_offer(set.engine(), program, C));
       capture->plans.emplace_back(set.id, std::move(plan));
     }
     mesh_tunnels = row_tunnels(*capture);
@@ -1350,7 +1517,8 @@ PriorityPlacement place_priority(std::shared_ptr<const Graph> graph,
 LspSetPlacement place_lsp_sets(std::shared_ptr<const Graph> graph,
     std::span<const std::pair<LspSetId, LspSet>> lsp_sets,
     std::span<const std::pair<LspSetId, std::optional<Amount>>> designs,
-    std::optional<std::span<const Amount>> service, std::optional<std::span<const Amount>> plannable) {
+    std::optional<std::span<const Amount>> service, std::optional<std::span<const Amount>> plannable,
+    std::span<const LspChoice> choices) {
   if (!graph) throw std::invalid_argument("LSP set placement: graph is null");
   const auto C = service.value_or(graph->edge_capacity_units()), P = plannable.value_or(C);
   detail::check_edge_amounts(*graph, C, "service");
@@ -1358,15 +1526,55 @@ LspSetPlacement place_lsp_sets(std::shared_ptr<const Graph> graph,
   const auto set_order = ranked(lsp_sets, "LSP set ranks must be distinct and nonnegative");
   FlowLedger entry(graph, C);
   auto sets = physical_sets(entry, set_order, [](LspSetId, const LspSet& set) { return set.eligibility; });
-  set_designs(sets, designs);
+  for (const auto* pair : ranked(designs, "design ranks must be distinct and nonnegative")) {
+    const auto& [id, design] = *pair;
+    const auto set = std::ranges::lower_bound(sets, id, {}, &PhysicalSet::id);
+    if (set == sets.end() || set->id != id) throw std::invalid_argument("a design must name an LSP set");
+    if (set->strict() != nullptr || set->laid()) throw std::invalid_argument("only a set of CentralizedTE takes a design");
+    if (design && (*design < 0 || *design >= kDomainLimit)) {
+      throw std::invalid_argument("a design must be an integer in [0, 2^62) or infinite");
+    }
+    if (!design && !choices.empty()) throw std::invalid_argument("an infinite design cannot stand beside choices");
+    set->design = design ? std::optional(detail::wide_units(*design)) : std::nullopt;
+  }
   if (designs.size() != sets.size()) throw std::invalid_argument("every LSP set needs a design");
+  const auto first = first_pairs(sets);
+  std::vector<detail::RoomClaim> asked;
+  std::vector<std::vector<std::size_t>> reached;
+  for (const auto& choice : choices) {
+    if (choice.offer < 0 || choice.offer >= kDomainLimit) throw std::invalid_argument("the offer of a choice must be an integer in [0, 2^62)");
+    if (choice.sets.empty()) throw std::invalid_argument("a choice needs an LSP set");
+    auto& claim = asked.emplace_back(detail::RoomClaim {detail::wide_units(choice.offer), {}});
+    auto& live = reached.emplace_back();
+    for (std::size_t k = 0; k < choice.sets.size(); ++k) {
+      const auto id = choice.sets[k];
+      const auto set = std::ranges::lower_bound(sets, id, {}, &PhysicalSet::id);
+      if (set == sets.end() || set->id != id) throw std::invalid_argument("a choice must name an LSP set");
+      if (set->engine().sources.size() != 1) throw std::invalid_argument("the sets of a choice need one head each");
+      if (std::ranges::count(choice.sets, id) != 1) throw std::invalid_argument("a choice must name each LSP set once");
+      if (set->roster.empty()) continue;
+      claim.pairs.push_back(first[static_cast<std::size_t>(set - sets.begin())]);
+      live.push_back(k);
+    }
+  }
   LspSetPlacement result;
-  result.plannable = lay_out_sets(*graph, sets, C, C, P);
+  auto [left, shares] = lay_out_sets(*graph, sets, C, C, P, asked);
+  result.plannable = std::move(left);
+  for (std::size_t c = 0; c < choices.size(); ++c) {
+    auto& row = result.divisions.emplace_back(choices[c].sets.size(), 0);
+    if (reached[c].empty()) {
+      // No tail can be reached, and all is lost on the way to them.
+      for (std::size_t k = 0; k < row.size(); ++k) row[k] = detail::round_robin_share(choices[c].offer, std::ssize(row), static_cast<Amount>(k));
+      continue;
+    }
+    const auto out = plan_choice(choices[c].offer, asked[c], shares->units[first.back() + c], *shares, sets, first);
+    for (std::size_t k = 0; k < out.size(); ++k) row[reached[c][k]] = out[k];
+  }
   result.sets.reserve(sets.size());
   for (auto& set : sets) {
     const auto& pe = set.engine();
     auto program = set_program(pe, std::move(set.slots));
-    auto plan = detail::t2_plan(pe, set.design, set.heads, set_lossless_offer(pe, program, C));
+    auto plan = plan_of(set, set_lossless_offer(pe, program, C));
     result.sets.emplace_back(set.id, PlacedLspSet {std::move(program), std::move(plan)});
   }
   return result;

@@ -197,9 +197,9 @@ EXAMPLES = {
                    [[2]] * 8 + [[0, 4, 7], [1, 16, 12]] * 4, 49152, 40, 49152, 49152, 0),
     "G10 head 1": (G10, [1], 4, 16, 49152, G10_CAPS["G10 head 1"], [3072] * 16,
                    [[5]] * 5 + [[3, 1, 16], [4, 7, 10]] * 5 + [[3, 1, 16]], 52420, 43, 49152, 49152, 0),
-    "G10 head 2": (G10, [2], 5, 16, 49152, G10_CAPS["G10 head 2"], [3072] * 13 + [2048, 1024, 1024],
-                   [[8]] * 6 + [[7, 10, 13], [6, 3, 1]] * 3 + [[7, 10, 13], [8], [6, 3, 1], [7, 10, 13]],
-                   40967, 41, None, None, None),
+    "G10 head 2": (G10, [2], 5, 16, 49152, G10_CAPS["G10 head 2"], [2816] * 14 + [2048, 1792],
+                   [[8]] * 7 + [[7, 10, 13], [6, 3, 1]] * 3 + [[7, 10, 13]] * 2 + [[6, 3, 1]],
+                   40968, 41, None, None, None),
     "a head without capacity": ([(0, 2, 0, 1), (1, 2, 10, 1)], [0, 1], 2, 2, 10, None, [0, 3, 0, 2],
                                 [None, [1], None, [1]], 0, 2, 10, 5, 5),
     "as much as fits": ([(0, 2, 2, 1), (1, 2, 10, 1)], [0, 1], 2, 2, None, None, [2, 10, 0, 0],
@@ -1322,12 +1322,13 @@ def test_planned_only_on_t2():
         .replace(8, outputs=ngc.OutputOptions(program=True, by_source=True))
         .program
     )
-    assert [t.planned_bandwidth for t in laid.tunnels] == [2, 2, 0, 2]
+    # Head 0 has a share of 2 in all, so each of its tunnels is planned with 1.
+    assert [t.planned_bandwidth for t in laid.tunnels] == [1, 2, 1, 2]
     replay = ngc.FlowPolicyConfig(routing=ngc.Pinned(laid), admission=LOSSY)
     assert values(
         replay,
         lambda p: p.replace(4, outputs=ngc.OutputOptions(program=True, by_source=True)),
-    ) == [2, 2, 0, 2]
+    ) == [1, 2, 1, 2]
 
 
 def test_two_heads_equal_against_global():

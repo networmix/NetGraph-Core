@@ -8,6 +8,8 @@ tail and its own demand, count and restrictions, and the pairs come in the order
 from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
+from fractions import Fraction
+from math import ceil, floor
 
 INF = float("inf")
 
@@ -22,6 +24,7 @@ class Pair:
     headroom: bool = False
     banned: frozenset = frozenset()
     marked: frozenset = frozenset()
+    rationed: bool = False
 
 
 @dataclass
@@ -99,6 +102,9 @@ def lay(edges, free, pairs, counts, paths):
                 if pair.demand == INF
                 else pair.demand // counts[i] + (j < pair.demand % counts[i])
             )
+            if not share and pair.rationed:
+                lsps[i].append(Lsp(share, 0, None))
+                continue
             room = max((min(left[e] for e in p) for p in paths[i]), default=0)
             width = min(share, room)
             path = (
@@ -149,8 +155,178 @@ def in_the_way(edges, pairs, layout, i):
     }
 
 
-def place(edges, free, pairs):
-    """The layout of a priority. Marks may not cost planned bandwidth."""
+def price(edges, pair, path):
+    """What a tail costs, and what decides between the paths to it."""
+    marks = sum(e in pair.marked for e in path)
+    return (marks, sum(edges[e][3] for e in path)), len(path)
+
+
+def split(paths, edges, pair, part):
+    """Divide a part over the least paths, equally at every node."""
+    flow = {pair.head: part}
+    uses = {}
+    longest = max(map(len, paths))
+    for hop in range(longest):
+        nexts = {}
+        for path in paths:
+            nexts.setdefault(edges[path[hop]][0], set()).add(path[hop])
+        for node, out in nexts.items():
+            for e in out:
+                uses[e] = uses.get(e, 0) + flow[node] / len(out)
+        for _, out in nexts.items():
+            for e in out:
+                flow[edges[e][1]] = 0
+        for _, out in nexts.items():
+            for e in out:
+                flow[edges[e][1]] += uses[e]
+    return uses
+
+
+def share_room(edges, free, pairs, claims):
+    """Units by claim and pair. `claims` has (ask, [pairs]) in the order that settles ties.
+
+    All claims grow together in exact fractions, each on its cheapest open way."""
+    paths = [simple_paths(edges, pair) for pair in pairs]
+    room = {e: Fraction(units) for e, units in enumerate(free)}
+    for i, pair in enumerate(pairs):
+        widest = max((min(free[e] for e in p) for p in paths[i]), default=0)
+        room["pair", i] = Fraction(widest * pair.count)
+
+    def ways(claim, need, only=None):
+        """The least paths by option, and only those of the least cost."""
+        found = {}
+        for k, i in enumerate(claims[claim][1]):
+            if only not in (None, k):
+                continue
+            fits = [
+                p
+                for p in paths[i]
+                if min(room["pair", i], *(room[e] for e in p)) >= need
+            ]
+            if fits:
+                least = min(price(edges, pairs[i], p) for p in fits)
+                found[k] = (
+                    least,
+                    [p for p in fits if price(edges, pairs[i], p) == least],
+                )
+        cost = min((least[0] for least, _ in found.values()), default=None)
+        return {k: fits for k, (least, fits) in found.items() if least[0] == cost}
+
+    tiny = Fraction(1, 10**9)  # room is never this small unless it is zero
+    given = [dict.fromkeys(range(len(options)), Fraction(0)) for _, options in claims]
+    past = [[] for _ in claims]
+    level = Fraction(0)
+    live = {}
+    for c, (ask, _) in enumerate(claims):
+        if ask:
+            live[c] = None
+    while True:
+        for c in list(live):
+            best = ways(c, tiny)
+            if not best:
+                del live[c]
+                continue
+            live[c] = {}
+            for k, fits in best.items():
+                i = claims[c][1][k]
+                part = Fraction(1, len(best))
+                live[c][k] = (
+                    part,
+                    {
+                        ("pair", i): part,
+                        **split(fits, edges, pairs[i], part),
+                    },
+                )
+        if not live:
+            break
+        rate = {}
+        for c, way in live.items():
+            for _, uses in way.values():
+                for r, part in uses.items():
+                    rate[r] = rate.get(r, 0) + part * claims[c][0]
+        step = min([1 - level, *(room[r] / x for r, x in rate.items())])
+        level += step
+        for r, x in rate.items():
+            room[r] -= step * x
+        for c, way in live.items():
+            for k, (part, uses) in way.items():
+                given[c][k] += step * part * claims[c][0]
+                past[c].append((k, step * part * claims[c][0], part, uses))
+        if level == 1:
+            break
+    units = [{k: floor(x) for k, x in shares.items()} for shares in given]
+    for c, shares in enumerate(given):
+        for k, x in shares.items():
+            rest = x - units[c][k]
+            for option, amount, part, uses in reversed(past[c]):
+                if option == k and rest:
+                    back = min(rest, amount)
+                    rest -= back
+                    for r, used in uses.items():
+                        room[r] += back * used / part
+    # Those with their whole ask complete it first, at the pairs of their last way.
+    for turns in ([c for c in live], [c for c in range(len(claims)) if c not in live]):
+        while turns := [
+            c for c in turns if sum(units[c].values()) < ceil(sum(given[c].values()))
+        ]:
+            c = min(
+                turns,
+                key=lambda c: (
+                    Fraction(2 * sum(units[c].values()) + 1, 2 * claims[c][0]),
+                    c,
+                ),
+            )
+            best = {}
+            if c in live:
+                for k in live[c]:
+                    fits = ways(c, 1, only=k)
+                    best.update(fits)
+            best = best or ways(c, 1)
+            if not best:
+                if c in live:
+                    units[c][min(live[c])] += claims[c][0] - sum(units[c].values())
+                turns.remove(c)
+                continue
+            k = min(best, key=lambda k: (units[c][k], k))
+            for r in (("pair", claims[c][1][k]), *min(best[k])):
+                room[r] -= 1
+            units[c][k] += 1
+    return [list(shares.values()) for shares in units]
+
+
+def place(edges, free, pairs, choices=()):
+    """The layout of a priority. If something does not fit, it is laid for shares of the room."""
+    if not choices:
+        layout = place_designs(edges, free, pairs)
+        if INF in [pair.demand for pair in pairs] or all(
+            layout.planned(i) >= pair.demand for i, pair in enumerate(pairs)
+        ):
+            return layout
+    claims = [(pair.demand, [i]) for i, pair in enumerate(pairs)]
+    claims += choices
+    shares = share_room(edges, free, pairs, claims)
+    rationed = []
+    for i, pair in enumerate(pairs):
+        demand = sum(
+            units
+            for (_, options), row in zip(claims, shares, strict=True)
+            for k, units in zip(options, row, strict=True)
+            if k == i
+        )
+        less = any(
+            i in options and sum(row) < ask
+            for (ask, options), row in zip(claims, shares, strict=True)
+        )
+        paths = simple_paths(edges, pair)
+        closed = not any(min(free[e] for e in p) for p in paths)
+        rationed.append(
+            replace(pair, demand=demand, rationed=less and (closed or demand > 0))
+        )
+    return place_designs(edges, free, rationed)
+
+
+def place_designs(edges, free, pairs):
+    """The layout for given designs. Marks may not cost planned bandwidth."""
     layout = grow_counts(edges, free, pairs)[0]
     units = range(len(pairs))
     if any(p.marked for p in pairs) and any(

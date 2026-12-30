@@ -57,7 +57,23 @@ struct TunnelPair {
   TunnelCount count {};
   bool prefer_headroom {false};
   std::optional<U128> design {};
+  // Set for a share of what the pair asks: tunnels without a whole unit of it then stay down.
+  bool rationed {false};
 };
+
+// What a claim asks of a controller, and the pairs that can carry it.
+struct RoomClaim {
+  U128 ask {};
+  std::vector<std::size_t> pairs {};
+};
+struct RoomShares {
+  std::vector<std::vector<Amount>> units {};  // by claim and its pairs
+  std::vector<std::uint8_t> closed {};        // by pair: no path had any room
+};
+// Divide `free` among all claims in proportion to what they ask, before tunnels are laid
+// (share_room.cpp). Every design is finite.
+[[nodiscard]] RoomShares share_room(const Graph& g, std::span<const TunnelPair> pairs, std::span<const Amount> free,
+                                    std::span<const RoomClaim> claims);
 
 // The tunnels of the pairs, one list per pair in the order of its rounds: status Up with a path and
 // the planned units, or InsufficientBandwidth. local_index is the round, and roster_index is left to
@@ -70,9 +86,12 @@ struct T2Layout {
   };
   std::vector<Pair> pairs {};
   std::vector<Amount> left {};  // `free` minus what is planned
+  // If the room was shared: the units of every pair's own design, then those of the choices.
+  std::optional<RoomShares> shares {};
 };
 // Lay the tunnels of all pairs, in the order of their turns, on `free` (dense, E entries, each in
-// [0, capacity]).
+// [0, capacity]). If some design does not fit, or a claim has a choice of pairs, the room is first
+// shared and each pair is laid for its share. A pair's design leaves out the choices.
 // An earlier layout may be supplied for a fixed, unmarked roster, with the
 // same graph, offers and order, when eligibility can only have shrunk.
 struct EarlierLayout {
@@ -82,7 +101,8 @@ struct EarlierLayout {
 // Optional all-pairs lower bounds on the intact graph, shared by a batch.
 using TunnelDistances = std::span<const std::vector<Cost>>;
 [[nodiscard]] T2Layout t2_layout(const Graph& g, std::span<const TunnelPair> pairs, std::span<const Amount> free,
-                                 const EarlierLayout* earlier = nullptr, TunnelDistances distances = {});
+                                 const EarlierLayout* earlier = nullptr, TunnelDistances distances = {},
+                                 std::span<const RoomClaim> choices = {});
 
 constexpr U128 wide_units(Amount value) noexcept { return {0, static_cast<std::uint64_t>(value)}; }
 

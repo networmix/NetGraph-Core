@@ -709,9 +709,9 @@ TEST(TunnelPrograms, PlannedOnlyOnT2) {
   EXPECT_EQ(planned(pinned->replace(Amount {4}, std::nullopt, OutputOptions {.program = true})), (Amounts {0, 0}));
   auto tun = make(g, {0, 1}, {2}, t2(2));
   const auto laid = tun->replace(Amount {8}, std::nullopt, OutputOptions {.program = true});
-  EXPECT_EQ(planned(laid), (Amounts {2, 2, 0, 2}));
+  EXPECT_EQ(planned(laid), (Amounts {1, 2, 1, 2}));
   auto replay = make(g, {0, 1}, {2}, FlowPolicyConfig {Pinned {.program = laid.program}, LOSSY});
-  EXPECT_EQ(planned(replay->replace(Amount {4}, std::nullopt, OutputOptions {.program = true})), (Amounts {2, 2, 0, 2}));
+  EXPECT_EQ(planned(replay->replace(Amount {4}, std::nullopt, OutputOptions {.program = true})), (Amounts {1, 2, 1, 2}));
 }
 
 // ---------------------------------------------------------------- evaluators (Q)
@@ -1021,6 +1021,41 @@ TEST(TunnelZero, T2Evaluators) {
 
 // ---------------------------------------------------------------- the property test
 
+// The reference layout of a priority: if some design does not fit, it is laid for shares. They come
+// from the library here, and tests/py/test_tunnel_rounds.py compares them with exact fractions.
+std::vector<std::vector<t2_reference::Tunnel>> laid_for_shares(const Graph& g, const Eligibility* elig,
+                                                               std::vector<t2_reference::Pair> pairs, Amounts& left, bool headroom) {
+  const auto V = left;
+  auto want = t2_reference::lay(g, elig, pairs, left, headroom);
+  bool fits = true;
+  for (std::size_t i = 0; i < pairs.size(); ++i) {
+    if (!pairs[i].design) return want;
+    Amount planned = 0;
+    for (const auto& t : want[i]) planned += t.planned;
+    fits = fits && planned == *pairs[i].design;
+  }
+  if (fits) return want;
+  std::vector<detail::TunnelPair> asked;
+  std::vector<detail::RoomClaim> claims;
+  for (std::size_t i = 0; i < pairs.size(); ++i) {
+    asked.push_back({pairs[i].head, std::span(&pairs[i].destination, 1), elig, nullptr, TunnelCount {pairs[i].count}});
+    claims.push_back({detail::wide_units(*pairs[i].design), {i}});
+  }
+  const auto shares = detail::share_room(g, asked, V, claims);
+  std::vector<bool> less;
+  for (std::size_t i = 0; i < pairs.size(); ++i) {
+    less.push_back(shares.units[i][0] < *pairs[i].design && (shares.closed[i] != 0 || shares.units[i][0] > 0));
+    pairs[i].design = shares.units[i][0];
+  }
+  left = V;
+  want = t2_reference::lay(g, elig, pairs, left, headroom);
+  for (std::size_t i = 0; i < pairs.size(); ++i) {
+    // A tunnel without a unit of a share that is less than what was asked stays down.
+    for (auto& t : want[i]) if (less[i] && t.planned == 0) t = {};
+  }
+  return want;
+}
+
 // Random small graphs (nonuniform costs, masks, links without capacity, preloaded residuals, one or
 // two heads): the planned units and the path of every tunnel against t2_reference, and the lossless
 // maximum against the independent bound; several sets of one priority at once, and what they leave.
@@ -1063,7 +1098,7 @@ TEST(T2Property, AgainstTheReference) {
       pairs.push_back({roster[static_cast<std::size_t>(i)], n - 1, D ? std::optional(t1_reference::rr(*D, H, i)) : std::nullopt, N});
     }
     auto left = V;
-    const auto want = t2_reference::lay(*g, elig, pairs, left, hr);
+    const auto want = laid_for_shares(*g, elig, pairs, left, hr);
     std::vector<t1_reference::RefTunnel> ref;
     ASSERT_EQ(r.program->tunnels().size(), static_cast<std::size_t>(N * H));
     Amount total = 0;
@@ -1104,7 +1139,7 @@ TEST(T2Property, AgainstTheReference) {
       pairs.push_back({head, tail, design, count});
     }
     left = V;
-    const auto layout = t2_reference::lay(*g, nullptr, pairs, left, hr);
+    const auto layout = laid_for_shares(*g, nullptr, pairs, left, hr);
     const auto placed = place_lsp_sets(g, sets, designs, V);
     ASSERT_EQ(placed.sets.size(), sets.size());
     for (std::size_t i = 0; i < sets.size(); ++i) {

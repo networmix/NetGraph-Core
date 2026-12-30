@@ -42,13 +42,13 @@ struct Claim {
 };
 
 // T1 or T2 tunnels to one destination that several claims share. They avoid everything that the
-// set or a claim using it excludes, and are planned for the sum of the offers that may use them or
-// for the design given to place_priority.
+// set or a claim using it excludes, and are planned for the offers that may use them.
 // All T2 sets of a priority are laid together: in each round, every head of every set lays one
-// tunnel, in the order of the set IDs, on what the tunnels before it have left.
+// tunnel, in the order of the set IDs, on what the tunnels before it have left. If not everything
+// fits, or a claim can use several T2 sets, the room is first shared among all claims in proportion
+// to their offers, and the tunnels are laid for the shares.
 //
-// With Pinned routing, a set has the tunnels of that program, which were laid before, and takes no
-// design. Their planned_bandwidth is taken from plannable before the T2 sets are laid. A head must
+// With Pinned routing, a set has the tunnels of that program, which were laid before. Their planned_bandwidth is taken from plannable before the T2 sets are laid. A head must
 // give its tunnels equal weights, and none may use an edge that the set or its claims exclude.
 struct LspSet {
   LspSet(std::vector<NodeId> sources, std::vector<NodeId> destinations, Routing routing,
@@ -81,7 +81,7 @@ public:
 
 private:
   friend PriorityPlacement place_priority(std::shared_ptr<const Graph>, std::span<const std::pair<ClaimId, Claim>>,
-      std::span<const std::pair<LspSetId, LspSet>>, std::span<const std::pair<LspSetId, std::optional<Amount>>>,
+      std::span<const std::pair<LspSetId, LspSet>>,
       std::optional<std::span<const Amount>>, std::optional<std::span<const Amount>>, std::optional<std::span<const Amount>>, const OutputOptions&);
   friend std::vector<ForwardingDelivery> replay_forwarding(const Graph&, const PriorityPlacement&, const Eligibility*,
       std::span<const NodeId>, std::span<const NodeId>, std::optional<std::span<const Amount>>);
@@ -97,17 +97,16 @@ private:
 // Places the claims of one priority in turns of one unit. The next turn goes to the claim with the
 // smallest (2 x + 1) / (2 a), where x is what it has received and a is its offer, and ties go to
 // the lower ClaimId. The IDs are nonnegative and express rank, so the pairs can be supplied in any
-// order.
+// order. If the room for T2 tunnels was shared, every claim on them first takes turns up to its
+// share, and with several sets up to its share of each. Then the turns go on for what is left.
 //
 // service and reservable are the free capacity and the reservable bandwidth per EdgeId; each is by
 // default the capacities of the graph. plannable is the bandwidth on which T2 sets are laid, by
-// default the service. designs gives T2 sets the demand to plan for, nullopt for as much as fits, in
-// place of the sum of the offers that may use them. With OutputOptions::program the result also
-// keeps the forwarding, which replay_forwarding needs.
+// default the service. With OutputOptions::program the result also keeps the forwarding, which
+// replay_forwarding needs.
 [[nodiscard]] PriorityPlacement place_priority(
     std::shared_ptr<const Graph> graph, std::span<const std::pair<ClaimId, Claim>> claims,
     std::span<const std::pair<LspSetId, LspSet>> lsp_sets = {},
-    std::span<const std::pair<LspSetId, std::optional<Amount>>> designs = {},
     std::optional<std::span<const Amount>> service = {}, std::optional<std::span<const Amount>> reservable = {},
     std::optional<std::span<const Amount>> plannable = {}, const OutputOptions& outputs = {});
 
@@ -116,18 +115,29 @@ struct PlacedLspSet {
   TunnelPlan plan;
 };
 
-// The sets by ascending ID, and what their plans leave of plannable.
+// A demand from one head that several T2 sets can carry.
+struct LspChoice {
+  Amount offer;
+  std::vector<LspSetId> sets;
+};
+
+// The sets by ascending ID, and what their plans leave of plannable. divisions has a row for each
+// choice: what the head sends over each of its sets, which adds up to the offer.
 struct LspSetPlacement {
   std::vector<std::pair<LspSetId, PlacedLspSet>> sets {};
   std::vector<Amount> plannable {};
+  std::vector<std::vector<Amount>> divisions {};
 };
 
 // Lays the T2 sets of one priority as place_priority does, for given designs and without claims.
-// designs has one entry per set: units in [0, 2^62), or nullopt for as much as fits. service is only
-// used for the max_lossless_offer of the plans.
+// designs has one entry per set: units in [0, 2^62), or nullopt for as much as fits. choices are
+// demands beside the designs. Their sets need one head each, and no design may then be nullopt. The
+// part of an offer beyond its share is divided in proportion to the shares. service is only used for
+// the max_lossless_offer of the plans.
 [[nodiscard]] LspSetPlacement place_lsp_sets(
     std::shared_ptr<const Graph> graph, std::span<const std::pair<LspSetId, LspSet>> lsp_sets,
     std::span<const std::pair<LspSetId, std::optional<Amount>>> designs,
-    std::optional<std::span<const Amount>> service = {}, std::optional<std::span<const Amount>> plannable = {});
+    std::optional<std::span<const Amount>> service = {}, std::optional<std::span<const Amount>> plannable = {},
+    std::span<const LspChoice> choices = {});
 
 } // namespace netgraph::core

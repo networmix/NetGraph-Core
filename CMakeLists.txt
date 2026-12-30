@@ -85,6 +85,7 @@ add_library(netgraph_core STATIC
   src/forwarding.cpp
   src/distributed_te.cpp
   src/centralized_te_tunnels.cpp
+  src/share_room.cpp
 )
 target_include_directories(netgraph_core PUBLIC include)
 # PUBLIC: the library, the extension and the tests see one value (0 or 1).

@@ -112,6 +112,10 @@ class LspSetPlacement:
     # reason: only place_lsp_sets constructs it
     # generated: (none)
     def __init__(self, _no_public_constructor: typing.Never, /) -> None: ...
+    # reason: one row of exact integers for each choice
+    # generated: def divisions(self) -> tuple:
+    @property
+    def divisions(self) -> tuple[tuple[int, ...], ...]: ...
     # reason: an immutable mapping from exact integer ranks to the laid sets
     # generated: def sets(self) -> typing.Any:
     @property
@@ -949,16 +953,12 @@ def replay_installed(
 ]: ...
 
 # reason: ranked claim/set maps and independently optional integer edge budgets
-# generated: def place_priority(graph: Graph, claims: typing.Any, *, lsp_sets: typing.Any = None, designs: typing.Any = None, service: typing.Any = None, reservable: typing.Any = None, plannable: typing.Any = None, outputs: typing.Any = None) -> typing.Any:
+# generated: def place_priority(graph: Graph, claims: typing.Any, *, lsp_sets: typing.Any = None, service: typing.Any = None, reservable: typing.Any = None, plannable: typing.Any = None, outputs: typing.Any = None) -> typing.Any:
 def place_priority(
     graph: Graph,
     claims: collections.abc.Mapping[typing.SupportsIndex, Claim],
     *,
     lsp_sets: collections.abc.Mapping[typing.SupportsIndex, LspSet] | None = None,
-    designs: collections.abc.Mapping[
-        typing.SupportsIndex, typing.SupportsIndex | float | numpy.floating
-    ]
-    | None = None,
     service: collections.abc.Sequence[typing.SupportsIndex]
     | numpy.typing.NDArray[numpy.integer]
     | None = None,
@@ -972,7 +972,7 @@ def place_priority(
 ) -> PriorityPlacement: ...
 
 # reason: ranked set/design maps and optional integer edge budgets
-# generated: def place_lsp_sets(graph: Graph, lsp_sets: typing.Any, designs: typing.Any, *, service: typing.Any = None, plannable: typing.Any = None) -> typing.Any:
+# generated: def place_lsp_sets(graph: Graph, lsp_sets: typing.Any, designs: typing.Any, *, service: typing.Any = None, plannable: typing.Any = None, choices: typing.Any = ()) -> typing.Any:
 def place_lsp_sets(
     graph: Graph,
     lsp_sets: collections.abc.Mapping[typing.SupportsIndex, LspSet],
@@ -986,6 +986,13 @@ def place_lsp_sets(
     plannable: collections.abc.Sequence[typing.SupportsIndex]
     | numpy.typing.NDArray[numpy.integer]
     | None = None,
+    choices: collections.abc.Sequence[
+        tuple[
+            typing.SupportsIndex,
+            collections.abc.Sequence[typing.SupportsIndex]
+            | numpy.typing.NDArray[numpy.integer],
+        ]
+    ] = (),
 ) -> LspSetPlacement: ...
 
 # reason: sources and destinations are node sets; options is EvaluationOptions (TypeError otherwise)

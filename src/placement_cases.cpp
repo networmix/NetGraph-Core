@@ -334,9 +334,10 @@ detail::T2Layout plan(const Graph& g, const CasePriority& p, Roster& roster, con
                      r.prefer_headroom, detail::wide_units(sets[i].offered)});
   }
   // A cut only removes reachable pairs, so equal counts imply the same
-  // roster in the same order. Growth and last-resort choices are joint.
+  // roster in the same order. Growth and last-resort choices are joint, and a
+  // layout for shares was laid for other amounts.
   std::optional<detail::EarlierLayout> previous;
-  if (healthy && !marks.uid() && healthy->layout.pairs.size() == pairs.size() &&
+  if (healthy && !marks.uid() && !healthy->layout.shares && healthy->layout.pairs.size() == pairs.size() &&
       std::ranges::none_of(pairs, [](const auto& pair) { return pair.count.up_to; })) {
     previous.emplace(detail::EarlierLayout{healthy->layout, healthy->free});
   }

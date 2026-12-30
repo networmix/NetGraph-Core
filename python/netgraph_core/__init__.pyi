@@ -2046,9 +2046,10 @@ class LspSet:
 
     routing is a DistributedTE or CentralizedTE model with a tunnel count. The tunnels avoid
     everything that this set or a claim using it excludes. They are planned for the sum of the
-    offers that may use them, or for the design given to place_priority. All the sets of a priority
-    with a controller are laid together: in each round, every head of every set lays one tunnel,
-    in the order of the ranks.
+    offers that may use them. All the sets of a priority with a controller are laid together: in
+    each round, every head of every set lays one tunnel, in the order of the ranks. If not
+    everything fits, or a claim can use several of these sets, the room is first shared among
+    all claims in proportion to their offers, and the tunnels are laid for the shares.
 
     With Pinned routing, the set has the tunnels of that program, which were laid before. Their
     planned bandwidth is taken from what the other sets are laid on. A head must give its tunnels
@@ -2142,6 +2143,12 @@ class LspSetPlacement:
     """
 
     def __init__(self, _no_public_constructor: typing.Never, /) -> None: ...
+    @property
+    def divisions(self) -> tuple[tuple[int, ...], ...]:
+        """
+        For each choice, the units that its head sends over each of its sets. They add up to the offer.
+        """
+
     @property
     def plannable(self) -> numpy.typing.NDArray[numpy.int64]:
         """
@@ -3125,6 +3132,13 @@ def place_lsp_sets(
     plannable: collections.abc.Sequence[typing.SupportsIndex]
     | numpy.typing.NDArray[numpy.integer]
     | None = None,
+    choices: collections.abc.Sequence[
+        tuple[
+            typing.SupportsIndex,
+            collections.abc.Sequence[typing.SupportsIndex]
+            | numpy.typing.NDArray[numpy.integer],
+        ]
+    ] = (),
 ) -> LspSetPlacement:
     """
     Lays the tunnels of one priority's controllers as place_priority does, without claims.
@@ -3134,6 +3148,10 @@ def place_lsp_sets(
     fits. plannable is the bandwidth on which the tunnels are laid, by default service, which
     is by default the capacities of the graph. service is only used for the
     max_lossless_offer of the plans.
+
+    choices holds demands beside the designs that can use several sets, as pairs (offer, ranks).
+    Each of these sets has one head, and no design may then be infinite. The result says in
+    divisions what goes over each set.
     """
 
 def place_priority(
@@ -3141,10 +3159,6 @@ def place_priority(
     claims: collections.abc.Mapping[typing.SupportsIndex, Claim],
     *,
     lsp_sets: collections.abc.Mapping[typing.SupportsIndex, LspSet] | None = None,
-    designs: collections.abc.Mapping[
-        typing.SupportsIndex, typing.SupportsIndex | float | numpy.floating
-    ]
-    | None = None,
     service: collections.abc.Sequence[typing.SupportsIndex]
     | numpy.typing.NDArray[numpy.integer]
     | None = None,
@@ -3167,9 +3181,9 @@ def place_priority(
     controller are laid, by default the service. The result contains what remains of all three;
     pass them to the call for the next priority.
 
-    designs maps ranks of LSP sets with a controller to the demand for which they are laid, in
-    units, or float('inf') for as much as fits. Other sets are planned for the sum of the offers
-    that may use them, so an offer with a choice of sets counts in each of them.
+    If the room for the tunnels of a controller had to be shared, each claim on them first gets up
+    to its share, and with several sets up to its share of each. The turns then go on for what is
+    left.
 
     With OutputOptions(program=True) the result also keeps the forwarding, so that
     replay_forwarding can use it to study a failure.

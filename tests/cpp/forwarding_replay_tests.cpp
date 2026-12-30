@@ -271,7 +271,7 @@ TEST(ForwardingReplay, InvalidInputsAreRefusedBeforeDelivery) {
 TEST(ForwardingReplay, PriorityUsesInstalledCapacitiesOrNativeOverride) {
   const auto g = std::make_shared<const Graph>(graph(2, {{0, 1, 6}}));
   const std::array claims {std::pair {ClaimId {0}, Claim {{0}, {1}, 3, ShortestPaths {}}}};
-  const auto priority = place_priority(g, claims, {}, {}, {}, {}, {}, OutputOptions {.program = true});
+  const auto priority = place_priority(g, claims, {}, {}, {}, {}, OutputOptions {.program = true});
   EXPECT_THROW((void)replay_forwarding(*g, priority, nullptr, {}, {}, std::span<const Amount> {}), std::invalid_argument);
   const auto rows = replay_forwarding(*g, priority);
   ASSERT_EQ(rows.size(), 1U);

@@ -84,9 +84,10 @@ void register_priority_placement(py::module_& m) {
                                   "\n"
                                   "routing is a DistributedTE or CentralizedTE model with a tunnel count. The tunnels avoid\n"
                                   "everything that this set or a claim using it excludes. They are planned for the sum of the\n"
-                                  "offers that may use them, or for the design given to place_priority. All the sets of a priority\n"
-                                  "with a controller are laid together: in each round, every head of every set lays one tunnel,\n"
-                                  "in the order of the ranks.\n"
+                                  "offers that may use them. All the sets of a priority with a controller are laid together: in\n"
+                                  "each round, every head of every set lays one tunnel, in the order of the ranks. If not\n"
+                                  "everything fits, or a claim can use several of these sets, the room is first shared among\n"
+                                  "all claims in proportion to their offers, and the tunnels are laid for the shares.\n"
                                   "\n"
                                   "With Pinned routing, the set has the tunnels of that program, which were laid before. Their\n"
                                   "planned bandwidth is taken from what the other sets are laid on. A head must give its tunnels\n"
@@ -134,11 +135,15 @@ void register_priority_placement(py::module_& m) {
       }, "The PlacedLspSet of each set by rank (read-only).")
       .def_property_readonly("plannable", [](const py::object& self) {
         return readonly_view(std::span<const Amount>(self.cast<const LspSetPlacement&>().plannable), self);
-      }, "What the plans leave of plannable, in units per EdgeId.");
+      }, "What the plans leave of plannable, in units per EdgeId.")
+      .def_property_readonly("divisions", [](const LspSetPlacement& placement) {
+        py::tuple rows(placement.divisions.size());
+        for (std::size_t i = 0; i < placement.divisions.size(); ++i) rows[i] = py::tuple(py::cast(placement.divisions[i]));
+        return rows;
+      }, "For each choice, the units that its head sends over each of its sets. They add up to the offer.");
 
   m.def("place_priority", [](const std::shared_ptr<Graph>& graph, const py::object& claims, const py::object& lsp_sets,
-                            const py::object& designs, const py::object& service, const py::object& reservable,
-                            const py::object& plannable,
+                            const py::object& service, const py::object& reservable, const py::object& plannable,
                             const py::object& outputs) {
     if (claims.is_none()) throw py::type_error("claims must be a mapping");
     const auto rows = map_items(claims, "claims", [](const py::object& key, const py::object& item) {
@@ -149,9 +154,6 @@ void register_priority_placement(py::module_& m) {
       if (!py::isinstance<LspSet>(item)) throw py::type_error("lsp_sets must map ranks to LspSet values");
       return std::pair(rank(key, "LSP set rank"), item.cast<LspSet>());
     });
-    const auto amounts = map_items(designs, "designs", [](const py::object& key, const py::object& item) {
-      return std::pair(rank(key, "design rank"), units_or_inf(item, "design"));
-    });
     const auto c = service.is_none() ? std::vector<Amount> {} : integer_sequence<Amount>(service, "service");
     const auto r = reservable.is_none() ? std::vector<Amount> {} : integer_sequence<Amount>(reservable, "reservable");
     const auto p = plannable.is_none() ? std::vector<Amount> {} : integer_sequence<Amount>(plannable, "plannable");
@@ -159,9 +161,9 @@ void register_priority_placement(py::module_& m) {
     const auto C = service.is_none() ? std::nullopt : std::optional<std::span<const Amount>>(c);
     const auto R = reservable.is_none() ? std::nullopt : std::optional<std::span<const Amount>>(r);
     const auto selected = outputs_of(outputs);
-    return object_of(native_call([&] { return place_priority(graph, rows, sets, amounts, C, R, P, selected); }));
+    return object_of(native_call([&] { return place_priority(graph, rows, sets, C, R, P, selected); }));
   }, py::arg("graph"), py::arg("claims"), py::kw_only(), py::arg("lsp_sets") = py::none(),
-      py::arg("designs") = py::none(), py::arg("service") = py::none(), py::arg("reservable") = py::none(), py::arg("plannable") = py::none(),
+      py::arg("service") = py::none(), py::arg("reservable") = py::none(), py::arg("plannable") = py::none(),
       py::arg("outputs") = py::none(),
       "Places the claims of one priority fairly, one unit at a time. The next unit goes to the\n"
       "claim with the smallest (2 * received + 1) / (2 * offer), so the claims fill in proportion\n"
@@ -173,15 +175,15 @@ void register_priority_placement(py::module_& m) {
       "controller are laid, by default the service. The result contains what remains of all three;\n"
       "pass them to the call for the next priority.\n"
       "\n"
-      "designs maps ranks of LSP sets with a controller to the demand for which they are laid, in\n"
-      "units, or float('inf') for as much as fits. Other sets are planned for the sum of the offers\n"
-      "that may use them, so an offer with a choice of sets counts in each of them.\n"
+      "If the room for the tunnels of a controller had to be shared, each claim on them first gets up\n"
+      "to its share, and with several sets up to its share of each. The turns then go on for what is\n"
+      "left.\n"
       "\n"
       "With OutputOptions(program=True) the result also keeps the forwarding, so that\n"
       "replay_forwarding can use it to study a failure.");
 
   m.def("place_lsp_sets", [](const std::shared_ptr<Graph>& graph, const py::object& lsp_sets, const py::object& designs,
-                            const py::object& service, const py::object& plannable) {
+                            const py::object& service, const py::object& plannable, const py::object& choices) {
     const auto sets = map_items(lsp_sets, "lsp_sets", [](const py::object& key, const py::object& item) {
       if (!py::isinstance<LspSet>(item)) throw py::type_error("lsp_sets must map ranks to LspSet values");
       return std::pair(rank(key, "LSP set rank"), item.cast<LspSet>());
@@ -193,16 +195,27 @@ void register_priority_placement(py::module_& m) {
     const auto p = plannable.is_none() ? std::vector<Amount> {} : integer_sequence<Amount>(plannable, "plannable");
     const auto C = service.is_none() ? std::nullopt : std::optional<std::span<const Amount>>(c);
     const auto P = plannable.is_none() ? std::nullopt : std::optional<std::span<const Amount>>(p);
-    return object_of(native_call([&] { return place_lsp_sets(graph, sets, amounts, C, P); }));
+    std::vector<LspChoice> demands;
+    for (const auto& item : py::iter(choices)) {
+      const auto pair = py::reinterpret_borrow<py::object>(item);
+      if (!py::isinstance<py::tuple>(pair) || py::len(pair) != 2) throw py::type_error("choices must hold pairs (offer, ranks)");
+      demands.push_back({integer_value(pair[py::int_(0)], 0, kDomainLimit - 1, "offer of a choice"),
+                         integer_sequence<LspSetId>(pair[py::int_(1)], "LSP set ranks")});
+    }
+    return object_of(native_call([&] { return place_lsp_sets(graph, sets, amounts, C, P, demands); }));
   }, py::arg("graph"), py::arg("lsp_sets"), py::arg("designs"), py::kw_only(),
-      py::arg("service") = py::none(), py::arg("plannable") = py::none(),
+      py::arg("service") = py::none(), py::arg("plannable") = py::none(), py::arg("choices") = py::tuple(),
       "Lays the tunnels of one priority's controllers as place_priority does, without claims.\n"
       "\n"
       "lsp_sets maps ranks to LspSet values with CentralizedTE routing, and designs maps the same\n"
       "ranks to the demand for which each set is laid, in units, or float('inf') for as much as\n"
       "fits. plannable is the bandwidth on which the tunnels are laid, by default service, which\n"
       "is by default the capacities of the graph. service is only used for the\n"
-      "max_lossless_offer of the plans.");
+      "max_lossless_offer of the plans.\n"
+      "\n"
+      "choices holds demands beside the designs that can use several sets, as pairs (offer, ranks).\n"
+      "Each of these sets has one head, and no design may then be infinite. The result says in\n"
+      "divisions what goes over each set.");
 }
 
 } // namespace netgraph::core::bindings

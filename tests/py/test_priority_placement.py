@@ -588,16 +588,16 @@ def test_two_path_mesh_publication(reserving):
         assert p.design_demand == 12
         (head,) = p.by_head
         assert (head.head, head.design_demand, head.tunnel_count) == (0, 12, 2)
-        assert (head.tunnels_up, head.bandwidth) == (2, 9 if reserving else 10)
+        assert (head.tunnels_up, head.bandwidth) == (2, 9)
         assert p.total_reserved_bandwidth == (9 if reserving else 0)
         if reserving:
             assert p.total_planned_bandwidth is None
             assert p.max_lossless_offer is None
         else:
-            # A share of 6 fits the first link only, so the second tunnel is planned with 4.
-            assert p.total_planned_bandwidth == 10
+            # The links have room for 10, so each tunnel gets 5, and the second finds only 4.
+            assert p.total_planned_bandwidth == 9
             assert p.total_tunnel_cost == 4
-            assert p.headroom_penalty == 2 << 32
+            assert p.headroom_penalty == (5 << 32) // 6 + (1 << 32)
             assert p.max_lossless_offer == 9
     for i, t in enumerate(program.tunnels):
         assert (t.entry_id, t.head, t.local_index, t.destination, t.path_cost) == (
@@ -609,7 +609,7 @@ def test_two_path_mesh_publication(reserving):
         )
         assert t.edges == (ids[i],)
         assert (t.status, t.weight) == (core.TunnelStatus.UP, 1)
-        assert t.planned_bandwidth == (0 if reserving else (6, 4)[i])
+        assert t.planned_bandwidth == (0 if reserving else (5, 4)[i])
         assert (
             t.requested_bandwidth
             == t.reserved_bandwidth
@@ -663,7 +663,7 @@ def test_mesh_plan_wide_design(count, reserving):
 
 
 @pytest.mark.parametrize("offer", [0, 3])
-def test_t2_publication_keeps_the_slot_of_a_head_without_capacity(offer):
+def test_t2_publication_keeps_a_head_without_capacity(offer):
     g, ids = graph(3, [(0, 2, 5, 1), (1, 2, 5, 3)])
     route = core.CentralizedTE(
         source_allocation=core.SourceAllocation.EQUAL, tunnel_count=core.TunnelCount(1)
@@ -682,14 +682,13 @@ def test_t2_publication_keeps_the_slot_of_a_head_without_capacity(offer):
     row = p.rows[0]
     assert row.admitted == offer
     assert row.program is not None and row.plan is not None
-    # The tunnel of head 0 is down, but one without demand finds a path without capacity.
-    up = offer == 0
+    # The free choice of the source plans all for head 1. A tunnel for nothing needs no capacity.
     assert [
         (t.entry_id, t.head, t.edges, t.planned_bandwidth) for t in row.program.tunnels
-    ] == [(0, 0, (ids[0],) if up else None, 0), (1, 1, (ids[1],), offer // 2)]
+    ] == [(0, 0, (ids[0],), 0), (1, 1, (ids[1],), offer)]
     assert [
         (h.head, h.design_demand, h.tunnels_up, h.bandwidth) for h in row.plan.by_head
-    ] == [(0, (offer + 1) // 2, int(up), 0), (1, offer // 2, 1, offer // 2)]
+    ] == [(0, 0, 1, 0), (1, offer, 1, offer)]
     assert [(t.entry_id, t.delivered) for t in row.by_tunnel] == [(0, 0), (1, offer)]
     # The set itself injects equally, and head 0 carries nothing.
     assert row.plan.max_lossless_offer == 0

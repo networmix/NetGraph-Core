@@ -76,13 +76,18 @@ def test_same_component_is_solved_once_and_unchanged_tunnel_follows_control():
 
 
 def test_up_to_scores_disconnected_components_together():
-    g = ngc.Graph(4, [0, 0, 2, 2, 2], [1, 1, 3, 3, 3], [4, 4, 2, 2, 2], [1] * 5, 1.0)
-    pairs = sets(g, [(0, 1), (2, 3)], 3, True)
-    a = batch(g, [(pairs[:1], [0, 0, 9])])
-    ab = batch(g, [(pairs, [0, 0, 9, 1, 1, 6])])
-    assert read(a, 0)[0] == [8]
-    assert read(ab, 0)[0] == [7, 6]
-    assert ab.tunnels[:, 3].tolist() == [3, 3, 1, 2, 2, 2]
+    capacities = [8, 4, 4, 8, 1, 4]
+    g = ngc.Graph(4, [0] * 3 + [2] * 3, [1] * 3 + [3] * 3, capacities, [1] * 6, 1.0)
+    pairs = sets(g, [(0, 1), (2, 3)], 4, True)
+    planned = [
+        batch(g, [(chosen, rows)]).tunnels[:, 3]
+        for chosen, rows in (
+            (pairs[:1], [0, 0, 14]),
+            (pairs[1:], [0, 0, 17]),
+            (pairs, [0, 0, 14, 1, 1, 17]),
+        )
+    ]
+    assert [sum(units) for units in planned] == [14, 12, 25]
 
 
 def test_shortage_can_drop_marks_in_another_component():
@@ -309,7 +314,7 @@ def test_two_failing_components_keep_the_same_first_diagnostic():
         (h + b, t + b) for b in (7, 0) for h, t in [(4, 5), (2, 0), (0, 5), (5, 3)]
     ]
     p = [
-        (sets(g, pairs), [x for i, n in enumerate([1, 4, 9, 6] * 2) for x in (i, 0, n)])
+        (sets(g, pairs), [x for i, n in enumerate([1, 4, 0, 6] * 2) for x in (i, 0, n)])
     ]
     cases = ([0] * 4, [], [1, 0, 2, 7, 3, 0, 3, 7], [], [], [])
 

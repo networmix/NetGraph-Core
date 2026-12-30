@@ -825,7 +825,7 @@ def test_last_resort_two_links(mode):
         assert r.call_delivered == sum(expected)
         assert r.call_undelivered == 8 - sum(expected)
         assert sorted(t.path_cost for t in r.program.tunnels if t.edges) == (
-            [2]
+            ([2, 2] if mode == "counted" else [2])
             if mask is not None
             else [1, 2]
             if marks is not None

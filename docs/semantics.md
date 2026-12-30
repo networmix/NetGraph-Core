@@ -1933,7 +1933,9 @@ cycle. The error means that the
 iteration found no answer, not that none exists.
 
 An answer inside a cycle is the state that these rounds reach from nothing carried, and another
-steady state can exist. Let X carry 3 units, Y 2 and Z 1, and let three tunnels bring 3 units over Y,
+steady state can exist. Links share by whole units, so the order of the tunnels or claims decides ties,
+and in a cycle a tie can decide more than one unit. In rare cases one order has an answer and another
+raises the error. The error is therefore never replaced by a guess: what such a cycle loses is unknown. Let X carry 3 units, Y 2 and Z 1, and let three tunnels bring 3 units over Y,
 Z, X, 1 over Z, Y, X and 3 over X, Z, Y, with ties decided in this order. The rounds end where
 nothing is delivered. If the first tunnel delivers 1 unit, that state repeats itself as well.
 
@@ -2077,7 +2079,8 @@ ascending node ID lays its next tunnel. The controller remembers what is left of
 
 An earlier tunnel is never moved, so the result can be less than the network could carry with other
 paths. Several [LSP sets](#shared-lsp-sets) of one priority are laid in the same way, on one common
-remainder.
+remainder. If not everything fits, the controller first [shares the room](#sharing-the-room) and lays
+the tunnels for the shares.
 
 ```python
 g = graph(4, [(0, 1, 4, 1), (0, 2, 10, 1), (1, 3, 4, 1), (2, 3, 10, 1)])
@@ -2091,19 +2094,20 @@ print([row.assigned for row in r.by_tunnel], r.call_delivered, r.call_edge_drops
 ```
 
 ```text
-[((0, 2), 4), ((1, 3), 4), ((1, 3), 4), ((1, 3), 2)]
+[((0, 2), 4), ((1, 3), 4), ((1, 3), 3), ((1, 3), 3)]
 (HeadPlan(head=0, tunnel_count=4, tunnels_up=4, bandwidth=14),) 14
 [4, 4, 4, 4] 14 [(1, 2)]
 ```
 
-One head has four tunnels and two branches of capacity 4 and 10 for a design of 16, so each share is
-4. The first tunnel fills the narrow branch, and two more take the wide one. The last finds 2 units
-there and is planned with 2. The head still divides its traffic equally among its tunnels: the wide
-branch gets 12 units and drops 2.
+One head has four tunnels and two branches of capacity 4 and 10 for a design of 16. Only 14 units have
+room, so the tunnels are laid for 14: two for 4 and two for 3. The first fills the narrow branch and
+the others the wide one. The head still sends all 16 units and divides them equally among its tunnels:
+the wide branch gets 12 units and drops 2.
 
 **When less fits than is asked.** The plan shows the shortage. In `by_head`, `bandwidth` is what the
 tunnels of a head are planned with together, and it is less than its `design_demand` if some share
-did not fit. This alone is not a loss: the head sends its whole traffic over the tunnels that are up,
+did not fit. `design_demand` stays what was asked, also where the tunnels were laid for a smaller
+share. This alone is not a loss: the head sends its whole traffic over the tunnels that are up,
 and links lose only what exceeds their capacity. If no tunnel of a head with a positive design gets
 a unit, all of them are down, the head keeps its share of the offer and loses it.
 
@@ -2282,12 +2286,40 @@ for mask in (None, sup.eligibility(excluded_edges=[1])):
 
 ```text
 [((0,), 5), ((1,), 5)] 10
-[((0,), 5), ((0,), 1)] 6
+[((0,), 3), ((0,), 3)] 6
 ```
 
 The support contains the two cheap links. Each gets one tunnel, and when the second link is
 excluded, both tunnels use the first. The third link is never used, although it has the most
 capacity.
+
+<a id="sharing-the-room"></a>
+**Sharing the room.** The tunnels are first laid for all that is asked. If everything fits, this is
+the result. Otherwise the order of the turns would decide who gets the room, so the controller shares
+it before it lays any tunnel. All demands of the priority take part: every head of a set with its
+design, and every claim that can use several sets.
+
+1. All of them grow at the same time, each in proportion to what it asks, on the cheapest path that is
+   still open. Paths of equal cost, and sets of a claim that are equally cheap, get equal parts.
+2. A link that is full closes for all. Those that used it go on over their next cheapest path.
+3. A demand ends when it has all that it asks for or no path is left. A head gets no more in a set than
+   its N tunnels could carry over its widest path.
+4. The shares are rounded down to whole units. The units left over go out in turns of one unit as in
+   [`place_priority`](#placing-one-controlled-priority), at most one for each share.
+
+The tunnels are then laid for the shares by the rules above. With `up_to`, the counts are found for the
+same shares. A tunnel of a reduced share that gets no whole unit stays down.
+
+The shares do not depend on node IDs or ranks, except for the last unit of a share. The layout still
+does: tunnels are whole, and if two of them fit on a link one at a time, the first in turn gets it.
+With few tunnels this can move much more than one unit. More tunnels make the parts smaller.
+
+The controller does not look ahead. Let P go to T1 at low cost or to T2 at high cost and Q only to T1,
+with 10 units each and links of 10. P and Q share the cheap link, and the shares are 10 and 5. If P
+moved away, both could have 10. Nor is a second layout kept because it would deliver more.
+
+An unlimited design has no share. If one head of a call has such a design, all tunnels are laid in
+turn without sharing. Tunnels that are already laid, in a `Pinned` set, take no part either.
 
 **Which links form a tunnel.** If several paths remain equal, the one with fewer links is used, and
 then the one with the smallest sequence of EdgeIds. Parallel links of equal cost are thus used in the
@@ -2331,8 +2363,8 @@ graph and two capacity budgets and does not use a ledger.
 
     Claim(sources, destinations, offer, routing, *, eligibility=None, lsp_sets=None,
           synthetic_ingress=())
-    place_priority(graph, claims, *, lsp_sets=None, designs=None, service=None, reservable=None,
-                   plannable=None, outputs=None)
+    place_priority(graph, claims, *, lsp_sets=None, service=None, reservable=None, plannable=None,
+                   outputs=None)
 
 `claims` maps a rank, which is a nonnegative integer, to each `Claim`. A claim has a finite offer
 and a routing model, which is passed directly without a `FlowPolicyConfig`, since a priority is
@@ -2392,11 +2424,10 @@ to the ranks of the sets it uses. The destination of a set must be a destination
 claims. A set avoids everything that it or any of its members excludes, so use separate sets for
 claims with incompatible restrictions.
 
-The sets are planned in rank order. The design demand of a set is the sum of the offers that may use
-it. For a T2 set, `designs` can give another demand to plan for, by the rank of the set: units, or
-infinity for as much as fits. This serves claims that may use several sets, because each of these
-sets would otherwise be planned for the whole offer. A T1 set without demand gets no tunnels,
-and the tunnels of a T2 set are then laid with nothing.
+The sets are planned in rank order. The design demand of a T1 set is the sum of the offers that may use
+it. A T2 set is planned for the offers of the claims that can use only this set from a source, and for
+its part of the offers that have a choice. A T1 set without demand gets no tunnels, and the tunnels of a
+T2 set are then laid with nothing.
 
 - **T1 sets** hold only the traffic that their tunnels actually carry. The planned width only
   selects the paths. If the requested width does not fit beside the other sets, a set can plan the
@@ -2405,8 +2436,9 @@ and the tunnels of a T2 set are then laid with nothing.
   but only the load is held.
 - **T2 sets** hold nothing and are [laid together](#t2-tunnels-of-a-controller): in each round,
   every head of every set lays its next tunnel, by the rank of the set and then the node ID, on what
-  all tunnels before it have left. The `max_lossless_offer` of a plan refers to the capacity at the
-  start of the priority.
+  all tunnels before it have left. If not everything fits, or a claim can choose between sets, the
+  room is [shared among the claims](#sharing-the-room) first. The `max_lossless_offer` of a plan refers
+  to the capacity at the start of the priority.
 - **Pinned sets** have tunnels that were laid before: `LspSet(sources, destinations,
   Pinned(program))`. They take no design and have no plan in the result. The `planned_bandwidth` of
   their tunnels is taken from `plannable` before the T2 sets are laid. A head must give its tunnels
@@ -2432,9 +2464,32 @@ print([row.edge_flows.tolist() for row in p.rows.values()], p.plannable.tolist()
 
 The second set finds 1 unit left on the cheap link and takes the other.
 
-`place_lsp_sets(graph, lsp_sets, designs, *, service=None, plannable=None)` lays the T2 sets of one
-priority without claims. `designs` has an entry for every set. The result maps each rank in `sets` to
-the `program` and `plan` of the set, and has the remaining `plannable`.
+If the room had to be shared, the claims first take their turns only up to their shares, and a claim
+with several sets only up to its share of each. What is left then goes out in the usual turns. In the
+next example, one claim of 12 can go to node 1 or, at a higher cost, to node 2, and another of 12 only
+to node 1:
+
+```python
+g = graph(3, [(0, 1, 12, 1), (0, 2, 12, 3)])
+sets = {0: ngc.LspSet(0, 1, one), 1: ngc.LspSet(0, 2, one)}
+claims = {0: ngc.Claim(0, [1, 2], 12, ngc.ShortestPaths(), lsp_sets={0: [0, 1]}),
+          1: ngc.Claim(0, 1, 12, ngc.ShortestPaths(), lsp_sets={0: [0]})}
+p = ngc.place_priority(g, claims, lsp_sets=sets, outputs=ngc.OutputOptions(edge_flows=True))
+print([row.edge_flows.tolist() for row in p.rows.values()])
+```
+
+```text
+[[6, 6], [6, 0]]
+```
+
+Both take 6 units of the first link. Then it is full, and the first claim goes on over the second.
+
+`place_lsp_sets(graph, lsp_sets, designs, *, service=None, plannable=None, choices=())` lays the T2 sets
+of one priority without claims. `designs` has an entry for every set. The result maps each rank in
+`sets` to the `program` and `plan` of the set, and has the remaining `plannable`. `choices` holds demands
+that can use several sets, as pairs of an offer and the ranks. `divisions` of the result says for each
+of them what its head sends over each set. These numbers add up to the whole offer: what has no room is
+divided equally among the sets that can be reached, and links lose it.
 
 The units that a source sends into a set are numbered from zero, claim after claim in rank order, and
 unit `x` takes the usable tunnel at position `x mod n` of the `n` that the source has, in the order of

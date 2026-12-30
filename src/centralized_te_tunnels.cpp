@@ -42,6 +42,10 @@
   most 1 + sum(limit - 1) layouts. The result is the layout with the most planned bandwidth in total,
   then the least on marked edges, then the fewest tunnels, then the earliest.
 
+  Sharing: if some design does not fit in the end, or a claim can go to several pairs, the room is
+  first shared among all claims in proportion to what they ask (share_room.cpp), and all of the above
+  is done for the shares. So names decide only what cannot be divided.
+
   Marks: if a pair is short, the same is computed without marks, and that layout wins if it plans
   more in total.
 
@@ -386,6 +390,11 @@ Attempt lay(const Graph& g, PathSearch& search, std::span<const TunnelPair> pair
       TunnelSetupResult t;
       t.local_index = static_cast<std::int32_t>(j);
       t.planned = share;
+      if (share == 0 && pair.rationed) {
+        t.status = TunnelStatus::InsufficientBandwidth;
+        to.tunnels.push_back(std::move(t));
+        continue;
+      }
       std::optional<FoundPath> path;
       const bool same = before.share == share;
       if (same && !before.shrunk && !pair.prefer_headroom && fits(to.tunnels[before.slot].edges, share)) {
@@ -489,17 +498,69 @@ Attempt grow(const Graph& g, PathSearch& search, std::span<const TunnelPair> pai
 
 } // namespace
 
+// Some node cannot send or receive what the pairs ask of it, so no layout holds every design.
+static bool exceeds_a_node(const Graph& g, std::span<const TunnelPair> pairs, std::span<const Amount> free) {
+  const auto n = static_cast<std::size_t>(g.num_nodes());
+  std::vector<U128> out(n), in(n), asked_out(n), asked_in(n);
+  for (std::size_t e = 0; e < free.size(); ++e) {
+    auto& from = out[static_cast<std::size_t>(g.edge_sources()[e])];
+    auto& to = in[static_cast<std::size_t>(g.edge_destinations()[e])];
+    from = add(from, wide_units(free[e]));
+    to = add(to, wide_units(free[e]));
+  }
+  for (const auto& pair : pairs) {
+    if (!pair.design) return false;
+    auto& from = asked_out[static_cast<std::size_t>(pair.head)];
+    from = add(from, *pair.design);
+    if (pair.destinations.size() != 1) continue;
+    auto& to = asked_in[static_cast<std::size_t>(pair.destinations.front())];
+    to = add(to, *pair.design);
+  }
+  for (std::size_t v = 0; v < n; ++v) if (asked_out[v] > out[v] || asked_in[v] > in[v]) return true;
+  return false;
+}
+
 T2Layout t2_layout(const Graph& g, std::span<const TunnelPair> pairs, std::span<const Amount> free,
-                   const EarlierLayout* earlier, TunnelDistances distances) {
+                   const EarlierLayout* earlier, TunnelDistances distances, std::span<const RoomClaim> choices) {
   if (pairs.empty()) return {{}, {free.begin(), free.end()}};
   PathSearch search(g, distances);
   const bool marks = std::ranges::any_of(pairs, [](const TunnelPair& p) { return p.last_resort != nullptr; });
-  auto chosen = grow(g, search, pairs, free, marks, earlier);
-  if (marks && std::ranges::any_of(chosen.shortages, &Shortage::short_of_design)) {
-    auto ordinary = grow(g, search, pairs, free, false);
-    if (ordinary.planned > chosen.planned) chosen = std::move(ordinary);
+  const auto choose = [&](std::span<const TunnelPair> laid, const EarlierLayout* before) {
+    auto chosen = grow(g, search, laid, free, marks, before);
+    if (marks && std::ranges::any_of(chosen.shortages, &Shortage::short_of_design)) {
+      auto ordinary = grow(g, search, laid, free, false);
+      if (ordinary.planned > chosen.planned) chosen = std::move(ordinary);
+    }
+    return chosen;
+  };
+  if (choices.empty() && !exceeds_a_node(g, pairs, free)) {
+    auto chosen = choose(pairs, earlier);
+    if (std::ranges::none_of(chosen.shortages, &Shortage::short_of_design) ||
+        std::ranges::any_of(pairs, [](const TunnelPair& p) { return !p.design; })) return std::move(chosen.layout);
   }
-  return std::move(chosen.layout);
+  std::vector<RoomClaim> claims;
+  claims.reserve(pairs.size() + choices.size());
+  for (std::size_t i = 0; i < pairs.size(); ++i) claims.push_back({*pairs[i].design, {i}});
+  claims.insert(claims.end(), choices.begin(), choices.end());
+  auto shares = share_room(g, pairs, free, claims);
+  std::vector<TunnelPair> rationed(pairs.begin(), pairs.end());
+  std::vector<std::uint8_t> less(pairs.size(), 0);
+  for (auto& pair : rationed) pair.design = U128 {};
+  for (std::size_t c = 0; c < claims.size(); ++c) {
+    U128 sum {};
+    for (std::size_t k = 0; k < claims[c].pairs.size(); ++k) {
+      auto& design = *rationed[claims[c].pairs[k]].design;
+      design = add(design, wide_units(shares.units[c][k]));
+      sum = add(sum, wide_units(shares.units[c][k]));
+    }
+    if (sum < claims[c].ask) for (auto i : claims[c].pairs) less[i] = 1;
+  }
+  for (std::size_t i = 0; i < pairs.size(); ++i) {
+    rationed[i].rationed = less[i] != 0 && (shares.closed[i] != 0 || *rationed[i].design > U128 {});
+  }
+  auto layout = choose(rationed, nullptr).layout;
+  layout.shares = std::move(shares);
+  return layout;
 }
 
 } // namespace netgraph::core::detail

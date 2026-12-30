@@ -124,13 +124,166 @@ def test_two_sets_share_what_is_left():
 
 @pytest.mark.parametrize(
     ("demand", "count", "planned"),
-    [(14, 1, [10]), (24, 2, [10, 10]), (19, 3, [7, 6, 4]), (24, 8, [3] * 6 + [1, 1])],
+    [
+        (14, 1, [10]),
+        (24, 2, [10, 10]),
+        (19, 3, [7, 6, 4]),
+        (24, 8, [3] * 4 + [2] * 3 + [1]),
+    ],
 )
 def test_a_share_that_does_not_fit_is_planned_smaller(demand, count, planned):
     g, edges = lines((10, 1), (10, 2))
     got, want = check(g, edges, [Pair(0, 1, demand, count)])
     assert [units for units, _ in laid(got.rows[0].program)] == planned
     assert want.planned(0) == sum(planned)
+
+
+@pytest.mark.parametrize(
+    ("capacity", "demands", "shares"),
+    [
+        (10, (10, 10), [5, 5]),
+        (9, (10, 10), [5, 4]),
+        (10, (30, 10), [8, 2]),
+        (10, (10, 30), [3, 7]),
+        (12, (4, 30, 30), [1, 6, 5]),
+        (2, (5, 5, 5), [1, 1, 0]),
+    ],
+)
+@pytest.mark.parametrize(("count", "up_to"), [(1, False), (4, False), (16, True)])
+def test_a_full_link_is_shared_in_proportion(capacity, demands, shares, count, up_to):
+    """The order decides only about the last unit of a share."""
+    g, edges = lines((capacity, 1))
+    pairs = [Pair(0, 1, demand, count, up_to) for demand in demands]
+    got, want = check(g, edges, pairs)
+    assert [want.planned(i) for i in range(len(pairs))] == shares
+    assert [row.admitted for row in got.rows.values()] == shares
+
+
+def test_a_share_goes_on_over_the_next_path():
+    """Two demands of 8 over links of 10 and 6: together they fit, in either order."""
+    g, edges = lines((10, 1), (6, 3))
+    for count, planned in ((1, [8, 6]), (16, [8, 8])):
+        _, want = check(g, edges, [Pair(0, 1, 8, count, count > 1)] * 2)
+        assert [want.planned(i) for i in range(2)] == planned
+
+
+def test_small_demands_fill_every_path():
+    """A hundred claims of one unit on links of 50 and 30: whole units fill both links."""
+    g, edges = lines((50, 1), (30, 2))
+    pairs = [Pair(0, 1, 1, 1)] * 100
+    _, want = check(g, edges, pairs)
+    assert [want.planned(i) for i in range(100)] == [1] * 80 + [0] * 20
+
+
+def choose(g, edges, pairs, singles, choices, service=None):
+    """Claims with one set, and claims with several sets, over the sets of all pairs."""
+    sets = {
+        i: ngc.LspSet(
+            pair.head,
+            pair.tail,
+            routing(g, pair),
+            eligibility=g.eligibility(excluded_edges=sorted(pair.banned)),
+        )
+        for i, pair in enumerate(pairs)
+    }
+    claims = {}
+    asked = [(units, [i]) for i, units in enumerate(singles)] + choices
+    for c, (units, ranks) in enumerate(asked):
+        claims[c] = ngc.Claim(
+            pairs[ranks[0]].head,
+            sorted({pairs[i].tail for i in ranks}),
+            units,
+            ngc.ShortestPaths(),
+            lsp_sets={pairs[ranks[0]].head: ranks},
+        )
+    placed = ngc.place_priority(
+        g, claims, lsp_sets=sets, service=service, outputs=SETUP
+    )
+    alone = ngc.place_lsp_sets(
+        g, sets, dict(enumerate(singles)), plannable=service, choices=choices
+    )
+    return placed, alone
+
+
+def test_a_choice_avoids_the_link_that_others_need():
+    """A link of 10 leads to A and B, and C has a link of its own. The claim on any of the
+    three goes half to C when the shared link is full."""
+    g, edges = graph(5, [(0, 1, 10, 1), (1, 2, 99, 1), (1, 3, 99, 1), (0, 4, 10, 2)])
+    pairs = [Pair(0, tail, 0, 4) for tail in (2, 3, 4)]
+    placed, alone = choose(g, edges, pairs, [0, 0, 0], [(20, [0, 1, 2])])
+    assert placed.rows[3].admitted == 20
+    assert alone.divisions == ((5, 5, 10),)
+
+
+def test_admission_keeps_the_share_of_a_claim_at_a_tail():
+    """P may use A or B and Q only A. The sums at A alone would let P take 10 there."""
+    g, edges = graph(3, [(0, 1, 12, 1), (0, 2, 12, 3)])
+    pairs = [Pair(0, tail, 0, 1) for tail in (1, 2)]
+    for first in (0, 1):
+        sets = {i: ngc.LspSet(0, p.tail, routing(g, p)) for i, p in enumerate(pairs)}
+        p = ngc.Claim(0, [1, 2], 12, ngc.ShortestPaths(), lsp_sets={0: [0, 1]})
+        q = ngc.Claim(0, 1, 12, ngc.ShortestPaths(), lsp_sets={0: [0]})
+        got = ngc.place_priority(g, {first: p, 1 - first: q}, lsp_sets=sets)
+        assert (got.rows[first].admitted, got.rows[1 - first].admitted) == (12, 6)
+
+
+def test_equal_tails_share_a_branch_equally():
+    """T1 and "T2 or T3" ask 10 each over a common link of 10, in either order."""
+    g, edges = graph(5, [(0, 1, 10, 1), (1, 2, 99, 1), (1, 3, 99, 1), (1, 4, 99, 1)])
+    for tails in ((2, 3, 4), (4, 2, 3)):
+        pairs = [Pair(0, tail, 0, 1) for tail in tails]
+        placed, alone = choose(g, edges, pairs, [10, 0, 0], [(10, [1, 2])])
+        assert [r.admitted for r in placed.rows.values()] == [5, 0, 0, 5]
+        plans = [s.plan.total_planned_bandwidth for s in alone.sets.values()]
+        assert plans == [5, 3, 2]
+        # Under no admission control the head sends everything, in proportion to the plan.
+        assert alone.divisions == ((6, 4),)
+
+
+def test_a_marked_tail_gets_nothing_while_others_have_room():
+    """Without a share, the tunnel to the drained tail stays up."""
+    g, edges = graph(3, [(0, 1, 5, 1), (0, 2, 5, 1)])
+    pairs = [Pair(0, tail, 0, 1, marked=frozenset({0})) for tail in (1, 2)]
+    for asked, division in ((5, (0, 5)), (8, (3, 5))):
+        _, alone = choose(g, edges, pairs, [0, 0], [(asked, [0, 1])])
+        assert alone.divisions == (division,)
+        tunnels = [s.program.tunnels[0] for s in alone.sets.values()]
+        assert [t.status for t in tunnels] == [ngc.TunnelStatus.UP] * 2
+
+
+@pytest.mark.parametrize("start", range(0, 1000, 200))
+def test_random_choices_match_the_reference(start):
+    for seed in range(start, start + 200):
+        rng = random.Random(seed)
+        g, edges, pairs, service = drawn(rng)
+        pairs = [p for p in pairs if oracle.simple_paths(edges, p)]
+        singles = [p.demand if rng.random() < 0.6 else 0 for p in pairs]
+        by_head = {}
+        for i, pair in enumerate(pairs):
+            by_head.setdefault(pair.head, []).append(i)
+        choices = [
+            (
+                rng.randrange(0, 15),
+                sorted(rng.sample(options, rng.randint(2, len(options)))),
+            )
+            for options in by_head.values()
+            if len(options) > 1
+            for _ in range(rng.randint(1, 2))
+        ]
+        if not choices:
+            continue
+        placed, alone = choose(g, edges, pairs, singles, choices, service)
+        want = oracle.place(
+            edges,
+            service,
+            [replace(p, demand=units) for p, units in zip(pairs, singles, strict=True)],
+            choices,
+        )
+        for i in range(len(pairs)):
+            assert laid(alone.sets[i].program) == expected(want, i), seed
+        assert alone.plannable.tolist() == placed.plannable.tolist() == want.left, seed
+        for (units, _), row in zip(choices, alone.divisions, strict=True):
+            assert sum(row) == units, seed
 
 
 @pytest.mark.parametrize(
@@ -295,59 +448,53 @@ def test_what_a_plan_leaves_is_not_what_traffic_leaves():
     assert after.rows[0].admitted == 5
 
 
-def claimed(designs=None):
-    """Two sets on one link of 10, for the claims 8 and 2, and their plans."""
-    g, _ = graph(4, [(0, 1, 10, 1), (1, 2, 9, 1), (1, 3, 9, 1)])
-    te = ngc.CentralizedTE(source_allocation=EQUAL, tunnel_count=ngc.TunnelCount(1))
-    result = ngc.place_priority(
-        g,
-        {
-            i: ngc.Claim(0, i + 2, offer, ngc.ShortestPaths(), lsp_sets={0: [i]})
-            for i, offer in enumerate((8, 2))
-        },
-        lsp_sets={i: ngc.LspSet(0, i + 2, te) for i in range(2)},
-        outputs=ngc.OutputOptions(program=True),
-        **({} if designs is None else {"designs": designs}),
-    )
-    return [
-        (p.design_demand, p.total_planned_bandwidth)
-        for p in dict(result.lsp_plans).values()
-    ]
-
-
-def test_a_design_replaces_the_sum_of_the_offers():
-    assert claimed() == claimed({}) == [(8, 8), (2, 2)]
-    assert claimed({0: 3}) == [(3, 3), (2, 2)]
-    # Set 0 takes all that is left, and set 1 gets the rest.
-    assert claimed({0: float("inf")}) == [(float("inf"), 9), (2, 1)]
-
-
 def test_designs_are_checked():
+    g, _ = graph(2, [(0, 1, 10, 1)])
+    te = ngc.CentralizedTE(source_allocation=EQUAL, tunnel_count=ngc.TunnelCount(1))
+    planned = {0: ngc.LspSet(0, 1, te)}
+    with pytest.raises(ValueError, match="every LSP set needs a design"):
+        ngc.place_lsp_sets(g, planned, {})
     with pytest.raises(ValueError, match="a design must name an LSP set"):
-        claimed({2: 1})
+        ngc.place_lsp_sets(g, planned, {2: 1})
     with pytest.raises(
         ValueError, match=re.escape("design must be an integer in [0, 2^62)")
     ):
-        claimed({0: -1})
-    g, _ = graph(2, [(0, 1, 10, 1)])
+        ngc.place_lsp_sets(g, planned, {0: -1})
     own = {0: ngc.LspSet(0, 1, ngc.DistributedTE(ngc.TunnelCount(1)))}
     with pytest.raises(ValueError, match="only a set of CentralizedTE takes a design"):
-        ngc.place_priority(g, {}, lsp_sets=own, designs={0: 1})
-    planned = {
-        0: ngc.LspSet(
-            0,
-            1,
-            ngc.CentralizedTE(source_allocation=EQUAL, tunnel_count=ngc.TunnelCount(1)),
-        )
-    }
-    with pytest.raises(ValueError, match="every LSP set needs a design"):
-        ngc.place_lsp_sets(g, planned, {})
+        ngc.place_lsp_sets(g, own, {0: 1})
+
+
+def test_choices_are_checked():
+    g, _ = graph(3, [(0, 2, 10, 1), (1, 2, 10, 1)])
+    te = ngc.CentralizedTE(source_allocation=EQUAL, tunnel_count=ngc.TunnelCount(1))
+
+    def lay(choice, heads=0, design=0):
+        sets = {4: ngc.LspSet(heads, 2, te)}
+        return ngc.place_lsp_sets(g, sets, {4: design}, choices=[choice])
+
+    assert lay((3, [4])).divisions == ((3,),)
+    for choice, message in [
+        ((3, []), "a choice needs an LSP set"),
+        ((3, [5]), "a choice must name an LSP set"),
+        ((3, [4, 4]), "a choice must name each LSP set once"),
+    ]:
+        with pytest.raises(ValueError, match=message):
+            lay(choice)
+    with pytest.raises(ValueError, match="need one head each"):
+        lay((3, [4]), heads=[0, 1])
+    with pytest.raises(ValueError, match="cannot stand beside choices"):
+        lay((3, [4]), design=INF)
+    with pytest.raises(TypeError, match=re.escape("pairs (offer, ranks)")):
+        lay(3)
 
 
 def test_laid_tunnels_are_shared_like_new_ones():
-    """Claims get the same over the tunnels of a set and over the same ones pinned."""
+    """Claims get the same over the tunnels of a set and over the same ones pinned, if the plans
+    had room for all. Pinned tunnels know nothing of the shares that others were laid for."""
     outputs = ngc.OutputOptions(edge_flows=True, program=True)
-    for seed in range(300):
+    compared = 0
+    for seed in range(800):
         rng = random.Random(seed)
         nodes = rng.randint(3, 5)
         links = [
@@ -392,6 +539,11 @@ def test_laid_tunnels_are_shared_like_new_ones():
             )
 
         new, expected = outcome(planned)
+        if any(
+            p.total_planned_bandwidth < p.design_demand for p in new.lsp_plans.values()
+        ):
+            continue
+        compared += 1
         pinned = {
             i: ngc.LspSet(*pair, ngc.Pinned(new.lsp_programs[i]))
             for i, pair in enumerate(ends)
