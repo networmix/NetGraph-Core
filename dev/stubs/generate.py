@@ -517,7 +517,11 @@ def build_stub(raw: str, pkg) -> str:
                 and not (
                     isinstance(n, ast.AnnAssign)
                     and isinstance(n.target, ast.Name)
-                    and is_private(n.target.id)
+                    and (
+                        is_private(n.target.id)
+                        # Python 3.14 keeps assigned annotations under this name.
+                        or n.target.id == "__annotations_cache__"
+                    )
                 )
             ]
             node.body = apply_overrides(
@@ -526,9 +530,7 @@ def build_stub(raw: str, pkg) -> str:
             # Stubgen omits instance fields on native exceptions.
             runtime = getattr(pkg, name)
             if issubclass(runtime, BaseException):
-                for field, annotation in (
-                    vars(runtime).get("__annotations__", {}).items()
-                ):
+                for field, annotation in inspect.get_annotations(runtime).items():
                     node.body.extend(ast.parse(f"{field}: {annotation}").body)
             add_markers(node, overrides, used)
             classes[name] = node
