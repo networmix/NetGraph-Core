@@ -24,8 +24,9 @@ NetGraph-Core needs Python 3.11 or later and installs NumPy with it.
 python -m pip install netgraph-core
 ```
 
-If there is no prebuilt wheel for your platform, pip builds the library from
-source, which requires a C++20 compiler and CMake 3.23 or later.
+Pip can install a prebuilt wheel without a C++ toolchain. If there is no wheel
+for your platform, pip builds the library from source, which requires a C++20
+compiler and CMake 3.23 or later.
 
 ## Quick Start
 
