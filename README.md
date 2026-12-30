@@ -10,8 +10,10 @@ whole units, so what is delivered, refused and lost always adds up exactly.
 The library is the calculation engine of
 [NetGraph](https://github.com/networmix/NetGraph/blob/v0.30.0/README.md). Use it
 directly when your program already has the network as arrays of nodes and links.
-To describe a topology and its failures in YAML, use NetGraph itself, and to run
-batches of scenarios and compare their results, use
+For a topology and failures described in the YAML format of
+[NetLab-Model](https://github.com/networmix/NetLab-Model/blob/v0.5.0/README.md),
+use NetGraph to answer the questions in the file. To run batches of scenarios
+and compare their results, use
 [NetLab](https://github.com/networmix/NetLab/blob/v0.12.0/README.md).
 
 ## Installation
@@ -129,6 +131,8 @@ run. These sections are good places to continue:
 - [Failure studies](https://github.com/networmix/NetGraph-Core/blob/v0.16.0/docs/semantics.md#failure-studies)
   show how to model a failed network before its routers react, when only some of
   them react, and after routing has converged.
+- [A batch of placements](https://github.com/networmix/NetGraph-Core/blob/v0.16.0/docs/semantics.md#a-batch-of-placements)
+  shows how to place the same demands under many failures in one call.
 
 Python signatures are in the
 [type stub](https://github.com/networmix/NetGraph-Core/blob/v0.16.0/python/netgraph_core/__init__.pyi),

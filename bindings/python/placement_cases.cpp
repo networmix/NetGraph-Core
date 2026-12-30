@@ -176,7 +176,9 @@ CaseColumns columns(const CaseBatch& batch, std::size_t width) {
 }  // namespace
 
 void register_placement_cases(py::module_& m) {
-  py::class_<CaseColumns>(m, "CaseColumns", "Read-only matrices and failed cases of a placement batch.")
+  py::class_<CaseColumns>(m, "CaseColumns", "Results of place_cases. Each row of index locates the four readings of one case in values.\n"
+      "A value of -2 reuses the control's reading and -1 means unavailable. totals gives amounts\n"
+      "by scope and overall. failures records cases where forwarding did not converge.")
       .def_readonly("values", &CaseColumns::values)
       .def_readonly("drops", &CaseColumns::drops)
       .def_readonly("index", &CaseColumns::index)
@@ -215,9 +217,10 @@ void register_placement_cases(py::module_& m) {
         return native_call([&] { return lay_lsp_parts(tasks); });
       },
       py::arg("parts"),
-      "Lay a round of independent controller parts. Each part supplies a graph and priorities.\n"
-      "Each priority gives sets, offers and flat (edge, older non-mesh load) pairs.\n"
-      "Returns live paths by part and set in concatenated priority order.");
+      "Plans tunnels for independent controllers. Each part supplies a graph and priorities.\n"
+      "Each priority gives sets, offers and flat (edge, units) pairs for the cumulative load\n"
+      "outside the meshes from higher priorities. Returns working paths by part and by set\n"
+      "in concatenated priority order.");
   m.def(
       "place_cases",
       [](const std::shared_ptr<Graph>& graph, const py::sequence& priorities, const py::tuple& cases,
@@ -245,11 +248,14 @@ void register_placement_cases(py::module_& m) {
       py::arg("graph").none(false), py::arg("priorities"), py::arg("cases"), py::kw_only(), py::arg("order"),
       py::arg("loads") = py::none(), py::arg("paths") = false,
       py::arg("costs") = false, py::arg("workers") = 1,
-      "Place single-ended priorities under failures and share overloaded links.\n"
-      "Each priority is (sets, flat set/scope/units triples) for controller LSPs or\n"
-      "(None, flat source/destination/scope/units groups) for ECMP. Use 'controlled' instead\n"
-      "of None for an all-controlled centralized TE batch. Cases contain controls,\n"
-      "flat (case, index) pairs for nodes, edges, marks and excused nodes, then flat capacity\n"
-      "triples (case, edge, units). See docs/semantics.md for output columns and selection.");
+      "Places priorities under many failures. Each demand has one source and one destination.\n"
+      "Give (sets, flat set/scope/units triples) for controller LSPs or (None, flat groups of\n"
+      "source/destination/scope/units) for ECMP. Both send the full offers. For lossless\n"
+      "centralized TE, use 'controlled' in place of None at every priority.\n"
+      "\n"
+      "cases holds controls, flat (case, index) pairs for failed nodes, failed edges, last-resort\n"
+      "edges and excused nodes, then flat (case, edge, remaining capacity) triples. order ranks\n"
+      "edges to break ties for the highest utilization. See docs/semantics.md for the CaseColumns\n"
+      "result and how to select loads, paths and costs.");
 }
 }  // namespace netgraph::core::bindings

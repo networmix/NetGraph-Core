@@ -90,9 +90,9 @@ void register_forwarding_replay(py::module_& m) {
 
   py::class_<ForwardingDelivery>(m, "ForwardingDelivery",
       "What replay_forwarding delivered and lost for one demand. edge_flows and edge_drops are\n"
-      "[(EdgeId, units)], ascending. source_drops counts all the losses outside edges, including\n"
-      "those at a router whose next hops all have weight 0. by_source and by_tunnel show the same\n"
-      "traffic per physical source and per tunnel.")
+      "tuples of (EdgeId, units) pairs in ascending EdgeId order. source_drops counts all losses\n"
+      "outside edges, including those at a router whose next hops all have weight 0. by_source\n"
+      "and by_tunnel show the traffic per physical source and per tunnel.")
       .def_property_readonly("delivered", int_reader(&ForwardingDelivery::delivered))
       .def_property_readonly("source_drops", int_reader(&ForwardingDelivery::source_drops))
       .def_property_readonly("edge_flows", [](const ForwardingDelivery& r) { return typed_tuple<Pair>(pairs_tuple(r.edge_flows)); })

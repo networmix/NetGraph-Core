@@ -49,14 +49,16 @@ the application chooses it automatically.
 1. Use a quiet machine, and compare the reference with itself at each workload's scale to
    learn how large the noise is. Then run at least seven triples of reference, candidate and
    reference, each in a fresh process.
-2. Divide each candidate time by the mean of the two reference times around it, `A1` and `A2`.
-   Report the median ratio and a 95% bootstrap interval over whole triples. If the drift of the
-   reference, `median(abs(A1/A2 − 1))`, is above 3%, the comparison is inconclusive. Find out why
-   if the times of one build form separate clusters. Repeat a small effect with a build of the
-   same source in a different link order, because the placement of the code alone can cause it.
-3. With a tolerance of 3%, an interval entirely below 0.97 shows a gain and one entirely above
-   1.03 a slowdown. An upper bound of at most 1.03 is enough to rule out a slowdown, while an
-   interval that contains 1.03 decides nothing.
+2. For each triple, the tool computes the relative change in time, `B / mean(A1, A2) - 1`,
+   where `B` is the candidate time and `A1` and `A2` are the reference times. It reports the
+   median change and a 95% bootstrap interval over whole triples. Investigate separate clusters
+   of times for one build. Repeat a small effect with a build of the same source in a different
+   link order, because the placement of the code alone can cause it.
+3. If the reference drift, `median(abs(A1 / A2 - 1))`, exceeds the configured tolerance
+   (default `0.03`), the time check is inconclusive. Otherwise it passes when the upper bound
+   of the interval is at most the tolerance and fails when it is higher. With the default
+   tolerance, an interval entirely above `0.03` indicates a slowdown of more than 3%, and
+   one entirely below `-0.03` indicates a time saving of more than 3%.
 4. Compare peak resident memory against `max(1.10 × reference, reference + 8 MiB)`.
    If objects outlive a call or a model, measure the memory they retain separately. The
    [protocol of the A/B/A tool](https://github.com/networmix/NetGraph-Core/blob/main/dev/perf/README.md#protocol)

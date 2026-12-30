@@ -71,9 +71,10 @@ void register_search(py::module_& m) {
       "nodes is used. tie_break chooses among routes of equal cost, and a HIGHER_* rule needs\n"
       "multipath or parallel_edges to be False.\n"
       "\n"
-      "residual gives the free capacity per edge in EdgeId order, from 0 to the capacity. Edges\n"
-      "with 0 are left out, and the HIGHER_* rules use the values. Without it, no edge is left out\n"
-      "for its capacity, not even one of capacity 0. spf checks the values.")
+      "residual gives the free capacity per EdgeId, from 0 to the capacity. A zero excludes the\n"
+      "edge. HIGHER_AVAILABLE_CAPACITY and HIGHER_HEADROOM use the free capacity to break ties.\n"
+      "HIGHER_CAPACITY uses the full capacity. Without residual, every edge is eligible regardless\n"
+      "of capacity, and its available capacity equals its capacity. spf checks the values.")
       .def(py::init([](Direction direction, const py::object& targets, RouteTieBreak tie_break, StrictBool multipath,
                        StrictBool parallel_edges, const py::object& residual,
                        const std::shared_ptr<Eligibility>& eligibility) {

@@ -161,11 +161,11 @@ void register_routing(py::module_& m) {
                       "The number of tunnels per head, from 1 to 10000.\n"
                       "\n"
                       "With up_to=True, which only CentralizedTE accepts, the controller chooses a count from 1 to\n"
-                      "per_head for each head. All start with one tunnel. While a head has less planned than its\n"
-                      "design demand, or plans on last-resort edges, it gets one more and all tunnels are laid\n"
-                      "again. If no such head can get more, the heads in the way of the short ones do. The layout\n"
-                      "with the most planned bandwidth is used, then the one with the least of it on last-resort\n"
-                      "edges, then the one with the fewest tunnels. The whole design demand may still not fit.")
+                      "per_head for each head. All start with one tunnel. A head gets another if its current\n"
+                      "tunnels cannot fit its share of the available bandwidth or use last-resort edges. If no\n"
+                      "such head can grow and a share still does not fit, heads blocking it can get more tunnels.\n"
+                      "Each step lays all tunnels again. The controller prefers the layout with the most planned\n"
+                      "bandwidth, then the least of it on last-resort edges, then the fewest tunnels.")
       .def(py::init([](const py::object& count, StrictBool up_to) {
              return TunnelCount {integer_value(count, std::numeric_limits<std::int64_t>::min(),
                                             std::numeric_limits<std::int64_t>::max(), "TunnelCount per_head"),
@@ -339,24 +339,23 @@ void register_routing(py::module_& m) {
                      "the amount already delivered plus the new offer. Its program contains one tunnel for each\n"
                      "path of the solution.\n"
                      "\n"
-                     "With tunnel_count the model is called T2. The design demand is divided equally among the\n"
-                     "heads and then among the tunnels of each head. The controller lays the tunnels in rounds, in\n"
-                     "each one the next tunnel of every head in turn. A tunnel takes the cheapest path on which\n"
-                     "all links have its share free. If no path has it, the tunnel is planned with the largest\n"
-                     "bandwidth that one path still has, and it is down if there is none. With prefer_headroom,\n"
-                     "the least used links decide among paths of equal cost. The planned bandwidth is never held.\n"
+                     "With tunnel_count the model is called T2. Each head asks for an equal part of the design\n"
+                     "demand. If the full design does not fit, the controller shares the available bandwidth\n"
+                     "among the heads in proportion to what they ask for. Each head divides its share equally\n"
+                     "among its tunnels. In each round every head lays one tunnel on the cheapest path that can\n"
+                     "carry its part. If no such path exists, the tunnel takes as much as fits on one path.\n"
+                     "With prefer_headroom, link use breaks ties between paths of equal cost.\n"
                      "\n"
-                     "Traffic is divided equally among the heads and among the tunnels of each head that are up,\n"
-                     "whatever their planned bandwidth. A head without a tunnel loses its share. A design demand\n"
-                     "far above the capacity can therefore leave heads without a tunnel. For example, 12 heads\n"
-                     "with 16 tunnels each share a link of 2560 units. For a design demand of 256000, a tunnel is\n"
-                     "laid for 1334 units. The first two heads get 1334 and 1226, and the others nothing. LOSSLESS\n"
-                     "then admits 2 units, since the third one would go to a head without a tunnel. With\n"
-                     "design_demand=2560 all tunnels are up and 2560 units are admitted.\n"
+                     "For example, 12 heads with 16 tunnels each share a link of 2560 units. For a design of\n"
+                     "256000 units the first four heads get 214 units each and the other eight get 213 each.\n"
+                     "All 192 tunnels come up and LOSSLESS admits 2560 units.\n"
                      "\n"
-                     "last_resort marks edges to be used only when needed: the use of marked edges is minimized\n"
-                     "before cost. If T2 plans less than the design demand, it also lays the tunnels without the\n"
-                     "marks and uses them if they are planned with more in total.")
+                     "Planned bandwidth is never reserved. Traffic splits equally among the heads and then\n"
+                     "among the tunnels of each head that are up, regardless of planned bandwidth. Under LOSSY\n"
+                     "a head with no working tunnel loses its share.\n"
+                     "\n"
+                     "With last_resort, fewer marked edges take precedence over lower cost. If marks leave\n"
+                     "a share short, T2 also tries a layout without marks and uses it if it plans more in total.")
       .def(py::init([](SourceAllocation source_allocation, const py::object& source_weights, const py::object& support, const py::object& tunnels,
                        StrictBool prefer_headroom, const py::object& last_resort) {
              CentralizedTE gl(source_allocation);
@@ -403,7 +402,7 @@ void register_routing(py::module_& m) {
           "tunnel_count", [](const CentralizedTE& gl) { return optional_of(gl.tunnel_count); },
           "the number of tunnels per head for T2, or None")
       .def_readonly("prefer_headroom", &CentralizedTE::prefer_headroom,
-                    "whether T2 spreads its tunnels over links of equal cost")
+                    "whether T2 prefers less heavily used paths among paths of equal cost")
       .def("__repr__", [](const CentralizedTE& gl) {
         // The source allocation and every other field that is set.
         std::string out;

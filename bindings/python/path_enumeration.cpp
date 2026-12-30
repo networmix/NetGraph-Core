@@ -78,9 +78,10 @@ void register_paths(py::module_& m) {
       "parallel_edges=True, paths over different parallel edges are different paths; with False,\n"
       "one edge per pair of nodes is used. tie_break orders paths of equal cost.\n"
       "\n"
-      "residual gives the free capacity per edge in EdgeId order, from 0 to the capacity. Edges\n"
-      "with 0 are left out, and the HIGHER_* rules use the values. Without it, no edge is left out\n"
-      "for its capacity, not even one of capacity 0. ksp checks the values.")
+      "residual gives the free capacity per EdgeId, from 0 to the capacity. A zero excludes the\n"
+      "edge. HIGHER_AVAILABLE_CAPACITY and HIGHER_HEADROOM use the free capacity to break ties.\n"
+      "HIGHER_CAPACITY uses the full capacity. Without residual, every edge is eligible regardless\n"
+      "of capacity, and its available capacity equals its capacity. ksp checks the values.")
       .def(py::init([](const py::object& k, RouteTieBreak tie_break, StrictBool parallel_edges,
                        const py::object& cost_ceiling, const py::object& residual,
                        const std::shared_ptr<Eligibility>& eligibility) {
